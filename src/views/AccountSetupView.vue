@@ -1187,7 +1187,7 @@ const deriveKeysFromRecoveryPhrase = async (
   signingAlgorithm: string,
 ) => {
   assertSigningAlgorithmAvailable(signingAlgorithm);
-  const seedHex = mnemonicToPrivateKeyHex(mnemonic);
+  const seedHex = mnemonicToPrivateKeyHex(mnemonic).toLowerCase();
   const pair = await generateKeyPair({
     signingAlgorithm,
     seedHex,

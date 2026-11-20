@@ -58,7 +58,7 @@ const SECP256K1_I105_ACCOUNT_ID = "testuAliceSecp256k1Account1234567890";
 const VALID_MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const VALID_MNEMONIC_PRIVATE_KEY_HEX =
-  "5EB00BBDDCF069084889A8AB9155568165F5C453CCB85E70811AAED6F6DA5FC1";
+  "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1";
 const VALID_24_WORD_MNEMONIC =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
 const RAW_DOMAIN = "account-setup:sign:v1";
@@ -1519,7 +1519,7 @@ describe("AccountSetupView", () => {
     await flushPromises();
 
     expect(derivePublicKeyMock).toHaveBeenLastCalledWith(
-      mnemonicToPrivateKeyHex(copiedPhrase),
+      mnemonicToPrivateKeyHex(copiedPhrase).toLowerCase(),
     );
   });
 
@@ -1608,7 +1608,7 @@ describe("AccountSetupView", () => {
 
     expect(generateKeyPairMock).toHaveBeenCalledWith({
       signingAlgorithm: "secp256k1",
-      seedHex: expect.stringMatching(/^[0-9a-f]{64}$/i),
+      seedHex: expect.stringMatching(/^[0-9a-f]{64}$/u),
     });
     expect(deriveAccountAddressMock).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1986,7 +1986,9 @@ describe("AccountSetupView", () => {
     await getButtonByText(wrapper, t("Restore wallet")).trigger("click");
     await flushPromises();
 
-    expect(derivePublicKeyMock).toHaveBeenCalledWith(expectedPrivateKeyHex);
+    expect(derivePublicKeyMock).toHaveBeenCalledWith(
+      expectedPrivateKeyHex.toLowerCase(),
+    );
     expect(session.activeAccount?.hasStoredSecret).toBe(true);
   });
 
