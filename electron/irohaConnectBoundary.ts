@@ -8,6 +8,7 @@ import {
   bytesToHex,
   copyConnectPermissions,
   decodeIrohaConnectFrameBase64,
+  decodeConnectCiphertextFrame,
   decodeConnectFrame,
   decryptConnectEnvelope,
   deriveConnectWalletDirectionKeys,
@@ -23,7 +24,11 @@ import {
   type ConnectWalletSignature,
 } from "../src/utils/soraswapConnectWire";
 import { parseNetworkIdLiteral } from "../src/utils/networkIdentity";
-import { isConnectTransactionReview } from "../src/utils/connectTransactionReview";
+import {
+  connectTransactionReviewDigestHex,
+  isConnectTransactionReview,
+  isExecutionRequestTransactionReview,
+} from "../src/utils/connectTransactionReview";
 import type { ConnectTransactionReview } from "../src/types/connectTransactionReview";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
@@ -372,6 +377,10 @@ type PendingRequest = {
   message: Uint8Array;
   /** Present for `sign_request_tx` only. */
   review: ConnectTransactionReview | null;
+  /** Digest of `review`; the re-derived review must match it before signing. */
+  reviewDigestHex: string | null;
+  /** Arrived through the execution-request frame corridor. */
+  executionRequest: boolean;
   expiresAtMs: number;
 };
 
@@ -712,9 +721,14 @@ export class IrohaConnectBoundary {
     frameBase64: string;
   }): IrohaConnectProcessedFrame {
     const session = this.#requireSession(input.sessionToken);
-    const frame = decodeConnectFrame(
-      decodeIrohaConnectFrameBase64(input.frameBase64),
+    const frameBytes = decodeIrohaConnectFrameBase64(
+      input.frameBase64,
+      "execution_request",
     );
+    if (frameBytes.length > IROHA_CONNECT_MAX_FRAME_BYTES) {
+      return this.#processExecutionRequestFrame(session, frameBytes);
+    }
+    const frame = decodeConnectFrame(frameBytes);
     if (frame.sid !== session.sid || frame.direction !== "app_to_wallet") {
       throw new Error(
         "IrohaConnect frame does not match the approved session.",
@@ -812,6 +826,73 @@ export class IrohaConnectBoundary {
         error: reason,
       };
     }
+    return this.#admitSigningRequest(session, envelope.payload, false);
+  }
+
+  /**
+   * The execution-request corridor: one authenticated `SignRequestTx` larger
+   * than the ordinary frame ceiling. Session, direction, sequence, the free
+   * request slot and the session's transaction-signing permission are checked
+   * before any decryption work; nothing about the session changes until the
+   * AEAD authenticates; and the decrypted transaction must review as exactly
+   * one native execution-proof instruction.
+   */
+  #processExecutionRequestFrame(
+    session: ActiveSession,
+    frameBytes: Uint8Array,
+  ): IrohaConnectProcessedFrame {
+    const frame = decodeConnectCiphertextFrame(frameBytes);
+    try {
+      if (
+        frame.sid !== session.sid ||
+        frame.direction !== "app_to_wallet" ||
+        frame.ciphertextDirection !== "app_to_wallet"
+      ) {
+        throw new Error(
+          "IrohaConnect execution-size frame does not match the approved session.",
+        );
+      }
+      if (frame.seq !== session.nextAppSequence) {
+        throw new Error(
+          `IrohaConnect app sent sequence ${frame.seq}; expected ${session.nextAppSequence}.`,
+        );
+      }
+      if (session.requestSlot) {
+        throw new Error(
+          "An execution-size IrohaConnect request cannot arrive while another request awaits approval.",
+        );
+      }
+      assertConnectSigningPermission(session.permissions, {
+        type: "sign_request_tx",
+      });
+      const envelope = decryptConnectEnvelope(
+        session.appKey,
+        session.sid,
+        frame.direction,
+        frame.seq,
+        frame.aead,
+      );
+      session.nextAppSequence += 1;
+      if (envelope.payload.type !== "sign_request_tx") {
+        throw new Error(
+          "Execution-size IrohaConnect frames may carry only a transaction signing request.",
+        );
+      }
+      return this.#admitSigningRequest(session, envelope.payload, true);
+    } finally {
+      frame.aead.fill(0);
+    }
+  }
+
+  #admitSigningRequest(
+    session: ActiveSession,
+    payload: Extract<
+      ConnectEnvelopePayload,
+      { type: "sign_request_raw" | "sign_request_tx" }
+    >,
+    executionRequest: boolean,
+  ): IrohaConnectProcessedFrame {
+    const envelope = { payload };
     const message =
       envelope.payload.type === "sign_request_raw"
         ? base64ToBytes(envelope.payload.bytesBase64)
@@ -831,11 +912,32 @@ export class IrohaConnectBoundary {
     let review: ConnectTransactionReview | null = null;
     if (envelope.payload.type === "sign_request_tx") {
       try {
-        review = this.#dependencies.reviewTransaction(
+        const reviewed = this.#dependencies.reviewTransaction(
           session.context,
           Uint8Array.from(message),
-        ).review;
+        );
+        if (
+          !isConnectTransactionReview(reviewed.review) ||
+          reviewed.review.authority !== session.context.accountId ||
+          reviewed.review.networkId !== session.context.networkId ||
+          bytesToHex(reviewed.payloadHash) !== reviewed.review.payloadHashHex ||
+          reviewed.review.payloadByteLength !== message.length
+        ) {
+          throw new Error(
+            "the review is not bound to this session's account, network and payload.",
+          );
+        }
+        if (
+          executionRequest &&
+          !isExecutionRequestTransactionReview(reviewed.review)
+        ) {
+          throw new Error(
+            "execution-size requests must contain exactly one reviewed native game settlement.",
+          );
+        }
+        review = reviewed.review;
       } catch (error) {
+        message.fill(0);
         const reason = `The wallet refused this transaction: ${
           error instanceof Error ? error.message : String(error)
         }`;
@@ -862,8 +964,13 @@ export class IrohaConnectBoundary {
           : null,
       message: Uint8Array.from(message),
       review,
+      reviewDigestHex: review
+        ? connectTransactionReviewDigestHex(review)
+        : null,
+      executionRequest,
       expiresAtMs: this.#dependencies.now() + REQUEST_APPROVAL_TTL_MS,
     };
+    message.fill(0);
     session.requestSlot = {
       phase: "awaiting_confirmation",
       request,
@@ -940,19 +1047,30 @@ export class IrohaConnectBoundary {
       }
       let signingMessage = Uint8Array.from(request.message);
       if (request.requestType === "sign_request_tx") {
-        // Re-derive the hash from the exact bytes under the re-verified
-        // context; it must equal the hash the user approved.
+        // Re-derive the complete review from the exact bytes under the
+        // re-verified context. Every displayed field, the network, the paired
+        // account and the payload hash must be exactly what the user approved.
         const reviewed = this.#dependencies.reviewTransaction(
           verifiedContext,
           Uint8Array.from(request.message),
         );
         if (
           !request.review ||
+          !request.reviewDigestHex ||
+          !isConnectTransactionReview(reviewed.review) ||
+          connectTransactionReviewDigestHex(reviewed.review) !==
+            request.reviewDigestHex ||
+          connectTransactionReviewDigestHex(request.review) !==
+            request.reviewDigestHex ||
           reviewed.review.payloadHashHex !== request.review.payloadHashHex ||
-          bytesToHex(reviewed.payloadHash) !== request.review.payloadHashHex
+          bytesToHex(reviewed.payloadHash) !== request.review.payloadHashHex ||
+          reviewed.review.authority !== verifiedContext.accountId ||
+          reviewed.review.networkId !== verifiedContext.networkId ||
+          (request.executionRequest &&
+            !isExecutionRequestTransactionReview(reviewed.review))
         ) {
           throw new Error(
-            "The transaction payload hash changed after it was reviewed.",
+            "The transaction review changed after it was approved.",
           );
         }
         signingMessage = Uint8Array.from(reviewed.payloadHash);

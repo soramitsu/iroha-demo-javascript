@@ -23,8 +23,10 @@ import {
   encryptConnectEnvelope,
   generateConnectWalletKeyPair,
   hexToBytes,
+  IROHA_CONNECT_MAX_FRAME_BYTES,
   type ConnectPermissions,
 } from "@/utils/soraswapConnectWire";
+import { GAME_SETTLEMENT_WIRE_ID } from "@/utils/connectTransactionReview";
 import {
   TEST_TAIRA_NETWORK_ID as TAIRA_NETWORK_ID,
   matchedNetworkIdentity,
@@ -38,6 +40,25 @@ const INVALID_TRANSACTION_TEXT = "not a canonical transaction";
  * UI-level stand-in for the preload payload decoder: the real decoder is
  * covered by connectTransactionReview.spec.ts against SDK-built payloads.
  */
+const SETTLEMENT_TEST_FIELDS: [string, string][] = [
+  [
+    "Game session",
+    "hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
+  ],
+  [
+    "Execution profile",
+    "hash:D0061F99990BEA3327C8AA7A107470377A7C1AA300639D0108FFA2DD1DA23B87#A48A",
+  ],
+  [
+    "Outcome commitment",
+    "game384:B5809037C4B62FE2B48B380983A355B9AEB56DF341B39E30E8A777FCC6F356AEEE42B5271B11EC4C3C4EE968654CD2EC",
+  ],
+  ["Winning slots", "0, 1"],
+  ["Fee payer", "<authority>"],
+  ["Fee asset", "744SHRoY9Z4T8PBbqLay2nJwVv5K"],
+  ["Maximum fee", "0.25"],
+];
+
 const fakeTransactionReview = (
   context: IrohaConnectWalletContext,
   payloadBytes: Uint8Array,
@@ -48,6 +69,36 @@ const fakeTransactionReview = (
     );
   }
   const payloadHash = irohaTransactionPayloadHash(payloadBytes);
+  if (payloadBytes.length >= IROHA_CONNECT_MAX_FRAME_BYTES) {
+    return {
+      payloadHash,
+      review: {
+        schema: "iroha.wallet.connect-transaction-review.v1",
+        networkId: context.networkId,
+        authority: context.accountId,
+        payloadHashHex: Buffer.from(payloadHash).toString("hex"),
+        payloadByteLength: payloadBytes.length,
+        creationTimeMs: "1",
+        ttlMs: "120000",
+        executable: "instructions",
+        instructions: [
+          {
+            index: 1,
+            wireId: GAME_SETTLEMENT_WIRE_ID,
+            kind: "game_settlement",
+            title: "Settle game session",
+            fields: SETTLEMENT_TEST_FIELDS.map(([label, value]) => ({
+              label,
+              value: value === "<authority>" ? context.accountId : value,
+            })),
+            json: null,
+            warning: null,
+          },
+        ],
+        warnings: [],
+      },
+    };
+  }
   return {
     payloadHash,
     review: {
@@ -1036,6 +1087,83 @@ describe("HeaderIrohaConnectButton", () => {
       ).toBe("sign_result_ok");
     },
   );
+
+  it("shows an execution-size game settlement in the normal modal and signs only after approval", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
+    const frame = encodeSignRequestFrame(keys.appKey, {
+      type: "sign_request_tx",
+      signingMessageB64: Buffer.from(payload).toString("base64"),
+    });
+    expect(frame.length).toBeGreaterThan(IROHA_CONNECT_MAX_FRAME_BYTES);
+    emitBinaryMessage(socket, frame);
+    await flushPromises();
+
+    const text = getOpenDialog()?.textContent ?? "";
+    expect(text).toContain(t("Approve transaction signature?"));
+    expect(text).toContain("Settle game session");
+    for (const [label, value] of SETTLEMENT_TEST_FIELDS) {
+      expect(text).toContain(label);
+      expect(text).toContain(
+        value === "<authority>" ? EXAMPLE_ACCOUNT_ID : value,
+      );
+    }
+    expect(text).toContain(
+      Buffer.from(irohaTransactionPayloadHash(payload)).toString("hex"),
+    );
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+
+    getDialogButtonByText(t("Approve and sign")).click();
+    await flushPromises();
+
+    expect(signIrohaConnectMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: EXAMPLE_ACCOUNT_ID,
+        networkId: TAIRA_NETWORK_ID,
+        signingMessageB64: Buffer.from(
+          irohaTransactionPayloadHash(payload),
+        ).toString("base64"),
+      }),
+    );
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload.type,
+    ).toBe("sign_result_ok");
+  });
+
+  it("closes the relay instead of buffering a second execution-size request while one awaits approval", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from(payload).toString("base64"),
+      }),
+    );
+    await flushPromises();
+    expect(getOpenDialog()?.textContent).toContain("Settle game session");
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        sequence: 3,
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from(payload).toString("base64"),
+      }),
+    );
+    await flushPromises();
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+  });
 
   it("refuses an undecodable transaction without opening an approval", async () => {
     mountComponent();

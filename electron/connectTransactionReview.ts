@@ -58,6 +58,45 @@ export type ConnectTransactionDecoder = {
   ): PayloadBindings;
   /** Decode one compact `InstructionBox` archive into its JSON contract. */
   decodeInstructionArchive(archive: Uint8Array, networkPrefix: number): string;
+  /**
+   * SDK-owned typed inspection of a canonical transaction whose only
+   * instruction is `SettleGameSessionV1`: payload bounds, authority, network,
+   * QueuePlanSynced admission, canonical settlement round trip, the proof
+   * statement's network/session/outcome-commitment bindings and the typed fee.
+   */
+  inspectGameSettlement?(
+    payloadBytes: Uint8Array,
+    constraints: {
+      expectedAuthority: string;
+      expectedNetworkId: string;
+      networkPrefix: number;
+    },
+  ): unknown;
+};
+
+const GAME_SETTLEMENT_WIRE_ID =
+  "iroha.instruction.v1::game::SettleGameSessionV1";
+const GAME_EXECUTION_WIRE_IDS = new Set([
+  GAME_SETTLEMENT_WIRE_ID,
+  "iroha.instruction.v1::game::VerifyExecutionProofV1",
+]);
+
+const sdkInspectGameSettlement = (): NonNullable<
+  ConnectTransactionDecoder["inspectGameSettlement"]
+> => {
+  const candidate = (
+    transactionCodec as unknown as {
+      inspectGameSettlementTransactionPayloadV1?: unknown;
+    }
+  ).inspectGameSettlementTransactionPayloadV1;
+  if (typeof candidate !== "function") {
+    throw new Error(
+      "The selected @iroha/iroha-js SDK cannot review native game settlements (inspectGameSettlementTransactionPayloadV1 is unavailable).",
+    );
+  }
+  return candidate as NonNullable<
+    ConnectTransactionDecoder["inspectGameSettlement"]
+  >;
 };
 
 const sdkInspectPayload = (): ConnectTransactionDecoder["inspectPayload"] => {
@@ -99,6 +138,8 @@ export const defaultConnectTransactionDecoder =
     inspectPayload: (payloadBytes, expectedAuthority, networkPrefix) =>
       sdkInspectPayload()(payloadBytes, expectedAuthority, networkPrefix),
     decodeInstructionArchive: nativeDecodeInstructionArchive,
+    inspectGameSettlement: (payloadBytes, constraints) =>
+      sdkInspectGameSettlement()(payloadBytes, constraints),
   });
 
 /** Iroha `HashOf<TransactionPayload>`: BLAKE2b-256 with the low bit set. */
@@ -252,6 +293,8 @@ export const readInstructionWireId = (archive: Uint8Array): string => {
 // approved, so they are made visible before any value reaches a review surface.
 const UNSAFE_DISPLAY_CHARACTERS =
   /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+const UNSAFE_DISPLAY_CHARACTER =
+  /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 
 const bounded = (value: string, maximum = MAX_FIELD_VALUE_CHARACTERS) => {
   const visible = value.replace(UNSAFE_DISPLAY_CHARACTERS, "\ufffd");
@@ -877,6 +920,498 @@ const reviewInstruction = (
   };
 };
 
+/**
+ * Structural routing only: find whether the executable names a native game
+ * execution instruction. The SDK inspector performs the authoritative
+ * canonical validation of every byte; a settlement that is not the sole
+ * instruction is refused rather than shown through a generic review.
+ */
+export const peekGameExecutionInstruction = (
+  payloadBytes: Uint8Array,
+): "sole_settlement" | "embedded" | "none" => {
+  let entries: ExecutableEntry[];
+  try {
+    const outer = new ArchiveReader(payloadBytes, "transaction payload");
+    outer.field("domain");
+    outer.field("authority");
+    outer.field("creationTimeMs");
+    entries = readExecutableEntries(outer.field("executable")).entries;
+  } catch {
+    return "none";
+  }
+  const wireIds = entries.map((entry) =>
+    entry.kind === "instruction"
+      ? readInstructionWireId(entry.archive)
+      : "contract-call",
+  );
+  if (!wireIds.some((wireId) => GAME_EXECUTION_WIRE_IDS.has(wireId))) {
+    return "none";
+  }
+  return wireIds.length === 1 && wireIds[0] === GAME_SETTLEMENT_WIRE_ID
+    ? "sole_settlement"
+    : "embedded";
+};
+
+const GAME_SETTLEMENT_REVIEW_SCHEMA =
+  "iroha.game-settlement-transaction-review.v1";
+const MAX_GAME_WINNER_SLOTS = 255;
+
+const requireRecord = (
+  value: unknown,
+  keys: readonly string[],
+  label: string,
+): Record<string, unknown> => {
+  const record = asRecord(value);
+  if (
+    !record ||
+    (Object.getPrototypeOf(record) !== Object.prototype &&
+      Object.getPrototypeOf(record) !== null)
+  ) {
+    throw new Error(`${label} is not a plain object.`);
+  }
+  const actual = Object.keys(record).sort();
+  const expected = [...keys].sort();
+  if (
+    actual.length !== expected.length ||
+    actual.some((key, index) => key !== expected[index])
+  ) {
+    throw new Error(`${label} has an unexpected shape.`);
+  }
+  return record;
+};
+
+const requireText = (
+  value: unknown,
+  label: string,
+  pattern?: RegExp,
+  maximum = MAX_FIELD_VALUE_CHARACTERS,
+): string => {
+  if (
+    typeof value !== "string" ||
+    value.length < 1 ||
+    value.length > maximum ||
+    UNSAFE_DISPLAY_CHARACTER.test(value) ||
+    (pattern !== undefined && !pattern.test(value))
+  ) {
+    throw new Error(`${label} is not canonical.`);
+  }
+  return value;
+};
+
+const DECIMAL_U64 = /^(?:0|[1-9]\d{0,19})$/u;
+const HASH_LITERAL = /^hash:[0-9A-F]{64}#[0-9A-F]{4}$/u;
+const GAME384_LITERAL = /^game384:[0-9A-F]{96}$/u;
+const DECIMAL_AMOUNT = /^(?:0|[1-9]\d{0,76})(?:\.\d{1,28})?$/u;
+
+const requireSafeCount = (value: unknown, label: string, maximum: number) => {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > maximum
+  ) {
+    throw new Error(`${label} is out of range.`);
+  }
+  return value;
+};
+
+type GameSettlementFeePayer =
+  | { kind: "authority"; account: string }
+  | {
+      kind: "sponsor";
+      sponsor: string;
+      programName: string;
+      programRevision: string;
+    };
+
+type GameSettlementInspection = {
+  creationTimeMs: string;
+  ttlMs: string;
+  sessionId: string;
+  profileId: string;
+  outcomeCommitment: string;
+  manifestCommitment: string;
+  admissionCommitment: string;
+  terminalTick: number;
+  winnerSlots: number[];
+  proofByteLength: number;
+  payer: GameSettlementFeePayer;
+  chargeLimits: {
+    kind: string;
+    assetDefinitionId: string;
+    maxAmount: string;
+  }[];
+  gasLimit: string | null;
+};
+
+/** Strictly re-validate the SDK result before any value reaches a review. */
+export const normalizeGameSettlementInspection = (
+  value: unknown,
+  expected: {
+    networkId: string;
+    authority: string;
+    payloadHashHex: string;
+    payloadByteLength: number;
+  },
+): GameSettlementInspection => {
+  const record = requireRecord(
+    value,
+    [
+      "schema",
+      "networkId",
+      "authority",
+      "authorityPublicKeyHex",
+      "payloadByteLength",
+      "payloadHashHex",
+      "creationTimeMs",
+      "ttlMs",
+      "admissionIntent",
+      "instructionWireId",
+      "settlement",
+      "fee",
+    ],
+    "Game settlement inspection",
+  );
+  if (record.schema !== GAME_SETTLEMENT_REVIEW_SCHEMA) {
+    throw new Error("Game settlement inspection uses an unknown schema.");
+  }
+  if (record.networkId !== expected.networkId) {
+    throw new Error(
+      "Game settlement inspection names a different NetworkId than this session.",
+    );
+  }
+  if (record.authority !== expected.authority) {
+    throw new Error(
+      "Game settlement inspection names a different authority than the paired account.",
+    );
+  }
+  requireText(
+    record.authorityPublicKeyHex,
+    "authorityPublicKeyHex",
+    /^[0-9a-f]{64}$/u,
+  );
+  if (
+    record.payloadHashHex !== expected.payloadHashHex ||
+    record.payloadByteLength !== expected.payloadByteLength
+  ) {
+    throw new Error(
+      "Game settlement inspection is not bound to the exact payload bytes.",
+    );
+  }
+  if (record.admissionIntent !== "QueuePlanSynced") {
+    throw new Error(
+      "Game settlement must use TransactionAdmissionIntent::QueuePlanSynced.",
+    );
+  }
+  if (record.instructionWireId !== GAME_SETTLEMENT_WIRE_ID) {
+    throw new Error("Game settlement inspection names another instruction.");
+  }
+  const settlement = requireRecord(
+    record.settlement,
+    [
+      "sessionId",
+      "profileId",
+      "outcomeCommitment",
+      "manifestCommitment",
+      "admissionCommitment",
+      "transcriptRoot",
+      "disputeCommitment",
+      "terminalTick",
+      "winnerSlots",
+      "resultByteLength",
+      "proofEnvelopeByteLength",
+      "proofByteLength",
+    ],
+    "Game settlement",
+  );
+  if (
+    !Array.isArray(settlement.winnerSlots) ||
+    settlement.winnerSlots.length > MAX_GAME_WINNER_SLOTS
+  ) {
+    throw new Error("Game settlement winner slots are invalid.");
+  }
+  const winnerSlots = settlement.winnerSlots.map((slot, index) =>
+    requireSafeCount(slot, `winner slot ${index}`, 255),
+  );
+  if (
+    winnerSlots.some(
+      (slot, index) => index > 0 && slot <= winnerSlots[index - 1]!,
+    )
+  ) {
+    throw new Error("Game settlement winner slots must be strictly ascending.");
+  }
+  const fee = requireRecord(
+    record.fee,
+    ["payer", "chargeLimits", "gasLimit"],
+    "Game settlement fee",
+  );
+  const payerKind = asRecord(fee.payer)?.kind;
+  let payer: GameSettlementFeePayer;
+  if (payerKind === "authority") {
+    const payerRecord = requireRecord(
+      fee.payer,
+      ["kind", "account"],
+      "Fee payer",
+    );
+    if (payerRecord.account !== expected.authority) {
+      throw new Error("The authority fee payer is not the paired account.");
+    }
+    payer = { kind: "authority", account: expected.authority };
+  } else if (payerKind === "sponsor") {
+    const payerRecord = requireRecord(
+      fee.payer,
+      ["kind", "sponsor", "programName", "programRevision"],
+      "Fee payer",
+    );
+    payer = {
+      kind: "sponsor",
+      sponsor: requireText(
+        payerRecord.sponsor,
+        "fee sponsor",
+        undefined,
+        1_024,
+      ),
+      programName: requireText(
+        payerRecord.programName,
+        "fee program name",
+        undefined,
+        255,
+      ),
+      programRevision: requireText(
+        payerRecord.programRevision,
+        "fee program revision",
+        DECIMAL_U64,
+      ),
+    };
+  } else {
+    throw new Error("Game settlement fee payer is unknown.");
+  }
+  if (!Array.isArray(fee.chargeLimits) || fee.chargeLimits.length > 2) {
+    throw new Error("Game settlement fee charge limits are invalid.");
+  }
+  const chargeLimits = fee.chargeLimits.map((limit, index) => {
+    const limitRecord = requireRecord(
+      limit,
+      ["kind", "assetDefinitionId", "maxAmount"],
+      `Fee charge limit ${index + 1}`,
+    );
+    return {
+      kind: requireText(limitRecord.kind, "fee charge kind", /^[a-z_]{1,32}$/u),
+      assetDefinitionId: requireText(
+        limitRecord.assetDefinitionId,
+        "fee asset",
+        /^[1-9A-HJ-NP-Za-km-z]{16,64}$/u,
+      ),
+      maxAmount: requireText(
+        limitRecord.maxAmount,
+        "maximum fee",
+        DECIMAL_AMOUNT,
+      ),
+    };
+  });
+  const gasLimit =
+    fee.gasLimit === null
+      ? null
+      : requireText(fee.gasLimit, "gas limit", DECIMAL_U64);
+  requireText(settlement.transcriptRoot, "transcript root", undefined, 256);
+  requireText(
+    settlement.disputeCommitment,
+    "dispute commitment",
+    undefined,
+    256,
+  );
+  requireSafeCount(settlement.resultByteLength, "result length", 1 << 16);
+  requireSafeCount(
+    settlement.proofEnvelopeByteLength,
+    "proof envelope length",
+    expected.payloadByteLength,
+  );
+  return {
+    creationTimeMs: requireText(
+      record.creationTimeMs,
+      "creationTimeMs",
+      DECIMAL_U64,
+    ),
+    ttlMs: requireText(record.ttlMs, "ttlMs", DECIMAL_U64),
+    sessionId: requireText(settlement.sessionId, "session", HASH_LITERAL),
+    profileId: requireText(
+      settlement.profileId,
+      "execution profile",
+      HASH_LITERAL,
+    ),
+    outcomeCommitment: requireText(
+      settlement.outcomeCommitment,
+      "outcome commitment",
+      GAME384_LITERAL,
+    ),
+    manifestCommitment: requireText(
+      settlement.manifestCommitment,
+      "manifest commitment",
+      undefined,
+      256,
+    ),
+    admissionCommitment: requireText(
+      settlement.admissionCommitment,
+      "admission commitment",
+      undefined,
+      256,
+    ),
+    terminalTick: requireSafeCount(
+      settlement.terminalTick,
+      "terminal tick",
+      0xffff_ffff,
+    ),
+    winnerSlots,
+    proofByteLength: requireSafeCount(
+      settlement.proofByteLength,
+      "proof length",
+      expected.payloadByteLength,
+    ),
+    payer,
+    chargeLimits,
+    gasLimit,
+  };
+};
+
+const describeGameSettlement = (
+  inspection: GameSettlementInspection,
+): InstructionDescription => {
+  const warnings: string[] = [];
+  const fields: ConnectTransactionReviewField[] = [
+    field("Game session", inspection.sessionId),
+    field("Execution profile", inspection.profileId),
+    field("Outcome commitment", inspection.outcomeCommitment),
+    field(
+      "Winning slots",
+      inspection.winnerSlots.length > 0
+        ? inspection.winnerSlots.join(", ")
+        : "None",
+    ),
+    field("Terminal tick", inspection.terminalTick),
+    field(
+      "Payout recipients",
+      "The accounts admitted to the winning slots; this transaction names slots, not accounts or amounts",
+    ),
+    field(
+      "Fee payer",
+      inspection.payer.kind === "authority"
+        ? inspection.payer.account
+        : `${inspection.payer.sponsor} (sponsor program ${inspection.payer.programName}, revision ${inspection.payer.programRevision})`,
+    ),
+  ];
+  const [primary, ...others] = inspection.chargeLimits;
+  if (primary) {
+    fields.push(
+      field("Fee asset", primary.assetDefinitionId),
+      field("Maximum fee", primary.maxAmount),
+      field("Fee charge kind", primary.kind),
+    );
+  } else {
+    fields.push(
+      field("Fee asset", "None bound"),
+      field("Maximum fee", "No maximum bound"),
+    );
+    warnings.push("This settlement does not bind a maximum fee.");
+  }
+  others.forEach((limit, index) =>
+    fields.push(
+      field(
+        `Fee limit ${index + 2}`,
+        `${limit.maxAmount} of ${limit.assetDefinitionId} (${limit.kind})`,
+      ),
+    ),
+  );
+  fields.push(
+    field("Gas limit", inspection.gasLimit ?? "Not set"),
+    field("Admission", "QueuePlanSynced"),
+    field("Manifest commitment", inspection.manifestCommitment),
+    field("Admission commitment", inspection.admissionCommitment),
+    field("Execution proof", `${inspection.proofByteLength} bytes`),
+  );
+  return {
+    kind: "game_settlement",
+    title: "Settle game session",
+    fields,
+    warnings,
+  };
+};
+
+const reviewGameSettlementPayload = (
+  payloadBytes: Uint8Array,
+  input: {
+    expectedAuthority: string;
+    expectedNetworkId: string;
+    networkPrefix: number;
+  },
+  decoder: ConnectTransactionDecoder,
+): { review: ConnectTransactionReview; payloadHash: Uint8Array } => {
+  let inspected: unknown;
+  try {
+    if (!decoder.inspectGameSettlement) {
+      throw new Error(
+        "this wallet decoder has no native game settlement inspector.",
+      );
+    }
+    inspected = decoder.inspectGameSettlement(Uint8Array.from(payloadBytes), {
+      expectedAuthority: input.expectedAuthority,
+      expectedNetworkId: input.expectedNetworkId,
+      networkPrefix: input.networkPrefix,
+    });
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    const message = error instanceof Error ? error.message : String(error);
+    if (code === "authority_mismatch") {
+      throw new Error(
+        `The transaction authority is not the paired account: ${message}`,
+      );
+    }
+    if (code === "network_id_mismatch") {
+      throw new Error(
+        `The transaction is not for this session's network ${input.expectedNetworkId}: ${message}`,
+      );
+    }
+    throw new Error(
+      `The transaction payload is not a reviewable game settlement: ${message}`,
+    );
+  }
+  const payloadHash = irohaTransactionPayloadHash(payloadBytes);
+  const payloadHashHex = Buffer.from(payloadHash).toString("hex");
+  const inspection = normalizeGameSettlementInspection(inspected, {
+    networkId: input.expectedNetworkId,
+    authority: input.expectedAuthority,
+    payloadHashHex,
+    payloadByteLength: payloadBytes.length,
+  });
+  const description = describeGameSettlement(inspection);
+  const warning = description.warnings?.length
+    ? description.warnings.join(" ")
+    : null;
+  const instruction: ConnectTransactionInstructionReview = {
+    index: 1,
+    wireId: GAME_SETTLEMENT_WIRE_ID,
+    kind: description.kind,
+    title: description.title,
+    fields: description.fields,
+    json: null,
+    warning,
+  };
+  return {
+    payloadHash,
+    review: {
+      schema: CONNECT_TRANSACTION_REVIEW_SCHEMA,
+      networkId: input.expectedNetworkId,
+      authority: input.expectedAuthority,
+      payloadHashHex,
+      payloadByteLength: payloadBytes.length,
+      creationTimeMs: inspection.creationTimeMs,
+      ttlMs: inspection.ttlMs,
+      executable: "instructions",
+      instructions: [instruction],
+      warnings: warning ? [`#1: ${warning}`] : [],
+    },
+  };
+};
+
 export const reviewConnectTransactionPayload = (input: {
   payloadBytes: Uint8Array;
   expectedAuthority: string;
@@ -890,6 +1425,23 @@ export const reviewConnectTransactionPayload = (input: {
     throw new Error("IrohaConnect transaction payload is empty.");
   }
   const expectedNetworkId = NetworkId.parse(input.expectedNetworkId);
+  const gameExecution = peekGameExecutionInstruction(payloadBytes);
+  if (gameExecution === "embedded") {
+    throw new Error(
+      "The transaction payload is not a reviewable game settlement: a native game execution instruction must be the transaction's only instruction.",
+    );
+  }
+  if (gameExecution === "sole_settlement") {
+    return reviewGameSettlementPayload(
+      payloadBytes,
+      {
+        expectedAuthority: input.expectedAuthority,
+        expectedNetworkId: expectedNetworkId.toString(),
+        networkPrefix: input.networkPrefix,
+      },
+      decoder,
+    );
+  }
   let bindings: PayloadBindings;
   try {
     bindings = decoder.inspectPayload(

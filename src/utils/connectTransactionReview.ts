@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha256";
 import type {
   ConnectTransactionInstructionKind,
   ConnectTransactionInstructionReview,
@@ -9,6 +10,10 @@ const MAX_INSTRUCTIONS = 64;
 // A registered bond may contain up to 400 cash flows, each shown separately.
 const MAX_FIELDS_PER_INSTRUCTION = 512;
 const MAX_TEXT = 4_096;
+/** The SDK execution-proof transaction bound; ordinary payloads are smaller. */
+export const CONNECT_TRANSACTION_REVIEW_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+export const GAME_SETTLEMENT_WIRE_ID =
+  "iroha.instruction.v1::game::SettleGameSessionV1";
 const INSTRUCTION_KINDS = new Set<ConnectTransactionInstructionKind>([
   "transfer",
   "mint",
@@ -20,6 +25,7 @@ const INSTRUCTION_KINDS = new Set<ConnectTransactionInstructionKind>([
   "escrow",
   "repo",
   "bond",
+  "game_settlement",
   "unknown",
   "undecoded",
 ]);
@@ -106,6 +112,8 @@ export const isConnectTransactionReview = (
   /^[0-9a-f]{64}$/u.test(value.payloadHashHex) &&
   Number.isSafeInteger(value.payloadByteLength) &&
   (value.payloadByteLength as number) >= 1 &&
+  (value.payloadByteLength as number) <=
+    CONNECT_TRANSACTION_REVIEW_MAX_PAYLOAD_BYTES &&
   isDecimal(value.creationTimeMs) &&
   (value.ttlMs === null || isDecimal(value.ttlMs)) &&
   (value.executable === "instructions" || value.executable === "batch") &&
@@ -116,6 +124,46 @@ export const isConnectTransactionReview = (
   Array.isArray(value.warnings) &&
   value.warnings.length <= MAX_INSTRUCTIONS &&
   value.warnings.every((warning) => isBoundedText(warning, 1_200));
+
+/**
+ * The only review admitted through the execution-request frame corridor: one
+ * dedicated native game settlement, decoded and bound by the SDK inspector.
+ */
+export const isExecutionRequestTransactionReview = (
+  review: ConnectTransactionReview,
+): boolean =>
+  review.executable === "instructions" &&
+  review.instructions.length === 1 &&
+  review.instructions[0]!.kind === "game_settlement" &&
+  review.instructions[0]!.wireId === GAME_SETTLEMENT_WIRE_ID &&
+  review.instructions[0]!.warning === null;
+
+const canonicalJson = (value: unknown): string => {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+};
+
+/**
+ * SHA-256 over the canonical JSON of a complete review. The wallet re-derives
+ * the review from the exact payload bytes at approval and signs only if this
+ * digest is unchanged, so every displayed field, the network, the signer and
+ * the payload hash are bound together.
+ */
+export const connectTransactionReviewDigestHex = (
+  review: ConnectTransactionReview,
+): string =>
+  Array.from(sha256(new TextEncoder().encode(canonicalJson(review))), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 
 /**
  * Plain-text lines for an approval surface. Every instruction is listed; no
@@ -129,6 +177,7 @@ export const formatConnectTransactionReviewLines = (
     `Signer: ${review.authority}`,
     `Payload hash to sign: ${review.payloadHashHex}`,
     `Payload: ${review.payloadByteLength} bytes, ${review.executable}, TTL ${review.ttlMs ?? "none"} ms`,
+    `Review digest: ${connectTransactionReviewDigestHex(review)}`,
     `Instructions (${review.instructions.length}):`,
   ];
   for (const instruction of review.instructions) {
@@ -168,20 +217,54 @@ export const connectTransactionReviewRows = (
     label: "Payload",
     value: `${review.payloadByteLength} bytes · ${review.executable} · TTL ${review.ttlMs ?? "none"} ms`,
   },
-  ...review.instructions.map((instruction) => ({
-    label: `${instruction.index}. ${instruction.title}`,
-    value: [
-      ...instruction.fields.map((entry) => `${entry.label}: ${entry.value}`),
-      `Wire ID: ${instruction.wireId}`,
-      ...(instruction.kind === "unknown" && instruction.json
-        ? [`JSON: ${instruction.json}`]
-        : []),
-    ].join("\n"),
-    monospace: true,
-  })),
+  ...review.instructions.flatMap((instruction) =>
+    instruction.kind === "game_settlement"
+      ? gameSettlementRows(instruction)
+      : [instructionRow(instruction)],
+  ),
   ...review.warnings.map((warning) => ({
     label: "Warning",
     value: warning,
     warning: true,
   })),
 ];
+
+const MONOSPACE_GAME_SETTLEMENT_FIELDS = new Set([
+  "Game session",
+  "Execution profile",
+  "Outcome commitment",
+  "Manifest commitment",
+  "Admission commitment",
+  "Fee payer",
+  "Fee asset",
+]);
+
+/** A game settlement shows each bound field on its own row. */
+const gameSettlementRows = (
+  instruction: ConnectTransactionInstructionReview,
+): ConnectTransactionReviewRow[] => [
+  {
+    label: `${instruction.index}. ${instruction.title}`,
+    value: `Wire ID: ${instruction.wireId}`,
+    monospace: true,
+  },
+  ...instruction.fields.map((entry) => ({
+    label: entry.label,
+    value: entry.value,
+    monospace: MONOSPACE_GAME_SETTLEMENT_FIELDS.has(entry.label),
+  })),
+];
+
+const instructionRow = (
+  instruction: ConnectTransactionInstructionReview,
+): ConnectTransactionReviewRow => ({
+  label: `${instruction.index}. ${instruction.title}`,
+  value: [
+    ...instruction.fields.map((entry) => `${entry.label}: ${entry.value}`),
+    `Wire ID: ${instruction.wireId}`,
+    ...(instruction.kind === "unknown" && instruction.json
+      ? [`JSON: ${instruction.json}`]
+      : []),
+  ].join("\n"),
+  monospace: true,
+});

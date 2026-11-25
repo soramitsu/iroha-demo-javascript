@@ -14,6 +14,7 @@ export type ConnectTransactionInstructionKind =
   | "escrow"
   | "repo"
   | "bond"
+  | "game_settlement"
   | "unknown"
   | "undecoded";
 

@@ -835,7 +835,9 @@ import {
   base64ToBytes,
   bytesToBase64,
   decodeConnectFrame,
-  readIrohaConnectRelayFrame,
+  readIrohaConnectSessionRelayFrame,
+  decodeConnectCiphertextFrameSummary,
+  IROHA_CONNECT_MAX_FRAME_BYTES,
   type ConnectPermissions,
 } from "@/utils/soraswapConnectWire";
 
@@ -1842,9 +1844,18 @@ const handleScannedConnectMessage = async (
 ) => {
   try {
     requireCurrentScannedConnection(socket);
-    const bytes = await readIrohaConnectRelayFrame(event.data);
+    // Ordinary ceiling unless this approved session has no request awaiting
+    // the user; preload repeats the corridor checks and authenticates it.
+    const bytes = await readIrohaConnectSessionRelayFrame(event.data, {
+      sid: parsed.sid,
+      approved: scannedConnectApproved,
+      requestPending: Boolean(pendingConnectRequest.value),
+    });
     requireCurrentScannedConnection(socket);
-    const frame = decodeConnectFrame(bytes);
+    const frame =
+      bytes.length > IROHA_CONNECT_MAX_FRAME_BYTES
+        ? decodeConnectCiphertextFrameSummary(bytes)
+        : decodeConnectFrame(bytes);
     if (frame.sid !== parsed.sid || frame.direction !== "app_to_wallet") {
       throw new Error(
         "IrohaConnect relay sent a frame with invalid session or direction.",
