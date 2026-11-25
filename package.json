@@ -39,6 +39,7 @@
     "verify:live:taira-reads": "node scripts/e2e/taira-read-contract.mjs",
     "verify:live:taira-v2": "node scripts/e2e/taira-read-contract.mjs --require-v2",
     "verify:live:vpn-surface": "node scripts/e2e/taira-vpn-surface.mjs",
+    "verify:sora-cars-settlement": "node scripts/qualify-game-settlement-review.mjs",
     "e2e:ui": "node scripts/e2e/ui-smoke.mjs",
     "e2e:live": "npm run build && node scripts/e2e/electron-live.mjs",
     "e2e:explorer": "node scripts/e2e/taira-explorer-smoke.mjs",
