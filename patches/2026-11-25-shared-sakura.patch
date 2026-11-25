@@ -1,0 +1,835 @@
+Shared SORA Nexus sakura layer
+Repository: soramitsu/iroha-demo-javascript
+Base HEAD: c90ba9ccdab48a34cb54cdc2181d895ef8c6b736
+
+This patch applies to that commit with the existing uncommitted SDK migration
+and wallet edits in place. It needs the sibling ../iroha checkout at
+optimizations 265d0e18ce or later, which carries javascript/iroha_connect_widget.
+Run the following commands in the wallet checkout.
+
+    git apply --check patches/2026-11-25-shared-sakura.patch
+    git apply patches/2026-11-25-shared-sakura.patch
+    npm run verify
+
+The checkout used to produce this patch already contains the changes. There,
+git apply --reverse --check patches/2026-11-25-shared-sakura.patch verifies
+that the patch can be removed without modifying any files.
+
+SakuraScene.vue hosts the shared SakuraField from @iroha/connect-widget/sakura
+instead of its own copy of the animation, so the wallet and every IrohaConnect
+app draw the same layer. scripts/iroha-connect-widget-current.mjs pins that
+entry to the sibling checkout for the renderer and test builds, tsconfig.json
+maps its types, and the parallax tokens take the shared --iroha-parallax-x/y
+names. The existing sakura tests run unchanged on the shared engine apart
+from those names and the reset value 0.000; a new test refuses a local copy.
+
+SHA-256 before and after each affected path. A dash means absent.
+64c159b72e4cde1baa3b6b6093a49525c3281cd28d1a58a7bb2d8bcb4167f25c 9c5e85d045dde313f85c09ef249c5c40dd3ac105fa76a6b6423fbc641e6afaf8 AGENTS.md
+2ea5fba004cca3ee5d60fb091a906f993699458cb4707580cbc4ab7a06c5e8b8 abde27da0944404044ff053476ef41529a2cb60ece5f4135a074758f8067d9b7 electron.vite.config.ts
+- 74c14a02f4ec4848c93c7b403024794653ce6451da997c4374c8e8604635804d scripts/iroha-connect-widget-current.mjs
+f69321ea23b831acfb6c017be86ed0bef663251e18aaf44da9517a796c1b7f7c 8a4980cdeaef377a1ad40d42d7127fc61a56a9dda675a8bb96c6195c3e203a65 src/components/SakuraScene.vue
+db9fd20e58b60e0c17525483f9d914640696358f5b2675604f5edc3f97be2f11 5f3003a54283cd0b35250c57871035f479adb95d8d91b1e40b9654e2fcefd63a src/styles/tokens.css
+- a9b813b7914f909518f5fe8923eab2f7ee0078c3ce969b1dbf8e437410eeaa7b tests/irohaConnectWidgetCurrent.spec.mjs
+4a3532fec8e077fa90093b1bd1a2a90fb415419ed5fd16213f0edb10a0065b1d 34539edd1bcaadac6bd919bd9c20061c95c528069ab21e271ef1294f800a9d68 tests/sakuraScene.spec.ts
+fec3eaa5158a3591e944cdc7be829012174abdbfdb2334fd7496d61a3456c2d2 2cf5edca018e71c9a175d50f5941ecc5b8ac2df3d4741eeb4c797b0e423bda88 tests/styleArchitecture.spec.ts
+89eec524493d9f4d4832251071a2d202f3b83183cf70b20bed0faaa9acba6f1e 47d3751ab64c59b1bf67c38346456b51383afb3164420397ff272f7e1521449a tsconfig.json
+157690b2975eec23248d4112d4890f54304c2048cfab39f651615790d2b4451b ef6dd7cf3d3c47ffa5b5e2ceff3c2340e61ee3f19bf948c3c343dfb345ff15b9 vitest.config.ts
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 943c803..d19c243 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -81,6 +81,9 @@ active development.
+   publication.
+ - `scripts/iroha-sdk-current.mjs`: direct sibling SDK export and byte-equivalence
+   gate.
++- `scripts/iroha-connect-widget-current.mjs`: sibling `@iroha/connect-widget`
++  sakura layer, which `src/components/SakuraScene.vue` hosts; the animation
++  itself is shared with every IrohaConnect app and lives in that package.
+ - `scripts/e2e/taira-api-smoke.mjs`: credentialed read-only live API gate.
+ 
+ ## Commands
+diff --git a/electron.vite.config.ts b/electron.vite.config.ts
+index d647db1..57fc1d0 100644
+--- a/electron.vite.config.ts
++++ b/electron.vite.config.ts
+@@ -6,6 +6,10 @@ import {
+   resolveCurrentIrohaSdkRoot,
+   resolveIrohaSourceGitRevision,
+ } from "./scripts/iroha-sdk-current.mjs";
++import {
++  buildIrohaConnectWidgetAliases,
++  resolveCurrentIrohaConnectWidgetRoot,
++} from "./scripts/iroha-connect-widget-current.mjs";
+ 
+ const projectRoot = process.cwd();
+ const resolveFromRoot = (...segments: string[]) =>
+@@ -41,6 +45,10 @@ const rendererAliases = [
+     find: /^buffer$/u,
+     replacement: resolveFromRoot("node_modules/buffer/index.js"),
+   },
++  // The sakura layer every SORA Nexus app shares, from the same checkout.
++  ...buildIrohaConnectWidgetAliases(
++    resolveCurrentIrohaConnectWidgetRoot({ projectRoot }),
++  ),
+ ];
+ const sharedDedupe = ["@noble/curves", "@noble/hashes"];
+ 
+diff --git a/scripts/iroha-connect-widget-current.mjs b/scripts/iroha-connect-widget-current.mjs
+new file mode 100644
+index 0000000..10a5f20
+--- /dev/null
++++ b/scripts/iroha-connect-widget-current.mjs
+@@ -0,0 +1,48 @@
++import { existsSync, lstatSync, realpathSync } from "node:fs";
++import { dirname, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++
++const defaultProjectRoot = resolve(
++  dirname(fileURLToPath(import.meta.url)),
++  "..",
++);
++
++export const IROHA_CONNECT_WIDGET_SAKURA_ENTRY = "@iroha/connect-widget/sakura";
++
++/**
++ * The SORA Nexus sakura layer is shared with every IrohaConnect app through
++ * `@iroha/connect-widget`, which ships beside the SDK in the sibling Iroha
++ * checkout. The wallet renders that checkout's current source; it never keeps
++ * its own copy of the animation.
++ */
++export const resolveCurrentIrohaConnectWidgetRoot = ({
++  projectRoot = defaultProjectRoot,
++} = {}) => {
++  const widgetRoot = resolve(
++    projectRoot,
++    "../iroha/javascript/iroha_connect_widget",
++  );
++  if (!existsSync(resolve(widgetRoot, "src", "sakura-element.js"))) {
++    throw new Error(
++      `The current @iroha/connect-widget sakura layer is unavailable at ${widgetRoot}.`,
++    );
++  }
++  const widgetRootStat = lstatSync(widgetRoot);
++  if (
++    !widgetRootStat.isDirectory() ||
++    widgetRootStat.isSymbolicLink() ||
++    realpathSync(widgetRoot) !== widgetRoot
++  ) {
++    throw new Error(
++      `The current @iroha/connect-widget root must be the real sibling directory at ${widgetRoot}.`,
++    );
++  }
++  return widgetRoot;
++};
++
++export const buildIrohaConnectWidgetAliases = (widgetRoot) => [
++  {
++    find: IROHA_CONNECT_WIDGET_SAKURA_ENTRY,
++    replacement: resolve(widgetRoot, "src", "sakura-element.js"),
++  },
++];
+diff --git a/src/components/SakuraScene.vue b/src/components/SakuraScene.vue
+index ec075e1..f3558c4 100644
+--- a/src/components/SakuraScene.vue
++++ b/src/components/SakuraScene.vue
+@@ -4,481 +4,32 @@
+ 
+ <script setup lang="ts">
+ import { onMounted, onBeforeUnmount, ref, watch } from "vue";
++import { SakuraField } from "@iroha/connect-widget/sakura";
+ import { useThemeStore } from "@/stores/theme";
+ 
++// Every SORA Nexus app draws the same sakura layer from the sibling
++// `@iroha/connect-widget`: petal shape and colors, density, pointer wind,
++// parallax (`--iroha-parallax-x` / `--iroha-parallax-y`), reduced motion,
++// low-power pacing and hidden-tab pausing. Change the animation there; this
++// component only hosts its canvas behind the wallet and follows the theme.
+ const canvas = ref<HTMLCanvasElement | null>(null);
+ const theme = useThemeStore();
+-
+-interface Petal {
+-  x: number;
+-  y: number;
+-  size: number;
+-  speedY: number;
+-  speedX: number;
+-  rotation: number;
+-  rotationSpeed: number;
+-  sway: number;
+-  flutterPhase: number;
+-  stuck: boolean;
+-  stickSide: "left" | "right" | null;
+-}
+-
+-interface PetalSprite {
+-  source: CanvasImageSource;
+-  close: () => void;
+-  renderer: "offscreen-bitmap" | "cached-canvas";
+-}
+-
+-let ctx: CanvasRenderingContext2D | null = null;
+-let petalSprite: PetalSprite | null = null;
+-let petals: Petal[] = [];
+-let frameId = 0;
+-let pointerFrameId = 0;
+-let lastFrameTime = 0;
+-let viewportWidth = 0;
+-let viewportHeight = 0;
+-let parallaxX = 0;
+-let parallaxY = 0;
+-let pendingPointer: { x: number; y: number } | null = null;
+-let reducedMotionQuery: MediaQueryList | null = null;
+-let reducedMotion = false;
+-let lowPowerMode = false;
+-const MAX_PETALS = 55;
+-const MIN_PETALS = 16;
+-const LOW_POWER_MAX_PETALS = 36;
+-const LOW_POWER_FRAME_INTERVAL = 1000 / 30;
+-const SPRITE_BASE_SIZE = 28;
+-const SPRITE_WIDTH = 48;
+-const SPRITE_HEIGHT = 80;
+-const SPRITE_CENTER_X = 24;
+-const SPRITE_CENTER_Y = 36;
+-const SPRITE_PIXEL_RATIO = 2;
+-const petalColor = () =>
+-  theme.current === "dark"
+-    ? "rgba(252, 181, 212, 0.9)"
+-    : "rgba(247, 166, 198, 0.92)";
+-
+-const createPetal = (width: number, height: number): Petal => ({
+-  x: Math.random() * width,
+-  y: Math.random() * height,
+-  size: 8 + Math.random() * 8,
+-  speedY: 0.4 + Math.random() * 1.2,
+-  speedX: -0.5 + Math.random() * 1.0,
+-  rotation: Math.random() * Math.PI * 2,
+-  rotationSpeed: -0.01 + Math.random() * 0.02,
+-  sway: 0.5 + Math.random() * 0.8,
+-  flutterPhase: Math.random() * Math.PI * 2,
+-  stuck: false,
+-  stickSide: null,
+-});
+-
+-const targetPetalCount = (width: number, height: number) => {
+-  if (reducedMotion) {
+-    return Math.min(18, MAX_PETALS);
+-  }
+-  const maximum = lowPowerMode ? LOW_POWER_MAX_PETALS : MAX_PETALS;
+-  return Math.max(
+-    MIN_PETALS,
+-    Math.min(maximum, Math.round((width * height) / 26_000)),
+-  );
+-};
+-
+-const syncPetalCount = (width: number, height: number) => {
+-  const count = targetPetalCount(width, height);
+-  if (petals.length > count) {
+-    petals = petals.slice(0, count);
+-    return;
+-  }
+-  while (petals.length < count) {
+-    petals.push(createPetal(width, height));
+-  }
+-};
+-
+-const tracePetalPath = (
+-  context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+-  size: number,
+-) => {
+-  const width = size * 0.78;
+-  const height = size * 1.12;
+-  context.beginPath();
+-  // A sakura-like single petal: top notch + wider shoulders + tapered tip.
+-  context.moveTo(0, -height * 0.76);
+-  context.bezierCurveTo(
+-    width * 0.22,
+-    -height * 1.02,
+-    width * 0.56,
+-    -height * 0.92,
+-    width * 0.68,
+-    -height * 0.54,
+-  );
+-  context.bezierCurveTo(
+-    width * 0.9,
+-    -height * 0.02,
+-    width * 0.62,
+-    height * 0.46,
+-    width * 0.22,
+-    height * 0.95,
+-  );
+-  context.bezierCurveTo(
+-    width * 0.08,
+-    height * 1.11,
+-    width * 0.03,
+-    height * 1.2,
+-    0,
+-    height * 1.23,
+-  );
+-  context.bezierCurveTo(
+-    -width * 0.06,
+-    height * 1.16,
+-    -width * 0.16,
+-    height * 1.05,
+-    -width * 0.3,
+-    height * 0.9,
+-  );
+-  context.bezierCurveTo(
+-    -width * 0.74,
+-    height * 0.34,
+-    -width * 0.95,
+-    -height * 0.06,
+-    -width * 0.66,
+-    -height * 0.58,
+-  );
+-  context.bezierCurveTo(
+-    -width * 0.56,
+-    -height * 0.92,
+-    -width * 0.2,
+-    -height * 1.02,
+-    0,
+-    -height * 0.76,
+-  );
+-  context.fill();
+-};
+-
+-const paintPetalSprite = (
+-  spriteContext: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+-) => {
+-  spriteContext.setTransform(
+-    SPRITE_PIXEL_RATIO,
+-    0,
+-    0,
+-    SPRITE_PIXEL_RATIO,
+-    0,
+-    0,
+-  );
+-  spriteContext.clearRect(0, 0, SPRITE_WIDTH, SPRITE_HEIGHT);
+-  spriteContext.translate(SPRITE_CENTER_X, SPRITE_CENTER_Y);
+-  spriteContext.fillStyle = petalColor();
+-  tracePetalPath(spriteContext, SPRITE_BASE_SIZE);
+-};
+-
+-const createPetalSprite = (): PetalSprite | null => {
+-  const physicalWidth = SPRITE_WIDTH * SPRITE_PIXEL_RATIO;
+-  const physicalHeight = SPRITE_HEIGHT * SPRITE_PIXEL_RATIO;
+-  if (typeof OffscreenCanvas === "function") {
+-    try {
+-      const offscreen = new OffscreenCanvas(physicalWidth, physicalHeight);
+-      const spriteContext = offscreen.getContext("2d", { alpha: true });
+-      if (spriteContext) {
+-        paintPetalSprite(spriteContext);
+-        const bitmap = offscreen.transferToImageBitmap();
+-        return {
+-          source: bitmap,
+-          close: () => bitmap.close(),
+-          renderer: "offscreen-bitmap",
+-        };
+-      }
+-    } catch (_error) {
+-      // Some sandboxed renderers expose OffscreenCanvas but block bitmap
+-      // transfer. The cached DOM canvas below preserves the animation.
+-    }
+-  }
+-
+-  const spriteCanvas = document.createElement("canvas");
+-  spriteCanvas.width = physicalWidth;
+-  spriteCanvas.height = physicalHeight;
+-  const spriteContext = spriteCanvas.getContext("2d", { alpha: true });
+-  if (!spriteContext) {
+-    return null;
+-  }
+-  paintPetalSprite(spriteContext);
+-  return {
+-    source: spriteCanvas,
+-    close: () => undefined,
+-    renderer: "cached-canvas",
+-  };
+-};
+-
+-const refreshPetalSprite = () => {
+-  petalSprite?.close();
+-  petalSprite = createPetalSprite();
+-  if (canvas.value) {
+-    canvas.value.dataset.renderer = petalSprite?.renderer ?? "canvas-path";
+-  }
+-};
+-
+-const detectLowPowerMode = () => {
+-  const connection = (
+-    navigator as Navigator & { connection?: { saveData?: boolean } }
+-  ).connection;
+-  const cores = Number(navigator.hardwareConcurrency);
+-  return (
+-    connection?.saveData === true ||
+-    (Number.isFinite(cores) && cores > 0 && cores <= 4)
+-  );
+-};
+-
+-const resizeCanvas = () => {
+-  const el = canvas.value;
+-  if (!el) return;
+-  viewportWidth = window.innerWidth;
+-  viewportHeight = window.innerHeight;
+-  const devicePixelRatio = window.devicePixelRatio;
+-  const pixelRatio =
+-    Number.isFinite(devicePixelRatio) && devicePixelRatio > 0
+-      ? Math.min(Math.max(devicePixelRatio, 1), 2)
+-      : 1;
+-  el.width = Math.round(viewportWidth * pixelRatio);
+-  el.height = Math.round(viewportHeight * pixelRatio);
+-  el.style.width = `${viewportWidth}px`;
+-  el.style.height = `${viewportHeight}px`;
+-  ctx?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+-  if (ctx) {
+-    ctx.imageSmoothingEnabled = true;
+-  }
+-  syncPetalCount(viewportWidth, viewportHeight);
+-  petals.forEach((petal) => {
+-    petal.x = Math.min(
+-      Math.max(petal.x, -petal.size),
+-      viewportWidth + petal.size,
+-    );
+-    petal.y = Math.min(
+-      Math.max(petal.y, -petal.size),
+-      viewportHeight + petal.size,
+-    );
+-  });
+-  if (reducedMotion) {
+-    drawFrame(false, 0);
+-  }
+-};
+-
+-const drawPetal = (petal: Petal) => {
+-  const sprite = petalSprite;
+-  if (!ctx || !sprite) return;
+-  ctx.save();
+-  ctx.translate(petal.x, petal.y);
+-  ctx.rotate(petal.rotation);
+-  const flutter =
+-    Math.sin(petal.rotation * 2.6 + petal.flutterPhase) *
+-    (0.05 + petal.sway * 0.03);
+-  ctx.scale(1 + flutter, 1 - flutter * 0.42);
+-  const spriteScale = petal.size / SPRITE_BASE_SIZE;
+-  ctx.drawImage(
+-    sprite.source,
+-    -SPRITE_CENTER_X * spriteScale,
+-    -SPRITE_CENTER_Y * spriteScale,
+-    SPRITE_WIDTH * spriteScale,
+-    SPRITE_HEIGHT * spriteScale,
+-  );
+-  ctx.restore();
+-};
+-
+-const updatePetal = (
+-  petal: Petal,
+-  width: number,
+-  height: number,
+-  parallaxX: number,
+-  frameScale: number,
+-) => {
+-  const wind = parallaxX * 1.5;
+-  if (petal.stuck) {
+-    petal.y += petal.speedY * 1.4 * frameScale;
+-    petal.x = petal.stickSide === "left" ? petal.size : width - petal.size;
+-    if (Math.abs(parallaxX) < 0.12) {
+-      petal.stuck = false;
+-      petal.stickSide = null;
+-    }
+-  } else {
+-    petal.y += petal.speedY * frameScale;
+-    petal.x +=
+-      (petal.speedX + wind + Math.sin(petal.y / 40) * petal.sway * 0.3) *
+-      frameScale;
+-    if (Math.abs(parallaxX) > 0.2) {
+-      if (petal.x < petal.size * 1.5 && parallaxX < 0) {
+-        petal.stuck = true;
+-        petal.stickSide = "left";
+-        petal.x = petal.size;
+-      } else if (petal.x > width - petal.size * 1.5 && parallaxX > 0) {
+-        petal.stuck = true;
+-        petal.stickSide = "right";
+-        petal.x = width - petal.size;
+-      }
+-    }
+-  }
+-  petal.rotation += petal.rotationSpeed * frameScale;
+-  if (petal.y > height + petal.size) {
+-    petal.y = -petal.size;
+-    petal.x = Math.random() * width;
+-    petal.stuck = false;
+-    petal.stickSide = null;
+-  }
+-  if (!petal.stuck) {
+-    if (petal.x > width + petal.size) {
+-      petal.x = -petal.size;
+-    } else if (petal.x < -petal.size) {
+-      petal.x = width + petal.size;
+-    }
+-  }
+-};
+-
+-const drawFrame = (advance: boolean, frameScale: number) => {
+-  const el = canvas.value;
+-  const context = ctx;
+-  if (!context || !el) return;
+-  context.clearRect(0, 0, viewportWidth, viewportHeight);
+-  petals.forEach((petal) => {
+-    if (advance) {
+-      updatePetal(petal, viewportWidth, viewportHeight, parallaxX, frameScale);
+-    }
+-    const offsetX = parallaxX * 20 * (petal.stuck ? 0.2 : 1);
+-    const offsetY = parallaxY * 15 * (petal.stuck ? 0.3 : 1);
+-    context.save();
+-    context.translate(offsetX, offsetY);
+-    drawPetal(petal);
+-    context.restore();
+-  });
+-};
+-
+-const render = (timestamp: number) => {
+-  if (document.hidden || reducedMotion) {
+-    frameId = 0;
+-    lastFrameTime = 0;
+-    return;
+-  }
+-  if (
+-    lowPowerMode &&
+-    lastFrameTime &&
+-    timestamp - lastFrameTime + 0.5 < LOW_POWER_FRAME_INTERVAL
+-  ) {
+-    frameId = requestAnimationFrame(render);
+-    return;
+-  }
+-  const delta = lastFrameTime ? timestamp - lastFrameTime : 1000 / 60;
+-  lastFrameTime = timestamp;
+-  drawFrame(true, Math.min(Math.max(delta / (1000 / 60), 0.25), 3));
+-  frameId = requestAnimationFrame(render);
+-};
+-
+-const startAnimation = () => {
+-  if (frameId || document.hidden || reducedMotion) {
+-    return;
+-  }
+-  lastFrameTime = 0;
+-  frameId = requestAnimationFrame(render);
+-};
+-
+-const stopAnimation = () => {
+-  if (frameId) {
+-    cancelAnimationFrame(frameId);
+-    frameId = 0;
+-  }
+-  lastFrameTime = 0;
+-};
+-
+-const updatePointer = (event: PointerEvent) => {
+-  if (reducedMotion) {
+-    return;
+-  }
+-  pendingPointer = { x: event.clientX, y: event.clientY };
+-  if (pointerFrameId) {
+-    return;
+-  }
+-  pointerFrameId = requestAnimationFrame(() => {
+-    pointerFrameId = 0;
+-    if (!pendingPointer) {
+-      return;
+-    }
+-    parallaxX = pendingPointer.x / Math.max(viewportWidth, 1) - 0.5;
+-    parallaxY = pendingPointer.y / Math.max(viewportHeight, 1) - 0.5;
+-    pendingPointer = null;
+-    document.documentElement.style.setProperty(
+-      "--parallax-x",
+-      parallaxX.toFixed(3),
+-    );
+-    document.documentElement.style.setProperty(
+-      "--parallax-y",
+-      parallaxY.toFixed(3),
+-    );
+-  });
+-};
+-
+-const handleVisibilityChange = () => {
+-  if (document.hidden) {
+-    stopAnimation();
+-    return;
+-  }
+-  if (reducedMotion) {
+-    drawFrame(false, 0);
+-    return;
+-  }
+-  startAnimation();
+-};
+-
+-const handleReducedMotionChange = (event: MediaQueryListEvent) => {
+-  reducedMotion = event.matches;
+-  parallaxX = 0;
+-  parallaxY = 0;
+-  document.documentElement.style.setProperty("--parallax-x", "0");
+-  document.documentElement.style.setProperty("--parallax-y", "0");
+-  syncPetalCount(viewportWidth, viewportHeight);
+-  if (reducedMotion) {
+-    stopAnimation();
+-    drawFrame(false, 0);
+-    return;
+-  }
+-  startAnimation();
+-};
++let field: SakuraField | null = null;
+ 
+ onMounted(() => {
+   const el = canvas.value;
+   if (!el) return;
+-  ctx = el.getContext("2d", { alpha: true, desynchronized: true });
+-  lowPowerMode = detectLowPowerMode();
+-  reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+-  reducedMotion = reducedMotionQuery.matches;
+-  refreshPetalSprite();
+-  resizeCanvas();
+-  window.addEventListener("resize", resizeCanvas);
+-  window.addEventListener("pointermove", updatePointer, { passive: true });
+-  document.addEventListener("visibilitychange", handleVisibilityChange);
+-  reducedMotionQuery.addEventListener("change", handleReducedMotionChange);
+-  if (reducedMotion) {
+-    drawFrame(false, 0);
+-  } else {
+-    startAnimation();
+-  }
++  field = new SakuraField(el, { theme: theme.current }).start();
+ });
+ 
+ onBeforeUnmount(() => {
+-  window.removeEventListener("resize", resizeCanvas);
+-  window.removeEventListener("pointermove", updatePointer);
+-  document.removeEventListener("visibilitychange", handleVisibilityChange);
+-  reducedMotionQuery?.removeEventListener("change", handleReducedMotionChange);
+-  stopAnimation();
+-  petalSprite?.close();
+-  petalSprite = null;
+-  if (pointerFrameId) {
+-    cancelAnimationFrame(pointerFrameId);
+-  }
++  field?.destroy();
++  field = null;
+ });
+ 
+ watch(
+   () => theme.current,
+-  () => {
+-    refreshPetalSprite();
+-    if (reducedMotion) {
+-      drawFrame(false, 0);
+-    }
+-  },
++  (current) => field?.setTheme(current),
+ );
+ </script>
+ 
+diff --git a/src/styles/tokens.css b/src/styles/tokens.css
+index 8b44a03..304e212 100644
+--- a/src/styles/tokens.css
++++ b/src/styles/tokens.css
+@@ -1,6 +1,7 @@
+ :root {
+-  --parallax-x: 0;
+-  --parallax-y: 0;
++  /* Pointer parallax written by the shared SORA Nexus sakura layer. */
++  --iroha-parallax-x: 0;
++  --iroha-parallax-y: 0;
+ 
+   --font-sans:
+     "Sora", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+diff --git a/tests/irohaConnectWidgetCurrent.spec.mjs b/tests/irohaConnectWidgetCurrent.spec.mjs
+new file mode 100644
+index 0000000..b25e3ce
+--- /dev/null
++++ b/tests/irohaConnectWidgetCurrent.spec.mjs
+@@ -0,0 +1,64 @@
++import {
++  mkdirSync,
++  mkdtempSync,
++  realpathSync,
++  rmSync,
++  symlinkSync,
++  writeFileSync,
++} from "node:fs";
++import { tmpdir } from "node:os";
++import { resolve } from "node:path";
++import { describe, expect, it } from "vitest";
++import {
++  buildIrohaConnectWidgetAliases,
++  resolveCurrentIrohaConnectWidgetRoot,
++} from "../scripts/iroha-connect-widget-current.mjs";
++
++describe("current IrohaConnect widget sakura layer", () => {
++  it("selects the direct sibling widget and pins its sakura entry", () => {
++    const widgetRoot = resolveCurrentIrohaConnectWidgetRoot({
++      projectRoot: process.cwd(),
++    });
++
++    expect(widgetRoot).toBe(
++      resolve(process.cwd(), "../iroha/javascript/iroha_connect_widget"),
++    );
++    expect(buildIrohaConnectWidgetAliases(widgetRoot)).toEqual([
++      {
++        find: "@iroha/connect-widget/sakura",
++        replacement: resolve(widgetRoot, "src", "sakura-element.js"),
++      },
++    ]);
++  });
++
++  it("refuses a missing or linked widget checkout", () => {
++    const workspace = realpathSync(
++      mkdtempSync(resolve(tmpdir(), "iroha-connect-widget-current-")),
++    );
++    try {
++      const projectRoot = resolve(workspace, "iroha-demo-javascript");
++      mkdirSync(projectRoot);
++      expect(() =>
++        resolveCurrentIrohaConnectWidgetRoot({ projectRoot }),
++      ).toThrow(/sakura layer is unavailable/u);
++
++      const elsewhere = resolve(workspace, "elsewhere");
++      mkdirSync(resolve(elsewhere, "src"), { recursive: true });
++      writeFileSync(
++        resolve(elsewhere, "src", "sakura-element.js"),
++        "export {};\n",
++      );
++      mkdirSync(resolve(workspace, "iroha", "javascript"), { recursive: true });
++      symlinkSync(
++        elsewhere,
++        resolve(workspace, "iroha", "javascript", "iroha_connect_widget"),
++        "dir",
++      );
++      expect(() =>
++        resolveCurrentIrohaConnectWidgetRoot({ projectRoot }),
++      ).toThrow(/real sibling directory/u);
++    } finally {
++      rmSync(workspace, { recursive: true, force: true });
++    }
++  });
++});
+diff --git a/tests/sakuraScene.spec.ts b/tests/sakuraScene.spec.ts
+index 29ca3ad..a574105 100644
+--- a/tests/sakuraScene.spec.ts
++++ b/tests/sakuraScene.spec.ts
+@@ -157,8 +157,8 @@ describe("SakuraScene", () => {
+   afterEach(() => {
+     wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
+     localStorage.removeItem("iroha-demo:theme");
+-    document.documentElement.style.removeProperty("--parallax-x");
+-    document.documentElement.style.removeProperty("--parallax-y");
++    document.documentElement.style.removeProperty("--iroha-parallax-x");
++    document.documentElement.style.removeProperty("--iroha-parallax-y");
+     vi.unstubAllGlobals();
+     vi.restoreAllMocks();
+   });
+@@ -188,6 +188,13 @@ describe("SakuraScene", () => {
+     );
+   });
+ 
++  it("draws the sakura layer every SORA Nexus app shares, not a copy", () => {
++    expect(sakuraSource).toMatch(
++      /import\s*\{\s*SakuraField\s*\}\s*from\s*"@iroha\/connect-widget\/sakura"/u,
++    );
++    expect(sakuraSource).not.toMatch(/bezierCurveTo|requestAnimationFrame/u);
++  });
++
+   it.each([
+     { pixelRatio: 3, expected: 2, label: "caps oversized DPR" },
+     { pixelRatio: Number.NaN, expected: 1, label: "defaults a NaN DPR" },
+@@ -411,17 +418,17 @@ describe("SakuraScene", () => {
+   it("responds to live reduced-motion changes and resets cached parallax", () => {
+     const motion = installMotionPreference(false);
+     mountScene();
+-    document.documentElement.style.setProperty("--parallax-x", "0.42");
+-    document.documentElement.style.setProperty("--parallax-y", "-0.31");
++    document.documentElement.style.setProperty("--iroha-parallax-x", "0.42");
++    document.documentElement.style.setProperty("--iroha-parallax-y", "-0.31");
+ 
+     motion.set(true);
+     expect(cancelFrame).toHaveBeenCalledWith(1);
+     expect(
+-      document.documentElement.style.getPropertyValue("--parallax-x"),
+-    ).toBe("0");
++      document.documentElement.style.getPropertyValue("--iroha-parallax-x"),
++    ).toBe("0.000");
+     expect(
+-      document.documentElement.style.getPropertyValue("--parallax-y"),
+-    ).toBe("0");
++      document.documentElement.style.getPropertyValue("--iroha-parallax-y"),
++    ).toBe("0.000");
+     expect(context.drawImage).toHaveBeenCalled();
+ 
+     motion.set(false);
+@@ -444,10 +451,10 @@ describe("SakuraScene", () => {
+     expect(requestFrame).toHaveBeenCalledTimes(2);
+     runFrame(2, 10);
+     expect(
+-      document.documentElement.style.getPropertyValue("--parallax-x"),
++      document.documentElement.style.getPropertyValue("--iroha-parallax-x"),
+     ).toBe("0.250");
+     expect(
+-      document.documentElement.style.getPropertyValue("--parallax-y"),
++      document.documentElement.style.getPropertyValue("--iroha-parallax-y"),
+     ).toBe("0.000");
+   });
+ 
+diff --git a/tests/styleArchitecture.spec.ts b/tests/styleArchitecture.spec.ts
+index 0497681..5b2fbb6 100644
+--- a/tests/styleArchitecture.spec.ts
++++ b/tests/styleArchitecture.spec.ts
+@@ -326,7 +326,7 @@ describe("Quiet Sakura style architecture", () => {
+       }
+     }
+ 
+-    const runtimeOwned = new Set(["--parallax-x", "--parallax-y"]);
++    const runtimeOwned = new Set(["--iroha-parallax-x", "--iroha-parallax-y"]);
+     const unresolved = [...referenced]
+       .filter(
+         ([property]) => !declared.has(property) && !runtimeOwned.has(property),
+diff --git a/tsconfig.json b/tsconfig.json
+index c3ce9fb..08ab198 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -31,6 +31,9 @@
+       ],
+       "@iroha/iroha-js/sccp": [
+         "../iroha/javascript/iroha_js/index.d.ts"
++      ],
++      "@iroha/connect-widget/sakura": [
++        "../iroha/javascript/iroha_connect_widget/sakura.d.ts"
+       ]
+     }
+   }
+diff --git a/vitest.config.ts b/vitest.config.ts
+index f20cddf..17b7a7b 100644
+--- a/vitest.config.ts
++++ b/vitest.config.ts
+@@ -7,10 +7,17 @@ import {
+   resolveCurrentIrohaSdkRoot,
+   resolveIrohaSourceGitRevision,
+ } from "./scripts/iroha-sdk-current.mjs";
++import {
++  buildIrohaConnectWidgetAliases,
++  resolveCurrentIrohaConnectWidgetRoot,
++} from "./scripts/iroha-connect-widget-current.mjs";
+ 
+ const __filename = fileURLToPath(import.meta.url);
+ const __dirname = dirname(__filename);
+ const irohaSdkRoot = resolveCurrentIrohaSdkRoot({ projectRoot: __dirname });
++const irohaConnectWidgetRoot = resolveCurrentIrohaConnectWidgetRoot({
++  projectRoot: __dirname,
++});
+ const irohaSourceGitRevision = resolveIrohaSourceGitRevision({
+   sdkRoot: irohaSdkRoot,
+ });
+@@ -43,6 +50,7 @@ export default defineConfig({
+         ),
+       },
+       ...buildIrohaSdkAliases(irohaSdkRoot),
++      ...buildIrohaConnectWidgetAliases(irohaConnectWidgetRoot),
+     ],
+     dedupe: ["@noble/curves", "@noble/hashes"],
+   },
