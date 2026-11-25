@@ -257,7 +257,10 @@ describe("game settlement review", () => {
       "authority_mismatch",
       /^The transaction authority is not the paired account: /u,
     ],
-    ["network_id_mismatch", /not for this session's network hash:97104D6D/u],
+    [
+      "network_id_mismatch",
+      /^The transaction NetworkId is not this session's hash:97104D6D/u,
+    ],
     [
       "malformed_instruction",
       /^The transaction payload is not a reviewable game settlement: /u,

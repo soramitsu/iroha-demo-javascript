@@ -1367,7 +1367,7 @@ const reviewGameSettlementPayload = (
     }
     if (code === "network_id_mismatch") {
       throw new Error(
-        `The transaction is not for this session's network ${input.expectedNetworkId}: ${message}`,
+        `The transaction NetworkId is not this session's ${input.expectedNetworkId}: ${message}`,
       );
     }
     throw new Error(

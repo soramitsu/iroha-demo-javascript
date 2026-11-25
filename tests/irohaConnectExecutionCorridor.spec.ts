@@ -351,7 +351,10 @@ describe(
         "wrong account",
         "The transaction authority is not the paired account: x",
       ],
-      ["wrong network", "The transaction is not for this session's network: x"],
+      [
+        "wrong network",
+        "The transaction NetworkId is not this session's network: x",
+      ],
       [
         "changed payload",
         "The transaction payload is not a reviewable game settlement: x",
