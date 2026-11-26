@@ -92,12 +92,38 @@ const describeError = (error, depth = 0) =>
     : { name: "Error", message: String(error) };
 const delay = (ms) =>
   new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+const roundMs = (ms) => Math.round(ms * 10) / 10;
+
+/**
+ * Run `work` synchronously and report its wall time and the process CPU time
+ * it used (all threads, including the garbage collector), then return its
+ * value or rethrow its error.
+ */
+export const measureSynchronous = (work, report) => {
+  const cpuBefore = process.cpuUsage();
+  const started = performance.now();
+  let ok = false;
+  try {
+    const value = work();
+    ok = true;
+    return value;
+  } finally {
+    const cpu = process.cpuUsage(cpuBefore);
+    report({
+      ok,
+      wallMs: roundMs(performance.now() - started),
+      processCpuMs: roundMs((cpu.user + cpu.system) / 1000),
+    });
+  }
+};
 
 // ───────────────────────────── case plan ─────────────────────────────────────
 
 /**
  * `decision` is what the harness does when the wallet shows a signing review.
- * `expect` is the outcome the case must reach. `pending` (unused since the
+ * `expect` is the outcome the case must reach. `refusal`, for a refusal before
+ * consent, is the wallet reason the game must receive, so that the intended
+ * check (not some earlier one) is the one that fired. `pending` (unused since the
  * wallet's execution-request corridor landed) would name a wallet change a
  * case waits for; such cases run only with `--include-pending`.
  */
@@ -138,6 +164,7 @@ export const ACCEPTANCE_CASES = Object.freeze({
     request: "settlement-changed-outcome",
     decision: "reject",
     expect: "refused-before-consent",
+    refusal: /settlement outcome differs from its statement commitment/u,
   },
   "settlement-wrong-network": {
     summary: "A settlement for another NetworkId is refused before consent.",
@@ -145,6 +172,7 @@ export const ACCEPTANCE_CASES = Object.freeze({
     request: "settlement-wrong-network",
     decision: "reject",
     expect: "refused-before-consent",
+    refusal: /The transaction NetworkId is not this session's/u,
   },
   "settlement-wrong-account": {
     summary:
@@ -153,6 +181,7 @@ export const ACCEPTANCE_CASES = Object.freeze({
     request: "settlement-wrong-account",
     decision: "reject",
     expect: "refused-before-consent",
+    refusal: /The transaction authority is not the paired account/u,
   },
   oversize: {
     summary:
@@ -239,6 +268,52 @@ export const digestFiles = (root, files) =>
   Object.fromEntries(
     files.map((file) => [file, sha256Hex(readFileSync(join(root, file)))]),
   );
+
+/**
+ * Per-case responsiveness: every synchronous transaction inspection (as the
+ * preload thread would run it), the slowest bridge calls, and what the
+ * renderer's main thread experienced in the harness.
+ */
+export const summarizeResponsiveness = (events, renderer) => {
+  const inspections = events
+    .filter((event) => event.event === "inspection")
+    .map(({ payloadBytes, ok, wallMs, processCpuMs }) => ({
+      payloadBytes,
+      ok,
+      wallMs,
+      processCpuMs,
+    }));
+  const bridgeCalls = events
+    .filter(
+      (event) =>
+        event.event === "bridge" && typeof event.durationMs === "number",
+    )
+    .map(({ method, durationMs }) => ({ method, durationMs }))
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, 3);
+  const longTasks = renderer?.longTasks ?? [];
+  const stalls = renderer?.stalls ?? [];
+  return {
+    inspections,
+    slowestBridgeCalls: bridgeCalls,
+    renderer:
+      renderer === null || renderer === undefined
+        ? null
+        : {
+            longTaskObserver: renderer.longTaskObserver,
+            longestTaskMs: Math.max(
+              0,
+              ...longTasks.map((task) => task.durationMs),
+            ),
+            longestHeartbeatGapMs: Math.max(
+              0,
+              ...stalls.map((stall) => stall.gapMs),
+            ),
+            longTasksOver1s: longTasks.filter((task) => task.durationMs >= 1000)
+              .length,
+          },
+  };
+};
 
 // ───────────────────────────── loopback relay ────────────────────────────────
 
@@ -764,11 +839,14 @@ const runGameClient = async () => {
           ? "skipped for a deliberately foreign request"
           : (codec.validateBrowserInstructionTransactionSignable(signable),
             "passed");
+      // `RaceChainClient.signTransaction` checks the transport against the
+      // client's own pinned network, never the payload's, so a request built
+      // for another network still reaches the wallet.
       await client.checkWalletTransactionTransport(
         payloadBytes.byteLength,
         fetch,
         relayOrigin,
-        networkId,
+        network,
       );
       let timer;
       const timeout = new Promise((_, reject) => {
@@ -931,7 +1009,32 @@ const ENDPOINT_FEATURES = Object.freeze([
  */
 export const buildRendererInitScript = (config) => `(() => {
   const config = ${JSON.stringify(config)};
-  const state = { pendingDeepLink: null, unavailable: [] };
+  const state = { pendingDeepLink: null, unavailable: [], longTasks: [], stalls: [] };
+  // Responsiveness: main-thread long tasks, plus a heartbeat that notices any
+  // stall (a synchronous bridge call holds the main thread like preload does).
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        state.longTasks.push({
+          startEpochMs: Math.round(performance.timeOrigin + entry.startTime),
+          durationMs: Math.round(entry.duration),
+        });
+      }
+    }).observe({ type: "longtask", buffered: true });
+  } catch {
+    state.longTasks = null;
+  }
+  let heartbeat = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    if (now - heartbeat > 250) {
+      state.stalls.push({
+        endEpochMs: Math.round(performance.timeOrigin + now),
+        gapMs: Math.round(now - heartbeat),
+      });
+    }
+    heartbeat = now;
+  }, 50);
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith("iroha-demo:")) localStorage.removeItem(key);
   }
@@ -1205,14 +1308,25 @@ const startWallet = async ({
       });
       return approved;
     },
-    // Same wiring as electron/preload.ts.
+    // Same wiring as electron/preload.ts. The review is synchronous there and
+    // runs on the renderer's preload thread, so its duration is how long the
+    // packaged window would stop responding; it is measured, not changed.
     reviewTransaction: (context, payloadBytes) =>
-      reviewer.reviewConnectTransactionPayload({
-        payloadBytes,
-        expectedAuthority: context.accountId,
-        expectedNetworkId: context.networkId,
-        networkPrefix: context.networkPrefix,
-      }),
+      measureSynchronous(
+        () =>
+          reviewer.reviewConnectTransactionPayload({
+            payloadBytes,
+            expectedAuthority: context.accountId,
+            expectedNetworkId: context.networkId,
+            networkPrefix: context.networkPrefix,
+          }),
+        (timing) =>
+          record({
+            event: "inspection",
+            payloadBytes: payloadBytes.length,
+            ...timing,
+          }),
+      ),
     sign: async (_context, message) => {
       const signature = Buffer.from(ed25519.sign(message, privateKey));
       return {
@@ -1302,11 +1416,13 @@ const startWallet = async ({
             "bridge request is too large",
           );
           input = JSON.parse(Buffer.concat(chunks).toString("utf8")).input;
+          const started = performance.now();
           const value = await bridge[method](input ?? undefined);
           record({
             event: "bridge",
             method,
             ok: true,
+            durationMs: roundMs(performance.now() - started),
             ...summarize(method, input, value),
           });
           reply = { ok: true, value: value === undefined ? null : value };
@@ -1463,6 +1579,18 @@ const startWallet = async ({
       page.evaluate(() => [
         ...new Set(window.__soraCarsAcceptance.state.unavailable),
       ]),
+    /** Main-thread long tasks and heartbeat stalls since `sinceEpochMs`. */
+    rendererStalls: (sinceEpochMs) =>
+      page.evaluate((since) => {
+        const { longTasks, stalls } = window.__soraCarsAcceptance.state;
+        return {
+          longTaskObserver: longTasks !== null,
+          longTasks: (longTasks ?? []).filter(
+            (task) => task.startEpochMs + task.durationMs >= since,
+          ),
+          stalls: stalls.filter((stall) => stall.endEpochMs >= since),
+        };
+      }, sinceEpochMs),
     offerDeepLink: (uri) =>
       page.evaluate(
         (link) => window.__soraCarsAcceptance.offerDeepLink(link),
@@ -1627,6 +1755,7 @@ const main = async () => {
     for (const name of options.cases) {
       const plan = ACCEPTANCE_CASES[name];
       const from = timeline.length;
+      const caseStartedAtMs = Date.now();
       const entry = {
         name,
         summary: plan.summary,
@@ -1767,6 +1896,18 @@ const main = async () => {
           if (plan.expect) {
             assert.equal(entry.outcome, plan.expect, `${name}: outcome`);
           }
+          if (plan.refusal) {
+            assert.equal(
+              entry.game.response.error?.code,
+              "INVALID_TRANSACTION",
+              `${name}: refusal code`,
+            );
+            assert.match(
+              entry.game.response.error.message,
+              plan.refusal,
+              `${name}: refusal reason`,
+            );
+          }
           // Invariants that hold for every case: a signature exists only after
           // an approval in the renderer, and the game must be able to verify it.
           if (entry.game.response.type === "sign_result_ok") {
@@ -1791,6 +1932,10 @@ const main = async () => {
         entry.panel = await wallet.connectPanel().catch(() => null);
         entry.openDialog = await wallet.openDialog().catch(() => null);
       } finally {
+        entry.responsiveness = summarizeResponsiveness(
+          walletEvents(from),
+          await wallet.rendererStalls(caseStartedAtMs).catch(() => null),
+        );
         await game.call("close").catch(() => {});
         // Leave no dialog behind for the next case.
         if (await wallet.openDialog().catch(() => null)) {

@@ -18,9 +18,11 @@ import {
   buildRendererInitScript,
   describeCheckout,
   digestFiles,
+  measureSynchronous,
   parseAcceptanceArguments,
   sessionIdFieldBytes,
   startLoopbackRelay,
+  summarizeResponsiveness,
   WALLET_SOURCE_FILES,
 } from "../scripts/e2e/sora-cars-connect-acceptance.mjs";
 
@@ -70,6 +72,35 @@ describe("SORA Cars acceptance case plan", { timeout: TIMEOUT_MS }, () => {
     expect(
       parseAcceptanceArguments(["--cases", "oversize, pairing", "--headed"]),
     ).toMatchObject({ cases: ["oversize", "pairing"], headed: true });
+  });
+
+  it("names the wallet reason each refusal before consent must carry", () => {
+    const refusals = Object.entries(ACCEPTANCE_CASES).filter(
+      ([, plan]) => plan.refusal,
+    );
+    expect(refusals.map(([name]) => name)).toEqual([
+      "settlement-changed-outcome",
+      "settlement-wrong-network",
+      "settlement-wrong-account",
+    ]);
+    for (const [, plan] of refusals) {
+      expect(plan.expect).toBe("refused-before-consent");
+    }
+    const reason = (name) => ACCEPTANCE_CASES[name].refusal;
+    // The wording electron/connectTransactionReview.ts uses for each check.
+    expect(
+      "The wallet refused this transaction: The transaction NetworkId is not this session's hash:…: transaction payload NetworkId does not match",
+    ).toMatch(reason("settlement-wrong-network"));
+    expect(
+      "The wallet refused this transaction: The transaction authority is not the paired account: transaction payload authority does not match the requested signer",
+    ).toMatch(reason("settlement-wrong-account"));
+    expect(
+      "The wallet refused this transaction: The transaction payload is not a reviewable game settlement: invalid settlement: settlement outcome differs from its statement commitment",
+    ).toMatch(reason("settlement-changed-outcome"));
+    // A refusal for another reason does not satisfy the network case.
+    expect(
+      "The wallet refused this transaction: The transaction authority is not the paired account: …",
+    ).not.toMatch(reason("settlement-wrong-network"));
   });
 
   it("rejects unknown cases and arguments", () => {
@@ -127,6 +158,134 @@ describe("SORA Cars acceptance provenance", { timeout: TIMEOUT_MS }, () => {
   });
 });
 
+describe("SORA Cars acceptance responsiveness", () => {
+  it("measures a synchronous call and returns its value", () => {
+    const reports = [];
+    const value = measureSynchronous(
+      () => {
+        let total = 0;
+        for (let index = 0; index < 1e5; index += 1) total += index;
+        return total;
+      },
+      (timing) => reports.push(timing),
+    );
+    expect(value).toBe(4_999_950_000);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].ok).toBe(true);
+    expect(reports[0].wallMs).toBeGreaterThanOrEqual(0);
+    expect(reports[0].processCpuMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it("reports a failed call and rethrows its error", () => {
+    const reports = [];
+    expect(() =>
+      measureSynchronous(
+        () => {
+          throw new TypeError("not a reviewable game settlement");
+        },
+        (timing) => reports.push(timing),
+      ),
+    ).toThrow(/not a reviewable game settlement/u);
+    expect(reports).toEqual([
+      expect.objectContaining({ ok: false, wallMs: expect.any(Number) }),
+    ]);
+  });
+
+  it("summarizes inspections, the slowest bridge calls and renderer stalls", () => {
+    const events = [
+      {
+        event: "bridge",
+        method: "setIrohaConnectContext",
+        ok: true,
+        durationMs: 1,
+      },
+      {
+        event: "inspection",
+        payloadBytes: 2_719_809,
+        ok: true,
+        wallMs: 9800.4,
+        processCpuMs: 10123.1,
+        extra: "dropped",
+      },
+      {
+        event: "bridge",
+        method: "processIrohaConnectFrame",
+        ok: true,
+        durationMs: 10012.5,
+      },
+      { event: "native-confirmation", approved: true },
+      {
+        event: "inspection",
+        payloadBytes: 2_719_809,
+        ok: true,
+        wallMs: 9700,
+        processCpuMs: 9901,
+      },
+      {
+        event: "bridge",
+        method: "approveIrohaConnectRequest",
+        ok: true,
+        durationMs: 9950,
+      },
+      {
+        event: "bridge",
+        method: "rejectIrohaConnectRequest",
+        ok: true,
+        durationMs: 2,
+      },
+      { event: "bridge", method: "closeIrohaConnectSession", ok: true },
+    ];
+    const summary = summarizeResponsiveness(events, {
+      longTaskObserver: true,
+      longTasks: [
+        { startEpochMs: 1, durationMs: 10050 },
+        { startEpochMs: 2, durationMs: 80 },
+      ],
+      stalls: [{ endEpochMs: 3, gapMs: 10040 }],
+    });
+    expect(summary.inspections).toEqual([
+      {
+        payloadBytes: 2_719_809,
+        ok: true,
+        wallMs: 9800.4,
+        processCpuMs: 10123.1,
+      },
+      { payloadBytes: 2_719_809, ok: true, wallMs: 9700, processCpuMs: 9901 },
+    ]);
+    expect(summary.slowestBridgeCalls).toEqual([
+      { method: "processIrohaConnectFrame", durationMs: 10012.5 },
+      { method: "approveIrohaConnectRequest", durationMs: 9950 },
+      { method: "rejectIrohaConnectRequest", durationMs: 2 },
+    ]);
+    expect(summary.renderer).toEqual({
+      longTaskObserver: true,
+      longestTaskMs: 10050,
+      longestHeartbeatGapMs: 10040,
+      longTasksOver1s: 1,
+    });
+  });
+
+  it("keeps an unavailable renderer measurement distinct from a quiet one", () => {
+    expect(summarizeResponsiveness([], null)).toEqual({
+      inspections: [],
+      slowestBridgeCalls: [],
+      renderer: null,
+    });
+    expect(
+      summarizeResponsiveness([], {
+        longTaskObserver: false,
+        longTasks: [],
+        stalls: [],
+      }).renderer,
+    ).toEqual({
+      longTaskObserver: false,
+      longestTaskMs: 0,
+      longestHeartbeatGapMs: 0,
+      longTasksOver1s: 0,
+    });
+  });
+});
+
 describe("SORA Cars acceptance renderer bootstrap", () => {
   it("is valid script text that carries only public configuration", () => {
     const config = {
@@ -165,6 +324,9 @@ describe("SORA Cars acceptance renderer bootstrap", () => {
       );
     }
     expect(script).not.toMatch(/privateKey/iu);
+    // The page records main-thread long tasks and heartbeat stalls.
+    expect(script).toContain('observe({ type: "longtask", buffered: true })');
+    expect(script).toMatch(/setInterval\(/u);
   });
 });
 
