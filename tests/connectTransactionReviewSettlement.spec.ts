@@ -321,9 +321,11 @@ describe("game settlement review", () => {
 
   it("names a sponsored fee payer and its program", () => {
     const { review: result } = review(() => {
-      const value = inspection() as ReturnType<typeof inspection> & {
-        fee: { payer: Record<string, string> };
-      };
+      const value: Omit<ReturnType<typeof inspection>, "fee"> & {
+        fee: Omit<ReturnType<typeof inspection>["fee"], "payer"> & {
+          payer: Record<string, string>;
+        };
+      } = inspection();
       value.fee.payer = {
         kind: "sponsor",
         sponsor: manifest.wrongAuthority,
