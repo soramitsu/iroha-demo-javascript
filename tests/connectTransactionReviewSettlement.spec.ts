@@ -6,6 +6,7 @@ import { brotliDecompressSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import * as transactionCodec from "@iroha/iroha-js/transaction-codec";
 import {
+  describeGameSettlementPayout,
   irohaTransactionPayloadHash,
   normalizeGameSettlementInspection,
   peekGameExecutionInstruction,
@@ -217,8 +218,12 @@ describe("game settlement review", () => {
     expect(fields.get("Terminal tick")).toBe("8100");
     expect(fields.get("Gas limit")).toBe("Not set");
     expect(fields.get("Admission")).toBe("QueuePlanSynced");
-    expect(fields.get("Payout recipients")).toMatch(
-      /names slots, not accounts/u,
+    expect(fields.get("Payout recipients")).toBe(
+      describeGameSettlementPayout([0, 1]),
+    );
+    expect(fields.get("Created")).toBe("1970-01-01T00:00:00.001Z (1 ms)");
+    expect(fields.get("Valid until")).toBe(
+      "1970-01-01T00:02:00.001Z (120001 ms)",
     );
     // Each bound term is its own renderer row and native-dialog line.
     const rows = connectTransactionReviewRows(result);
@@ -312,11 +317,46 @@ describe("game settlement review", () => {
       return value;
     });
     const fields = fieldMap(result.instructions[0]!.fields);
-    expect(fields.get("Maximum fee")).toBe("No maximum bound");
-    expect(result.instructions[0]!.warning).toMatch(
-      /does not bind a maximum fee/u,
+    expect(fields.get("Fee asset")).toBe("None signed");
+    expect(fields.get("Maximum fee")).toBe("None signed");
+    // Not "unbounded": admission requires a signed limit for any charged fee.
+    expect(result.instructions[0]!.warning).toBe(
+      "This settlement signs no fee limit, so the ledger admits it only if it charges no fee.",
     );
     expect(isExecutionRequestTransactionReview(result)).toBe(false);
+  });
+
+  it("shows a pipeline gas limit in the SDK's own spelling beside the Nexus limit", () => {
+    const { review: result } = review(() => {
+      const value = inspection();
+      value.fee.chargeLimits.push({
+        kind: "pipelineGas",
+        assetDefinitionId: manifest.displayFields.feeAsset.value,
+        maxAmount: "9007199254740993.01",
+      });
+      return value;
+    });
+    const fields = fieldMap(result.instructions[0]!.fields);
+    expect(fields.get("Fee charge kind")).toBe("nexus");
+    expect(fields.get("Fee limit 2")).toBe(
+      `9007199254740993.01 of ${manifest.displayFields.feeAsset.value} (pipelineGas)`,
+    );
+    expect(isExecutionRequestTransactionReview(result)).toBe(true);
+  });
+
+  it("shows the validity window as raw milliseconds beyond the Date range", () => {
+    const { review: result } = review(() => {
+      const value = inspection();
+      value.creationTimeMs = "18446744073709431615";
+      return value;
+    });
+    const fields = fieldMap(result.instructions[0]!.fields);
+    expect(fields.get("Created")).toBe(
+      "18446744073709431615 ms since the Unix epoch",
+    );
+    expect(fields.get("Valid until")).toBe(
+      "18446744073709551615 ms since the Unix epoch",
+    );
   });
 
   it("names a sponsored fee payer and its program", () => {
@@ -340,6 +380,24 @@ describe("game settlement review", () => {
   });
 });
 
+describe("game settlement payout description", () => {
+  it.each<[number[], RegExp]>([
+    [
+      [],
+      /^No winning slot: every admitted participant's stake is refunded and each staked item returns to its staker; /u,
+    ],
+    [[2], /^Slot 2 receives the session payout and every staked item; /u],
+    [
+      [0, 1],
+      /^Slots 0, 1 share the session payout and each staked item returns to its staker; /u,
+    ],
+  ])("states the ledger rule for winners %j", (winners, expected) => {
+    const text = describeGameSettlementPayout(winners);
+    expect(text).toMatch(expected);
+    expect(text).toMatch(/this transaction names neither$/u);
+  });
+});
+
 describe("game settlement inspection normalization", () => {
   const expected = {
     networkId: manifest.networkId,
@@ -360,6 +418,15 @@ describe("game settlement inspection normalization", () => {
       winnerSlots: [0, 1],
       gasLimit: null,
     });
+  });
+
+  it("accepts a maximum fee at the SDK's 154-digit quantity bound", () => {
+    const value = structuredClone(inspection());
+    value.fee.chargeLimits[0]!.maxAmount = `${"9".repeat(126)}.${"1".repeat(28)}`;
+    expect(
+      normalizeGameSettlementInspection(value, expected).chargeLimits[0]!
+        .maxAmount,
+    ).toBe(`${"9".repeat(126)}.${"1".repeat(28)}`);
   });
 
   it.each<[string, (value: Record<string, any>) => void, RegExp]>([
@@ -435,6 +502,16 @@ describe("game settlement inspection normalization", () => {
       "gas limit",
       (v) => (v.fee.gasLimit = "01"),
       /gas limit is not canonical/u,
+    ],
+    [
+      "fee charge kind",
+      (v) => (v.fee.chargeLimits[0].kind = "pipeline_gas"),
+      /fee charge kind is not canonical/u,
+    ],
+    [
+      "maximum fee digits",
+      (v) => (v.fee.chargeLimits[0].maxAmount = `${"9".repeat(150)}.12345`),
+      /maximum fee exceeds the quantity bound/u,
     ],
     [
       "control character",

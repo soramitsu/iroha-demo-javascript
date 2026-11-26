@@ -1001,7 +1001,11 @@ const requireText = (
 const DECIMAL_U64 = /^(?:0|[1-9]\d{0,19})$/u;
 const HASH_LITERAL = /^hash:[0-9A-F]{64}#[0-9A-F]{4}$/u;
 const GAME384_LITERAL = /^game384:[0-9A-F]{96}$/u;
-const DECIMAL_AMOUNT = /^(?:0|[1-9]\d{0,76})(?:\.\d{1,28})?$/u;
+/** A canonical SDK quantity: at most 154 significant digits and scale 28. */
+const DECIMAL_AMOUNT = /^(?:0|[1-9]\d{0,153})(?:\.\d{1,28})?$/u;
+const MAX_QUANTITY_DIGITS = 154;
+/** The two fee charge kinds the SDK reports, in its own spelling. */
+const FEE_CHARGE_KIND = /^(?:nexus|pipelineGas)$/u;
 
 const requireSafeCount = (value: unknown, label: string, maximum: number) => {
   if (
@@ -1196,17 +1200,13 @@ export const normalizeGameSettlementInspection = (
       `Fee charge limit ${index + 1}`,
     );
     return {
-      kind: requireText(limitRecord.kind, "fee charge kind", /^[a-z_]{1,32}$/u),
+      kind: requireText(limitRecord.kind, "fee charge kind", FEE_CHARGE_KIND),
       assetDefinitionId: requireText(
         limitRecord.assetDefinitionId,
         "fee asset",
         /^[1-9A-HJ-NP-Za-km-z]{16,64}$/u,
       ),
-      maxAmount: requireText(
-        limitRecord.maxAmount,
-        "maximum fee",
-        DECIMAL_AMOUNT,
-      ),
+      maxAmount: requireQuantity(limitRecord.maxAmount, "maximum fee"),
     };
   });
   const gasLimit =
@@ -1273,6 +1273,45 @@ export const normalizeGameSettlementInspection = (
   };
 };
 
+/** `requireText` for a canonical quantity within the SDK's 154-digit bound. */
+const requireQuantity = (value: unknown, label: string): string => {
+  const text = requireText(value, label, DECIMAL_AMOUNT);
+  if (text.replace(".", "").replace(/^0+/u, "").length > MAX_QUANTITY_DIGITS) {
+    throw new Error(`Game settlement ${label} exceeds the quantity bound.`);
+  }
+  return text;
+};
+
+/**
+ * Who the ledger pays, from the winning slots alone (iroha_core
+ * `SettleGameSessionV1` and `game_items::item_recipient`): no winner refunds
+ * every participant and returns each staked item to its staker; one winner
+ * takes the payout and every staked item; several winners share the payout
+ * and each staked item returns to its staker. Slots resolve to accounts from
+ * the session's admissions, and amounts from its stakes, on the ledger.
+ */
+export const describeGameSettlementPayout = (
+  winnerSlots: readonly number[],
+): string => {
+  const scope =
+    "the ledger resolves slots to accounts and amounts from the session; this transaction names neither";
+  if (winnerSlots.length === 0) {
+    return `No winning slot: every admitted participant's stake is refunded and each staked item returns to its staker; ${scope}`;
+  }
+  if (winnerSlots.length === 1) {
+    return `Slot ${winnerSlots[0]} receives the session payout and every staked item; ${scope}`;
+  }
+  return `Slots ${winnerSlots.join(", ")} share the session payout and each staked item returns to its staker; ${scope}`;
+};
+
+/** UTC instant of a u64 millisecond count, or the raw count outside Date's range. */
+const describeEpochMs = (milliseconds: bigint): string => {
+  if (milliseconds <= 8_640_000_000_000_000n) {
+    return `${new Date(Number(milliseconds)).toISOString()} (${milliseconds} ms)`;
+  }
+  return `${milliseconds} ms since the Unix epoch`;
+};
+
 const describeGameSettlement = (
   inspection: GameSettlementInspection,
 ): InstructionDescription => {
@@ -1290,7 +1329,7 @@ const describeGameSettlement = (
     field("Terminal tick", inspection.terminalTick),
     field(
       "Payout recipients",
-      "The accounts admitted to the winning slots; this transaction names slots, not accounts or amounts",
+      describeGameSettlementPayout(inspection.winnerSlots),
     ),
     field(
       "Fee payer",
@@ -1308,10 +1347,14 @@ const describeGameSettlement = (
     );
   } else {
     fields.push(
-      field("Fee asset", "None bound"),
-      field("Maximum fee", "No maximum bound"),
+      field("Fee asset", "None signed"),
+      field("Maximum fee", "None signed"),
     );
-    warnings.push("This settlement does not bind a maximum fee.");
+    // Admission requires a signed limit for every fee it computes
+    // (iroha_core `validate_signed_charge_limits`).
+    warnings.push(
+      "This settlement signs no fee limit, so the ledger admits it only if it charges no fee.",
+    );
   }
   others.forEach((limit, index) =>
     fields.push(
@@ -1323,6 +1366,13 @@ const describeGameSettlement = (
   );
   fields.push(
     field("Gas limit", inspection.gasLimit ?? "Not set"),
+    field("Created", describeEpochMs(BigInt(inspection.creationTimeMs))),
+    field(
+      "Valid until",
+      describeEpochMs(
+        BigInt(inspection.creationTimeMs) + BigInt(inspection.ttlMs),
+      ),
+    ),
     field("Admission", "QueuePlanSynced"),
     field("Manifest commitment", inspection.manifestCommitment),
     field("Admission commitment", inspection.admissionCommitment),
