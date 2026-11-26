@@ -77,13 +77,17 @@ const STEP_TIMEOUT_MS = Number(
 const DEEP_LINK_EVENT = "iroha-connect-deep-link";
 
 const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const describeError = (error) =>
+const describeError = (error, depth = 0) =>
   error instanceof Error
     ? {
         name: error.name,
         message: error.message,
         ...(error.code === undefined ? {} : { code: String(error.code) }),
         ...(error.reason === undefined ? {} : { reason: String(error.reason) }),
+        // Node's fetch reports the transport failure only in `cause`.
+        ...(error.cause === undefined || depth > 2
+          ? {}
+          : { cause: describeError(error.cause, depth + 1) }),
       }
     : { name: "Error", message: String(error) };
 const delay = (ms) =>
@@ -413,6 +417,11 @@ export const startLoopbackRelay = async ({ networkId, profileId, log }) => {
       });
     });
   });
+  // The game client builds a 2.7 MB settlement synchronously before its next
+  // request, so its event loop can miss the server closing an idle keep-alive
+  // socket and then reuse it ("fetch failed"). Keep idle sockets for a step.
+  http.keepAliveTimeout = STEP_TIMEOUT_MS;
+  http.headersTimeout = STEP_TIMEOUT_MS + 1_000;
   await new Promise((resolveListen) =>
     http.listen(0, "127.0.0.1", resolveListen),
   );
