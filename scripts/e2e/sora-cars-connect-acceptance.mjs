@@ -1409,12 +1409,19 @@ const startWallet = async ({
     }),
   });
   const page = await browserContext.newPage();
+  // A cold Vite transform of the renderer can exceed Playwright's 30-second
+  // defaults on a loaded host; every wait uses the harness step bound instead.
+  page.setDefaultTimeout(STEP_TIMEOUT_MS);
+  page.setDefaultNavigationTimeout(STEP_TIMEOUT_MS);
   const consoleErrors = [];
   page.on("pageerror", (error) => consoleErrors.push(String(error)));
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
   });
-  await page.goto(`${baseUrl}#/settings`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${baseUrl}#/settings`, {
+    waitUntil: "domcontentloaded",
+    timeout: STEP_TIMEOUT_MS,
+  });
   await page
     .locator("[data-testid='header-irohaconnect-button']")
     .waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
