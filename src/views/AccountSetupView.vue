@@ -685,6 +685,21 @@
     </AppDialog>
 
     <AppDialog
+      :open="connectRequestReviewing && !pendingConnectRequest"
+      :eyebrow="t('IrohaConnect request')"
+      :title="t('Reviewing request...')"
+      :description="
+        t(
+          'The wallet is checking this request before it asks for your approval.',
+        )
+      "
+      busy
+      :show-close="false"
+      :close-on-backdrop="false"
+      data-testid="account-connect-request-reviewing"
+    />
+
+    <AppDialog
       :open="Boolean(pendingConnectRequest)"
       :eyebrow="t('IrohaConnect request')"
       :title="t('Approve signing request?')"
@@ -778,6 +793,7 @@ import StatusBadge from "@/components/ui/StatusBadge.vue";
 import TechnicalDisclosure from "@/components/ui/TechnicalDisclosure.vue";
 import { useAppI18n } from "@/composables/useAppI18n";
 import { useQrScanner } from "@/composables/useQrScanner";
+import { useConnectRequestReview } from "@/composables/useConnectRequestReview";
 import { useEndpointStore } from "@/stores/endpoint";
 import { useSessionStore } from "@/stores/session";
 import {
@@ -1532,6 +1548,8 @@ const pendingConnectRequest = shallowRef<{
 } | null>(null);
 const connectRequestLoading = ref(false);
 const connectRequestError = ref("");
+const connectRequestReview = useConnectRequestReview();
+const connectRequestReviewing = connectRequestReview.reviewing;
 
 const connectPairingAvailable = computed(
   () =>
@@ -1643,6 +1661,7 @@ const clearScannedConnectState = () => {
   pendingConnectRequest.value = null;
   connectRequestLoading.value = false;
   connectRequestError.value = "";
+  connectRequestReview.reset();
 };
 
 const closeScannedConnectSocket = (reason = "approval complete") => {
@@ -1786,7 +1805,7 @@ const queueConnectSigningRequest = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
   request: Extract<
-    ReturnType<typeof processIrohaConnectFrame>,
+    Awaited<ReturnType<typeof processIrohaConnectFrame>>,
     { kind: "request" }
   >,
 ) => {
@@ -1818,7 +1837,7 @@ const queueConnectSigningRequest = (
 const handleProcessedConnectFrame = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
-  processed: ReturnType<typeof processIrohaConnectFrame>,
+  processed: Awaited<ReturnType<typeof processIrohaConnectFrame>>,
 ) => {
   requireCurrentScannedConnection(socket);
   if (processed.kind === "response") {
@@ -1849,7 +1868,9 @@ const handleScannedConnectMessage = async (
     const bytes = await readIrohaConnectSessionRelayFrame(event.data, {
       sid: parsed.sid,
       approved: scannedConnectApproved,
-      requestPending: Boolean(pendingConnectRequest.value),
+      // A request under review already holds the session's request slot.
+      requestPending:
+        Boolean(pendingConnectRequest.value) || connectRequestReview.inFlight(),
     });
     requireCurrentScannedConnection(socket);
     const frame =
@@ -1874,14 +1895,15 @@ const handleScannedConnectMessage = async (
       if (!scannedConnectBoundarySessionToken) {
         throw new Error("IrohaConnect preload session is unavailable.");
       }
-      handleProcessedConnectFrame(
-        socket,
-        parsed,
-        processIrohaConnectFrame({
-          sessionToken: scannedConnectBoundarySessionToken,
-          frameBase64: bytesToBase64(bytes),
-        }),
-      );
+      const processing = processIrohaConnectFrame({
+        sessionToken: scannedConnectBoundarySessionToken,
+        frameBase64: bytesToBase64(bytes),
+      });
+      // Only an encrypted frame can carry a request that needs a review.
+      const processed = await (frame.kind === "ciphertext"
+        ? connectRequestReview.track(processing)
+        : processing);
+      handleProcessedConnectFrame(socket, parsed, processed);
       return;
     }
     if (frame.seq !== scannedConnectExpectedAppSequence) {

@@ -62,13 +62,22 @@ export default defineConfig({
     build: {
       outDir: "dist/main",
       lib: {
-        entry: resolveFromRoot("electron/main.ts"),
+        entry: {
+          index: resolveFromRoot("electron/main.ts"),
+          // Worker thread for IrohaConnect transaction reviews.
+          connectTransactionReviewWorker: resolveFromRoot(
+            "electron/connectTransactionReviewWorker.ts",
+          ),
+        },
         formats: ["cjs"],
       },
       rollupOptions: {
         external: ["electron"],
         output: {
-          entryFileNames: "index.cjs",
+          entryFileNames: "[name].cjs",
+          // Shared chunks stay beside the entries: native-binding lookup is
+          // relative to the module that runs it.
+          chunkFileNames: "[name]-[hash].cjs",
         },
       },
     },

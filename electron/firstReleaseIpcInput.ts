@@ -262,6 +262,17 @@ export const FIRST_RELEASE_IPC_INPUT_SCHEMAS = {
     label: "Close IrohaConnect session input",
     required: ["sessionToken"],
   },
+  // Preload to main only: the payload bytes and public binding constraints of
+  // one transaction request, reviewed in main's worker thread.
+  irohaConnectReviewTransaction: {
+    label: "IrohaConnect transaction review input",
+    required: [
+      "payloadBytes",
+      "expectedAuthority",
+      "expectedNetworkId",
+      "networkPrefix",
+    ],
+  },
   vpnAuthenticatedContext: {
     label: "Authenticated VPN context",
     required: ["toriiUrl", "chainId", "accountId", "networkPrefix"],

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { FIRST_RELEASE_CLIPBOARD_TEXT_MAX_BYTES } from "./firstReleaseResourceLimits";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
+import { Worker } from "node:worker_threads";
 import { VpnRuntime } from "./vpnRuntime";
 import {
   SECURE_VAULT_MAX_RECEIVE_KEY_BATCH,
@@ -60,7 +61,16 @@ import {
 import { formatConnectTransactionReviewLines } from "../src/utils/connectTransactionReview";
 import { installGlobalIrohaJsNativeBinding } from "./irohaJsNativeDir";
 import { assertTrustedMainFrameIpcSender } from "./ipcTrustedMainFrame";
-import { requireFirstReleaseIpcInputObject } from "./firstReleaseIpcInput";
+import {
+  requireFirstReleaseIpcInput,
+  requireFirstReleaseIpcInputObject,
+} from "./firstReleaseIpcInput";
+import { IROHA_CONNECT_REVIEW_TRANSACTION_CHANNEL } from "./connectTransactionReviewProtocol";
+import {
+  CONNECT_TRANSACTION_REVIEW_WORKER_HEAP_MB,
+  ConnectTransactionReviewRunner,
+  reviewConnectTransactionForIpc,
+} from "./connectTransactionReviewRunner";
 import { requireFirstReleaseInputArray } from "./firstReleaseReadInput";
 import { nodeFetch } from "./nodeFetch";
 import { NetworkId } from "@iroha/iroha-js/canonical-request";
@@ -344,6 +354,18 @@ const governanceValidationFeeFinalityStore =
   new GovernanceValidationFeeFinalityStore(app.getPath("userData"));
 
 let quittingForVpnShutdown = false;
+
+// IrohaConnect transaction reviews (up to a ~10 s settlement inspection) run
+// in this worker thread, never on the renderer's preload thread. The worker
+// receives only payload bytes and public binding constraints.
+const connectTransactionReviewRunner = new ConnectTransactionReviewRunner({
+  createWorker: () =>
+    new Worker(join(__dirname, "connectTransactionReviewWorker.cjs"), {
+      resourceLimits: {
+        maxOldGenerationSizeMb: CONNECT_TRANSACTION_REVIEW_WORKER_HEAP_MB,
+      },
+    }),
+});
 
 const assertTrustedMainFrameIpcEvent = (event: IpcMainInvokeEvent): void => {
   assertTrustedMainFrameIpcSender({
@@ -644,6 +666,25 @@ const registerIrohaConnectDeepLinkHandler = () => {
   );
 };
 
+const registerIrohaConnectTransactionReviewHandler = () => {
+  ipcMain.handle(
+    IROHA_CONNECT_REVIEW_TRANSACTION_CHANNEL,
+    async (event, input: unknown) => {
+      assertTrustedMainFrameIpcEvent(event);
+      const request = requireFirstReleaseIpcInput(
+        input as object,
+        "irohaConnectReviewTransaction",
+      );
+      // A worker failure, timeout or malformed reply becomes a refusal that
+      // preload relays as INVALID_TRANSACTION.
+      return reviewConnectTransactionForIpc(
+        connectTransactionReviewRunner,
+        request,
+      );
+    },
+  );
+};
+
 const registerIrohaConnectConfirmationHandler = () => {
   ipcMain.handle(
     IROHA_CONNECT_CONFIRMATION_CHANNEL,
@@ -712,6 +753,7 @@ app.whenReady().then(() => {
   registerGovernanceValidationFeePolicyHandler();
   registerNetworkIdentityHandlers();
   registerIrohaConnectDeepLinkHandler();
+  registerIrohaConnectTransactionReviewHandler();
   registerIrohaConnectConfirmationHandler();
   registerMediaPermissionHandlers(session.defaultSession, {
     getRendererUrl: () => mainWindowTrustedRendererUrl ?? undefined,
@@ -744,6 +786,7 @@ app.on("before-quit", (event) => {
   }
   quittingForVpnShutdown = true;
   event.preventDefault();
+  connectTransactionReviewRunner.dispose();
   void vpnRuntime
     .shutdown()
     .catch((error) => {

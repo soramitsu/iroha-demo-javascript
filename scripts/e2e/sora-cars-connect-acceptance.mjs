@@ -26,8 +26,12 @@
 //   decode/re-encode, approval verification or buffering limits.
 // * Wallet side: the production renderer (src/) in Chromium, clicked through
 //   its normal approve/reject buttons, and the production
-//   electron/irohaConnectBoundary.ts + electron/connectTransactionReview.ts
-//   loaded in Node with the SDK selected by IROHA_JS_SDK_ROOT.
+//   electron/irohaConnectBoundary.ts loaded in Node with the SDK selected by
+//   IROHA_JS_SDK_ROOT. Transaction reviews take the production off-thread
+//   path: the preload client (electron/connectTransactionReviewClient.ts) and
+//   the main-process runner (electron/connectTransactionReviewRunner.ts) drive
+//   electron/connectTransactionReview.ts in a worker thread
+//   (scripts/e2e/connect-review-worker.mjs).
 //
 // Harness seams (the packaged app is unchanged and still write-authorizes only
 // the release origins):
@@ -36,6 +40,9 @@
 //   electron/preload.ts (same IPC input validation, same boundary calls) and are
 //   forwarded to Node over same-origin HTTP: synchronous XHR for the methods
 //   preload exposes synchronously, fetch for the rest.
+// * The review worker loads the production worker core through Vite SSR
+//   instead of dist/main/connectTransactionReviewWorker.cjs, and skips that
+//   entry's native-binding install (see connect-review-worker.mjs).
 // * Endpoint inspection and the boundary's `assertContext` accept exactly the
 //   loopback relay and the fixture network instead of a release origin.
 // * `authorize` records the confirmation the main process would turn into its
@@ -58,6 +65,7 @@ import {
   buildIrohaSdkAliases,
   resolveCompatibleIrohaSdkRoot,
 } from "../iroha-sdk-compat.mjs";
+import { createHarnessConnectReviewWorker } from "./connect-review-worker.mjs";
 
 const HARNESS_FILE = fileURLToPath(import.meta.url);
 const repoRoot = resolve(dirname(HARNESS_FILE), "../..");
@@ -75,6 +83,8 @@ const STEP_TIMEOUT_MS = Number(
   process.env.SORA_CARS_STEP_TIMEOUT_MS ?? 900_000,
 );
 const DEEP_LINK_EVENT = "iroha-connect-deep-link";
+/** Title of the renderer's dialog while a request is under review. */
+const REVIEW_PROGRESS_TITLE = "Reviewing request...";
 
 const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const describeError = (error, depth = 0) =>
@@ -93,29 +103,6 @@ const describeError = (error, depth = 0) =>
 const delay = (ms) =>
   new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 const roundMs = (ms) => Math.round(ms * 10) / 10;
-
-/**
- * Run `work` synchronously and report its wall time and the process CPU time
- * it used (all threads, including the garbage collector), then return its
- * value or rethrow its error.
- */
-export const measureSynchronous = (work, report) => {
-  const cpuBefore = process.cpuUsage();
-  const started = performance.now();
-  let ok = false;
-  try {
-    const value = work();
-    ok = true;
-    return value;
-  } finally {
-    const cpu = process.cpuUsage(cpuBefore);
-    report({
-      ok,
-      wallMs: roundMs(performance.now() - started),
-      processCpuMs: roundMs((cpu.user + cpu.system) / 1000),
-    });
-  }
-};
 
 // ───────────────────────────── case plan ─────────────────────────────────────
 
@@ -256,12 +243,19 @@ export const WALLET_SOURCE_FILES = Object.freeze([
   "src/utils/soraswapConnectWire.ts",
   "src/utils/connectTransactionReview.ts",
   "src/types/connectTransactionReview.ts",
+  "src/composables/useConnectRequestReview.ts",
   "electron/irohaConnectBoundary.ts",
   "electron/connectTransactionReview.ts",
+  "electron/connectTransactionReviewClient.ts",
+  "electron/connectTransactionReviewProtocol.ts",
+  "electron/connectTransactionReviewRunner.ts",
+  "electron/connectTransactionReviewWorker.ts",
+  "electron/connectTransactionReviewWorkerCore.ts",
   "electron/firstReleaseIpcInput.ts",
   "electron/preload.ts",
   "electron/main.ts",
   "scripts/e2e/sora-cars-connect-acceptance.mjs",
+  "scripts/e2e/connect-review-worker.mjs",
 ]);
 
 export const digestFiles = (root, files) =>
@@ -270,18 +264,19 @@ export const digestFiles = (root, files) =>
   );
 
 /**
- * Per-case responsiveness: every synchronous transaction inspection (as the
- * preload thread would run it), the slowest bridge calls, and what the
- * renderer's main thread experienced in the harness.
+ * Per-case responsiveness: every transaction inspection (run in the review
+ * worker thread, as the main process runs it), the slowest bridge calls, and
+ * what the renderer's main thread experienced in the harness.
  */
 export const summarizeResponsiveness = (events, renderer) => {
   const inspections = events
     .filter((event) => event.event === "inspection")
-    .map(({ payloadBytes, ok, wallMs, processCpuMs }) => ({
+    .map(({ payloadBytes, ok, wallMs, threadCpuMs, roundTripMs }) => ({
       payloadBytes,
       ok,
       wallMs,
-      processCpuMs,
+      threadCpuMs,
+      roundTripMs,
     }));
   const bridgeCalls = events
     .filter(
@@ -1066,11 +1061,12 @@ export const buildRendererInitScript = (config) => `(() => {
   const account = config.account;
   const bridge = {
     // Mirrors of electron/preload.ts; the synchronous ones stay synchronous.
+    // processIrohaConnectFrame is asynchronous: its review runs off-thread.
     setIrohaConnectContext: (input) => void callSync("setIrohaConnectContext", input),
     resetIrohaConnectBoundary: () => void callSync("resetIrohaConnectBoundary"),
     prepareIrohaConnectSession: (input) => callAsync("prepareIrohaConnectSession", input),
     approveIrohaConnectSession: (input) => callAsync("approveIrohaConnectSession", input),
-    processIrohaConnectFrame: (input) => callSync("processIrohaConnectFrame", input),
+    processIrohaConnectFrame: (input) => callAsync("processIrohaConnectFrame", input),
     approveIrohaConnectRequest: (input) => callAsync("approveIrohaConnectRequest", input),
     rejectIrohaConnectRequest: (input) => callSync("rejectIrohaConnectRequest", input),
     closeIrohaConnectSession: (input) => void callSync("closeIrohaConnectSession", input),
@@ -1249,8 +1245,11 @@ const startWallet = async ({
   const boundaryModule = await node.ssrLoadModule(
     "/electron/irohaConnectBoundary.ts",
   );
-  const reviewer = await node.ssrLoadModule(
-    "/electron/connectTransactionReview.ts",
+  const reviewClient = await node.ssrLoadModule(
+    "/electron/connectTransactionReviewClient.ts",
+  );
+  const reviewRunner = await node.ssrLoadModule(
+    "/electron/connectTransactionReviewRunner.ts",
   );
   const ipc = await node.ssrLoadModule("/electron/firstReleaseIpcInput.ts");
   const reviewUi = await node.ssrLoadModule(
@@ -1280,6 +1279,18 @@ const startWallet = async ({
   };
 
   const decisions = { session: true, request: true };
+  const reviewWorkers = new reviewRunner.ConnectTransactionReviewRunner({
+    createWorker: () =>
+      createHarnessConnectReviewWorker({
+        repoRoot,
+        sdkRoot,
+        heapMb: reviewRunner.CONNECT_TRANSACTION_REVIEW_WORKER_HEAP_MB,
+      }),
+    timeoutMs: STEP_TIMEOUT_MS,
+    // Keep one worker for the whole run: this worker starts a Vite SSR server
+    // and transforms the SDK, unlike the packaged worker's prebuilt bundle.
+    idleMs: 24 * 60 * 60 * 1000,
+  });
   const boundary = new boundaryModule.IrohaConnectBoundary({
     // Harness seam for preload's release-origin write gate.
     assertContext: async (input) => {
@@ -1308,25 +1319,30 @@ const startWallet = async ({
       });
       return approved;
     },
-    // Same wiring as electron/preload.ts. The review is synchronous there and
-    // runs on the renderer's preload thread, so its duration is how long the
-    // packaged window would stop responding; it is measured, not changed.
-    reviewTransaction: (context, payloadBytes) =>
-      measureSynchronous(
-        () =>
-          reviewer.reviewConnectTransactionPayload({
-            payloadBytes,
-            expectedAuthority: context.accountId,
-            expectedNetworkId: context.networkId,
-            networkPrefix: context.networkPrefix,
-          }),
-        (timing) =>
-          record({
-            event: "inspection",
-            payloadBytes: payloadBytes.length,
-            ...timing,
-          }),
-      ),
+    // Same wiring as electron/preload.ts and the main process: the preload
+    // client sends the bytes to the runner, which reviews them in a worker
+    // thread and records that thread's CPU time.
+    reviewTransaction: reviewClient.createOffThreadConnectTransactionReviewer(
+      async (_channel, input) => {
+        const started = performance.now();
+        let response = null;
+        const outcome = await reviewRunner.reviewConnectTransactionForIpc(
+          reviewWorkers,
+          input,
+          (value) => (response = value),
+        );
+        record({
+          event: "inspection",
+          payloadBytes: input.payloadBytes.length,
+          ok: outcome.ok,
+          wallMs: response?.timing.wallMs ?? null,
+          threadCpuMs: response?.timing.threadCpuMs ?? null,
+          roundTripMs: roundMs(performance.now() - started),
+          ...(outcome.ok ? {} : { error: outcome.error }),
+        });
+        return outcome;
+      },
+    ),
     sign: async (_context, message) => {
       const signature = Buffer.from(ed25519.sign(message, privateKey));
       return {
@@ -1607,6 +1623,7 @@ const startWallet = async ({
         .click(),
     close: async () => {
       privateKey.fill(0);
+      reviewWorkers.dispose();
       await browser.close();
       await renderer.close();
       await node.close();
@@ -1761,6 +1778,7 @@ const main = async () => {
         summary: plan.summary,
         pending: plan.pending ?? null,
         displayed: { connection: null, request: null },
+        reviewProgressShown: false,
         decision: null,
         boundary: null,
         game: null,
@@ -1849,9 +1867,14 @@ const main = async () => {
             (error) => (settled = { error }),
           );
           // Either the review dialog opens, or the wallet answers or refuses
-          // without consent and the game hears about it.
+          // without consent and the game hears about it. While the review
+          // runs, the renderer shows its progress dialog instead.
           const dialog = await waitFor(async () => {
             const open = await wallet.openDialog();
+            if (open?.title === REVIEW_PROGRESS_TITLE) {
+              entry.reviewProgressShown = true;
+              return null;
+            }
             if (open && open.title !== "Approve connection?") return open;
             return settled ? { settledWithoutDialog: true } : null;
           }, `${name}: signing review or refusal`);

@@ -11,9 +11,12 @@
 // request frame itself) is still accepted as the argument.
 //
 // The gate runs the production frame codec and transaction review, loaded
-// through Vite SSR against the SDK selected by IROHA_JS_SDK_ROOT. It prints a
-// JSON result and exits nonzero until both the wire codec and the typed
-// settlement review work.
+// through Vite SSR against the SDK selected by IROHA_JS_SDK_ROOT. Requests
+// through the wallet boundary take the production off-thread path: the
+// preload review client and the main-process runner, with the review in a
+// worker thread (scripts/e2e/connect-review-worker.mjs). It prints a JSON
+// result and exits nonzero until both the wire codec and the typed settlement
+// review work.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
@@ -25,8 +28,10 @@ import {
   buildIrohaSdkAliases,
   resolveCompatibleIrohaSdkRoot,
 } from "./iroha-sdk-compat.mjs";
+import { createHarnessConnectReviewWorker } from "./e2e/connect-review-worker.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const HARNESS_REVIEW_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_WIRE_BYTES = MAX_PAYLOAD_BYTES + 4096;
@@ -343,13 +348,17 @@ export const exerciseSettlementThroughWalletBoundary = async ({
       confirmations.push(confirmation);
       return confirmation.kind === "session" || decision === "approve";
     },
-    reviewTransaction: (walletContext, payloadBytes) =>
-      reviewer.reviewConnectTransactionPayload({
-        payloadBytes,
-        expectedAuthority: walletContext.accountId,
-        expectedNetworkId: walletContext.networkId,
-        networkPrefix: walletContext.networkPrefix,
-      }),
+    // The CLI supplies the production off-thread path (preload client, main
+    // runner, worker thread); module-level callers review in-process.
+    reviewTransaction:
+      reviewer.reviewTransaction ??
+      ((walletContext, payloadBytes) =>
+        reviewer.reviewConnectTransactionPayload({
+          payloadBytes,
+          expectedAuthority: walletContext.accountId,
+          expectedNetworkId: walletContext.networkId,
+          networkPrefix: walletContext.networkPrefix,
+        })),
     sign: async (_walletContext, message) => {
       signedMessages.push(Buffer.from(message));
       const signature = Buffer.from(ed25519.sign(message, seed));
@@ -445,7 +454,7 @@ export const exerciseSettlementThroughWalletBoundary = async ({
   };
   let processed;
   try {
-    processed = boundary.processFrame({
+    processed = await boundary.processFrame({
       sessionToken: approved.sessionToken,
       frameBase64: wire.bytesToBase64(frame),
     });
@@ -801,13 +810,51 @@ const main = async () => {
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   });
   let outcome;
+  let reviewWorkers = null;
+  const reviewTimings = [];
   try {
+    const reviewRunner = await server.ssrLoadModule(
+      "/electron/connectTransactionReviewRunner.ts",
+    );
+    const reviewClient = await server.ssrLoadModule(
+      "/electron/connectTransactionReviewClient.ts",
+    );
+    reviewWorkers = new reviewRunner.ConnectTransactionReviewRunner({
+      createWorker: () =>
+        createHarnessConnectReviewWorker({
+          repoRoot: root,
+          sdkRoot: sdk,
+          heapMb: reviewRunner.CONNECT_TRANSACTION_REVIEW_WORKER_HEAP_MB,
+        }),
+      // One worker for the whole run: a harness worker starts a Vite SSR
+      // server and transforms the SDK, which can take longer than a review
+      // on a loaded host. The bound only catches a hung worker.
+      timeoutMs: HARNESS_REVIEW_TIMEOUT_MS,
+      idleMs: HARNESS_REVIEW_TIMEOUT_MS,
+    });
+    const workers = reviewWorkers;
     outcome = await qualifyGameSettlementReview({
       capture,
       wire: await server.ssrLoadModule("/src/utils/soraswapConnectWire.ts"),
-      reviewer: await server.ssrLoadModule(
-        "/electron/connectTransactionReview.ts",
-      ),
+      reviewer: {
+        ...(await server.ssrLoadModule(
+          "/electron/connectTransactionReview.ts",
+        )),
+        reviewTransaction:
+          reviewClient.createOffThreadConnectTransactionReviewer(
+            (_channel, input) =>
+              reviewRunner.reviewConnectTransactionForIpc(
+                workers,
+                input,
+                (response) =>
+                  reviewTimings.push({
+                    payloadBytes: input.payloadBytes.length,
+                    ok: response.outcome.ok,
+                    ...response.timing,
+                  }),
+              ),
+          ),
+      },
       ui: await server.ssrLoadModule("/src/utils/connectTransactionReview.ts"),
       boundaryModule: await server.ssrLoadModule(
         "/electron/irohaConnectBoundary.ts",
@@ -816,12 +863,14 @@ const main = async () => {
       ed25519: (await import("@noble/curves/ed25519")).ed25519,
     });
   } finally {
+    reviewWorkers?.dispose();
     await server.close();
   }
   console.log(
     JSON.stringify(
       {
         sdk,
+        offThreadReviews: reviewTimings,
         capture: {
           manifest: capture.manifestFile,
           schema: capture.manifest.schema,

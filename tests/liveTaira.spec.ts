@@ -239,7 +239,7 @@ describe.skipIf(!LIVE)("live TAIRA (opt-in)", () => {
             walletSocket.send(base64ToBytes(approved.frameBase64));
             return;
           }
-          const processed = boundary.processFrame({
+          const processed = await boundary.processFrame({
             sessionToken,
             frameBase64: bytesToBase64(bytes),
           });

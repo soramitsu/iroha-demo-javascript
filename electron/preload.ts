@@ -155,7 +155,7 @@ import {
   type AccountFaucetResult,
   type FaucetRequestProgress,
 } from "./faucetApi";
-import { reviewConnectTransactionPayload } from "./connectTransactionReview";
+import { createOffThreadConnectTransactionReviewer } from "./connectTransactionReviewClient";
 import { parseIrohaConnectDeepLink } from "./deepLink";
 import {
   IROHA_CONNECT_DEEP_LINK_AVAILABLE_CHANNEL,
@@ -1349,10 +1349,14 @@ type IrohaBridge = {
   approveIrohaConnectSession(
     input: Parameters<IrohaConnectBoundary["approveSession"]>[0],
   ): ReturnType<IrohaConnectBoundary["approveSession"]>;
+  /**
+   * Asynchronous: a transaction request is reviewed in the main process's
+   * worker thread, so the window keeps responding while it runs.
+   */
   processIrohaConnectFrame(input: {
     sessionToken: string;
     frameBase64: string;
-  }): IrohaConnectProcessedFrame;
+  }): Promise<IrohaConnectProcessedFrame>;
   approveIrohaConnectRequest(
     input: Parameters<IrohaConnectBoundary["approveRequest"]>[0],
   ): ReturnType<IrohaConnectBoundary["approveRequest"]>;
@@ -6879,13 +6883,13 @@ const irohaConnectBoundary = new IrohaConnectBoundary({
       IROHA_CONNECT_CONFIRMATION_CHANNEL,
       confirmation,
     )) === true,
-  reviewTransaction: (context, payloadBytes) =>
-    reviewConnectTransactionPayload({
-      payloadBytes,
-      expectedAuthority: context.accountId,
-      expectedNetworkId: context.networkId,
-      networkPrefix: context.networkPrefix,
-    }),
+  // The review runs in the main process's worker thread (Electron renderers
+  // cannot start Node workers). It receives a copy of the payload bytes and
+  // the session's public constraints only; preload re-derives the payload
+  // hash and the boundary re-checks every binding.
+  reviewTransaction: createOffThreadConnectTransactionReviewer(
+    (channel, input) => ipcRenderer.invoke(channel, input),
+  ),
   // Raw requests sign the exact message; transaction requests sign the
   // reviewed `HashOf<TransactionPayload>` derived by the boundary.
   sign: signExactIrohaConnectMessage,

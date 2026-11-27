@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { blake2b } from "@noble/hashes/blake2b";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import AccountSetupView from "@/views/AccountSetupView.vue";
@@ -245,10 +246,14 @@ vi.mock("@/composables/useQrScanner", async () => {
   };
 });
 
+/** Holds transaction reviews open while a test inspects the UI. */
+let reviewGate: Promise<void> = Promise.resolve();
+
 describe("AccountSetupView", () => {
   const mountedWrappers: Array<ReturnType<typeof mount>> = [];
 
   beforeEach(() => {
+    reviewGate = Promise.resolve();
     connectQrDecodeHandler = null;
     FakeWebSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeWebSocket);
@@ -270,8 +275,36 @@ describe("AccountSetupView", () => {
     testIrohaConnectBoundary = new IrohaConnectBoundary({
       assertContext: async (context) => ({ ...context }),
       authorize: async () => true,
-      reviewTransaction: () => {
-        throw new Error("Transaction review is not used by these tests.");
+      // Asynchronous, as in preload, where the review runs in main's worker.
+      reviewTransaction: async (context, payloadBytes) => {
+        await reviewGate;
+        const payloadHash = blake2b(payloadBytes, { dkLen: 32 });
+        payloadHash[31] |= 1;
+        return {
+          payloadHash,
+          review: {
+            schema: "iroha.wallet.connect-transaction-review.v1",
+            networkId: context.networkId,
+            authority: context.accountId,
+            payloadHashHex: Buffer.from(payloadHash).toString("hex"),
+            payloadByteLength: payloadBytes.length,
+            creationTimeMs: "1",
+            ttlMs: "120000",
+            executable: "instructions",
+            instructions: [
+              {
+                index: 1,
+                wireId: "iroha.transfer",
+                kind: "transfer",
+                title: "Transfer asset",
+                fields: [{ label: "Amount", value: "10" }],
+                json: null,
+                warning: null,
+              },
+            ],
+            warnings: [],
+          },
+        };
       },
       sign: async (context, message) => {
         const result = (await signIrohaConnectMessageMock({
@@ -920,6 +953,63 @@ describe("AccountSetupView", () => {
     expect(
       decodeLatestWalletEnvelope(socket, keys.walletKey).payload.type,
     ).toBe("sign_result_ok");
+  });
+
+  it("shows a reviewing dialog until an Account Setup transaction review settles", async () => {
+    let releaseReviewGate!: () => void;
+    reviewGate = new Promise<void>((resolve) => {
+      releaseReviewGate = resolve;
+    });
+    mountView({ withSavedAccount: true });
+    const { socket, keys } = await approveConnectSession({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    const txBytes = Buffer.from("account setup transaction");
+    socket.emit(
+      "message",
+      new MessageEvent("message", {
+        data: encodeCiphertextConnectFrame({
+          sid: VALID_CONNECT_SID,
+          direction: "app_to_wallet",
+          seq: 2,
+          aead: encryptConnectEnvelope(
+            keys.appKey,
+            VALID_CONNECT_SID,
+            "app_to_wallet",
+            2,
+            {
+              type: "sign_request_tx",
+              txBytesHex: txBytes.toString("hex"),
+              txBytesBase64: txBytes.toString("base64"),
+              txBytesLength: txBytes.length,
+            },
+          ),
+        }),
+      }),
+    );
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await flushPromises();
+
+    const reviewing = document.body.querySelector<HTMLDialogElement>(
+      '[data-testid="account-connect-request-reviewing"]',
+    );
+    expect(reviewing?.open).toBe(true);
+    expect(reviewing?.textContent).toContain(t("Reviewing request..."));
+    expect(reviewing?.querySelectorAll("button")).toHaveLength(0);
+
+    releaseReviewGate();
+    await flushPromises();
+    expect(reviewing?.open).toBe(false);
+    expect(getOpenDialog()?.textContent).toContain("Transfer asset");
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    getDialogButtonByText(t("Reject")).click();
+    await flushPromises();
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload,
+    ).toMatchObject({ type: "sign_result_err", code: "USER_REJECTED" });
   });
 
   it("keeps the Account Setup modal active when a second relay request arrives", async () => {

@@ -18,7 +18,6 @@ import {
   buildRendererInitScript,
   describeCheckout,
   digestFiles,
-  measureSynchronous,
   parseAcceptanceArguments,
   sessionIdFieldBytes,
   startLoopbackRelay,
@@ -159,38 +158,6 @@ describe("SORA Cars acceptance provenance", { timeout: TIMEOUT_MS }, () => {
 });
 
 describe("SORA Cars acceptance responsiveness", () => {
-  it("measures a synchronous call and returns its value", () => {
-    const reports = [];
-    const value = measureSynchronous(
-      () => {
-        let total = 0;
-        for (let index = 0; index < 1e5; index += 1) total += index;
-        return total;
-      },
-      (timing) => reports.push(timing),
-    );
-    expect(value).toBe(4_999_950_000);
-    expect(reports).toHaveLength(1);
-    expect(reports[0].ok).toBe(true);
-    expect(reports[0].wallMs).toBeGreaterThanOrEqual(0);
-    expect(reports[0].processCpuMs).toBeGreaterThanOrEqual(0);
-  });
-
-  it("reports a failed call and rethrows its error", () => {
-    const reports = [];
-    expect(() =>
-      measureSynchronous(
-        () => {
-          throw new TypeError("not a reviewable game settlement");
-        },
-        (timing) => reports.push(timing),
-      ),
-    ).toThrow(/not a reviewable game settlement/u);
-    expect(reports).toEqual([
-      expect.objectContaining({ ok: false, wallMs: expect.any(Number) }),
-    ]);
-  });
-
   it("summarizes inspections, the slowest bridge calls and renderer stalls", () => {
     const events = [
       {
@@ -204,7 +171,8 @@ describe("SORA Cars acceptance responsiveness", () => {
         payloadBytes: 2_719_809,
         ok: true,
         wallMs: 9800.4,
-        processCpuMs: 10123.1,
+        threadCpuMs: 10123.1,
+        roundTripMs: 9900.2,
         extra: "dropped",
       },
       {
@@ -219,7 +187,8 @@ describe("SORA Cars acceptance responsiveness", () => {
         payloadBytes: 2_719_809,
         ok: true,
         wallMs: 9700,
-        processCpuMs: 9901,
+        threadCpuMs: 9901,
+        roundTripMs: 9750,
       },
       {
         event: "bridge",
@@ -248,9 +217,16 @@ describe("SORA Cars acceptance responsiveness", () => {
         payloadBytes: 2_719_809,
         ok: true,
         wallMs: 9800.4,
-        processCpuMs: 10123.1,
+        threadCpuMs: 10123.1,
+        roundTripMs: 9900.2,
       },
-      { payloadBytes: 2_719_809, ok: true, wallMs: 9700, processCpuMs: 9901 },
+      {
+        payloadBytes: 2_719_809,
+        ok: true,
+        wallMs: 9700,
+        threadCpuMs: 9901,
+        roundTripMs: 9750,
+      },
     ]);
     expect(summary.slowestBridgeCalls).toEqual([
       { method: "processIrohaConnectFrame", durationMs: 10012.5 },
@@ -302,11 +278,11 @@ describe("SORA Cars acceptance renderer bootstrap", () => {
     expect(config.genesisHash).toBe(
       "97104d6d499469597764a276572bae26750622eac20556942a93f6842122b595",
     );
-    // Synchronous preload methods stay synchronous in the renderer.
+    // Synchronous preload methods stay synchronous in the renderer; frame
+    // processing is asynchronous because its review runs off-thread.
     for (const method of [
       "setIrohaConnectContext",
       "resetIrohaConnectBoundary",
-      "processIrohaConnectFrame",
       "rejectIrohaConnectRequest",
       "closeIrohaConnectSession",
     ]) {
@@ -317,6 +293,7 @@ describe("SORA Cars acceptance renderer bootstrap", () => {
     for (const method of [
       "prepareIrohaConnectSession",
       "approveIrohaConnectSession",
+      "processIrohaConnectFrame",
       "approveIrohaConnectRequest",
     ]) {
       expect(script).toMatch(

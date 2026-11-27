@@ -272,7 +272,7 @@ describe(
         payload.length + IROHA_CONNECT_SIGN_REQUEST_TX_FRAME_OVERHEAD_BYTES,
       );
       expect(frame.length).toBeGreaterThan(IROHA_CONNECT_MAX_FRAME_BYTES);
-      const processed = send(boundary, session, frame);
+      const processed = await send(boundary, session, frame);
       session.nextAppSequence += 1;
       if (processed.kind !== "request") throw new Error(processed.kind);
       expect(processed.byteLength).toBe(payload.length);
@@ -305,7 +305,7 @@ describe(
       const { boundary, sign } = createHarness();
       const session = await activate(boundary);
       vi.clearAllMocks();
-      const processed = send(
+      const processed = await send(
         boundary,
         session,
         frameFor(session, txPayload(largePayload())),
@@ -329,7 +329,7 @@ describe(
       );
       const session = await activate(boundary);
       vi.clearAllMocks();
-      const processed = send(
+      const processed = await send(
         boundary,
         session,
         frameFor(session, txPayload(largePayload())),
@@ -365,7 +365,7 @@ describe(
       });
       const session = await activate(boundary);
       vi.clearAllMocks();
-      const processed = send(
+      const processed = await send(
         boundary,
         session,
         frameFor(session, txPayload(largePayload())),
@@ -388,7 +388,7 @@ describe(
       );
       const session = await activate(boundary);
       vi.clearAllMocks();
-      const processed = send(
+      const processed = await send(
         boundary,
         session,
         frameFor(session, txPayload(largePayload())),
@@ -413,7 +413,7 @@ describe(
         });
         const session = await activate(boundary);
         vi.clearAllMocks();
-        const processed = send(
+        const processed = await send(
           boundary,
           session,
           frameFor(session, txPayload(largePayload())),
@@ -441,26 +441,30 @@ describe(
       const other = generateConnectWalletKeyPair();
       void other;
       const payload = txPayload(largePayload());
-      expect(() =>
+      await expect(
         send(
           boundary,
           session,
           frameFor(session, payload, { seq: session.nextAppSequence + 1 }),
         ),
-      ).toThrow(/expected 2/u);
-      expect(() =>
+      ).rejects.toThrow(/expected 2/u);
+      await expect(
         send(
           boundary,
           session,
           frameFor(session, payload, { sid: "A".repeat(42) + "A" }),
         ),
-      ).toThrow(/does not match the approved session/u);
-      expect(() =>
+      ).rejects.toThrow(/does not match the approved session/u);
+      await expect(
         send(boundary, session, frameFor(session, payload, { tamper: true })),
-      ).toThrow();
+      ).rejects.toThrow();
       expect(reviewTransaction).not.toHaveBeenCalled();
       // The rejected frames changed nothing: the genuine frame at seq 2 is accepted.
-      const processed = send(boundary, session, frameFor(session, payload));
+      const processed = await send(
+        boundary,
+        session,
+        frameFor(session, payload),
+      );
       expect(processed.kind).toBe("request");
     });
 
@@ -468,16 +472,16 @@ describe(
       const { boundary } = createHarness();
       const session = await activate(boundary);
       vi.clearAllMocks();
-      const first = send(
+      const first = await send(
         boundary,
         session,
         frameFor(session, txPayload(largePayload())),
       );
       session.nextAppSequence += 1;
       expect(first.kind).toBe("request");
-      expect(() =>
+      await expect(
         send(boundary, session, frameFor(session, txPayload(largePayload(7)))),
-      ).toThrow(/while another request awaits approval/u);
+      ).rejects.toThrow(/while another request awaits approval/u);
     });
 
     it("requires transaction-signing permission before any decryption", async () => {
@@ -488,9 +492,9 @@ describe(
         resources: ["example.test"],
       });
       vi.clearAllMocks();
-      expect(() =>
+      await expect(
         send(boundary, session, frameFor(session, txPayload(largePayload()))),
-      ).toThrow(/sign_transaction/u);
+      ).rejects.toThrow(/sign_transaction/u);
       expect(reviewTransaction).not.toHaveBeenCalled();
     });
 
@@ -503,7 +507,7 @@ describe(
       });
       vi.clearAllMocks();
       const raw = largePayload();
-      expect(() =>
+      await expect(
         send(
           boundary,
           session,
@@ -515,7 +519,7 @@ describe(
             bytesLength: raw.length,
           }),
         ),
-      ).toThrow(/only a transaction signing request/u);
+      ).rejects.toThrow(/only a transaction signing request/u);
     });
 
     it("rejects frames above the execution corridor bound before decoding them", async () => {
@@ -525,7 +529,7 @@ describe(
       const oversize = new Uint8Array(
         IROHA_CONNECT_MAX_EXECUTION_REQUEST_FRAME_BYTES + 1,
       );
-      expect(() => send(boundary, session, oversize)).toThrow(
+      await expect(send(boundary, session, oversize)).rejects.toThrow(
         /invalid or oversized/u,
       );
       const atBound = frameFor(
@@ -541,7 +545,7 @@ describe(
       expect(atBound.length).toBe(
         IROHA_CONNECT_MAX_EXECUTION_REQUEST_FRAME_BYTES + 1,
       );
-      expect(() => send(boundary, session, atBound)).toThrow(
+      await expect(send(boundary, session, atBound)).rejects.toThrow(
         /invalid or oversized/u,
       );
       expect(reviewTransaction).not.toHaveBeenCalled();

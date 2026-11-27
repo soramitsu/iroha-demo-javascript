@@ -278,7 +278,7 @@ describe("IrohaConnect transaction requests", () => {
     sign.mockClear();
     const payload = Buffer.from("canonical unsigned payload bytes");
 
-    const processed = sendPayload(boundary, session, txPayload(payload));
+    const processed = await sendPayload(boundary, session, txPayload(payload));
     if (processed.kind !== "request") {
       throw new Error("Expected an IrohaConnect transaction request.");
     }
@@ -319,7 +319,7 @@ describe("IrohaConnect transaction requests", () => {
     authorize.mockClear();
     sign.mockClear();
 
-    const rejected = sendPayload(
+    const rejected = await sendPayload(
       boundary,
       session,
       txPayload(Buffer.from("not a payload")),
@@ -332,7 +332,11 @@ describe("IrohaConnect transaction requests", () => {
     });
     expect(rejected.error).toContain("refused this transaction");
 
-    const next = sendPayload(boundary, session, txPayload(Buffer.from("ok")));
+    const next = await sendPayload(
+      boundary,
+      session,
+      txPayload(Buffer.from("ok")),
+    );
     expect(next.kind).toBe("request");
     expect(authorize).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
@@ -342,7 +346,7 @@ describe("IrohaConnect transaction requests", () => {
     const { boundary, reviewTransaction, sign } = createHarness();
     const session = await activateSession(boundary);
     sign.mockClear();
-    const processed = sendPayload(
+    const processed = await sendPayload(
       boundary,
       session,
       txPayload(Buffer.from("payload")),
@@ -580,7 +584,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     authorize.mockClear();
     sign.mockClear();
 
-    const processed = sendPayload(boundary, session, {
+    const processed = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "other.domain",
       bytesHex: "0102",
@@ -603,7 +607,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     const firstSession = await activateSession(boundary, { sidByte: 4 });
     authorize.mockClear();
     sign.mockClear();
-    const processed = sendPayload(boundary, firstSession, {
+    const processed = await sendPayload(boundary, firstSession, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "010203",
@@ -644,7 +648,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     );
     sign.mockClear();
     const exactBytes = Uint8Array.of(0, 255, 17, 93, 4);
-    const processed = sendPayload(boundary, session, {
+    const processed = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: bytesToHex(exactBytes),
@@ -667,7 +671,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       }),
     ).rejects.toThrow("invalid, stale, or belongs to another session");
 
-    const overlapping = sendPayload(boundary, session, {
+    const overlapping = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "09",
@@ -694,7 +698,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       type: "sign_result_ok",
     });
 
-    const next = sendPayload(boundary, session, {
+    const next = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "0a",
@@ -728,7 +732,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
           releaseSigning = resolve;
         }),
     );
-    const processed = sendPayload(boundary, session, {
+    const processed = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "0b",
@@ -745,7 +749,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     });
     await vi.waitFor(() => expect(sign).toHaveBeenCalledTimes(1));
 
-    const overlapping = sendPayload(boundary, session, {
+    const overlapping = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "0c",
@@ -770,7 +774,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     const session = await activateSession(boundary);
     authorize.mockClear();
     sign.mockClear();
-    const processed = sendPayload(boundary, session, {
+    const processed = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "0d",
@@ -794,7 +798,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     expect(authorize).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
 
-    const next = sendPayload(boundary, session, {
+    const next = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "0e",
@@ -816,7 +820,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
         }),
     );
     sign.mockClear();
-    const processed = sendPayload(boundary, session, {
+    const processed = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "09",
@@ -847,7 +851,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     authorize.mockClear();
     authorize.mockResolvedValueOnce(false);
     sign.mockClear();
-    const processed = sendPayload(boundary, session, {
+    const processed = await sendPayload(boundary, session, {
       type: "sign_request_raw",
       domainTag: "example.test",
       bytesHex: "07",
@@ -869,5 +873,227 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       code: "USER_REJECTED",
     });
     expect(sign).not.toHaveBeenCalled();
+  });
+});
+
+describe("IrohaConnect transaction review off the calling thread", () => {
+  type ReviewResult = Awaited<
+    ReturnType<IrohaConnectBoundaryDependencies["reviewTransaction"]>
+  >;
+  const deferReview = (
+    reviewTransaction: ReturnType<typeof createHarness>["reviewTransaction"],
+  ) => {
+    const original = reviewTransaction.getMockImplementation()!;
+    let release!: () => void;
+    let fail!: (error: Error) => void;
+    reviewTransaction.mockImplementationOnce(
+      (context, bytes) =>
+        new Promise<ReviewResult>((resolve, reject) => {
+          release = () => resolve(original(context, bytes) as ReviewResult);
+          fail = reject;
+        }) as never,
+    );
+    return {
+      release: () => release(),
+      fail: (error: Error) => fail(error),
+    };
+  };
+  const rawPayload = (byte: number): ConnectEnvelopePayload => ({
+    type: "sign_request_raw",
+    domainTag: "example.test",
+    bytesHex: bytesToHex(Uint8Array.of(byte)),
+    bytesBase64: bytesToBase64(Uint8Array.of(byte)),
+    bytesLength: 1,
+  });
+
+  it("holds the only request slot while the review runs and answers frames in order", async () => {
+    const { boundary, reviewTransaction } = createHarness();
+    const session = await activateSession(boundary);
+    const review = deferReview(reviewTransaction);
+    const admission = sendPayload(
+      boundary,
+      session,
+      txPayload(Buffer.from("settlement under review")),
+    );
+    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(1));
+
+    // A second request is refused while the first is still under review.
+    const overlapping = await sendPayload(boundary, session, rawPayload(1));
+    expect(overlapping.kind).toBe("response");
+    if (overlapping.kind !== "response") return;
+    expect(decryptResponse(session, overlapping.frameBase64)).toMatchObject({
+      type: "sign_result_err",
+      code: "REQUEST_IN_FLIGHT",
+    });
+    expect(reviewTransaction).toHaveBeenCalledTimes(1);
+
+    review.release();
+    const processed = await admission;
+    expect(processed.kind).toBe("request");
+    if (processed.kind !== "request") return;
+    expect(processed.review?.payloadByteLength).toBe(
+      Buffer.byteLength("settlement under review"),
+    );
+    const rejected = boundary.rejectRequest({
+      sessionToken: session.sessionToken,
+      requestToken: processed.requestToken,
+    });
+    expect(decryptResponse(session, rejected.frameBase64)).toMatchObject({
+      type: "sign_result_err",
+      code: "USER_REJECTED",
+    });
+  });
+
+  it("issues no request token until the review settles", async () => {
+    const { boundary, reviewTransaction } = createHarness();
+    const session = await activateSession(boundary);
+    const review = deferReview(reviewTransaction);
+    const admission = sendPayload(
+      boundary,
+      session,
+      txPayload(Buffer.from("pending")),
+    );
+    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(1));
+    const guess = "A".repeat(43);
+    await expect(
+      boundary.approveRequest({
+        sessionToken: session.sessionToken,
+        requestToken: guess,
+      }),
+    ).rejects.toThrow("invalid, stale, or belongs to another session");
+    expect(() =>
+      boundary.rejectRequest({
+        sessionToken: session.sessionToken,
+        requestToken: guess,
+      }),
+    ).toThrow("invalid, stale, or belongs to another session");
+    review.release();
+    expect((await admission).kind).toBe("request");
+  });
+
+  it("releases the slot with INVALID_TRANSACTION when the review fails", async () => {
+    const { boundary, reviewTransaction } = createHarness();
+    const session = await activateSession(boundary);
+    const review = deferReview(reviewTransaction);
+    const admission = sendPayload(
+      boundary,
+      session,
+      txPayload(Buffer.from("refused later")),
+    );
+    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(1));
+    review.fail(new Error("settlement outcome differs from its statement"));
+    const refused = await admission;
+    expect(refused.kind).toBe("response");
+    if (refused.kind !== "response") return;
+    expect(refused.error).toBe(
+      "The wallet refused this transaction: settlement outcome differs from its statement",
+    );
+    expect(decryptResponse(session, refused.frameBase64)).toMatchObject({
+      type: "sign_result_err",
+      code: "INVALID_TRANSACTION",
+    });
+    const next = await sendPayload(boundary, session, rawPayload(2));
+    expect(next.kind).toBe("request");
+  });
+
+  it.each([
+    [
+      "the session closes",
+      (boundary: IrohaConnectBoundary, session: ActiveHarnessSession) =>
+        boundary.closeSession(session.sessionToken),
+    ],
+    [
+      "the wallet context changes",
+      (boundary: IrohaConnectBoundary) => boundary.setContext(CONTEXT_B),
+    ],
+    [
+      "the boundary resets",
+      (boundary: IrohaConnectBoundary) => boundary.reset(),
+    ],
+  ])("discards a review that finishes after %s", async (_name, interrupt) => {
+    const { boundary, reviewTransaction, authorize, sign } = createHarness();
+    const session = await activateSession(boundary);
+    for (const outcome of ["release", "fail"] as const) {
+      const live =
+        outcome === "release" ? session : await activateSession(boundary);
+      authorize.mockClear();
+      sign.mockClear();
+      const review = deferReview(reviewTransaction);
+      const admission = sendPayload(
+        boundary,
+        live,
+        txPayload(Buffer.from(`interrupted ${outcome}`)),
+      );
+      await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalled());
+      reviewTransaction.mockClear();
+      interrupt(boundary, live);
+      if (outcome === "release") review.release();
+      else review.fail(new Error("refused"));
+      await expect(admission).rejects.toThrow(
+        /closed or stale|does not match this IrohaConnect approval/u,
+      );
+      expect(authorize).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+      boundary.setContext(CONTEXT_A);
+    }
+  });
+
+  it("re-derives the review at approval off-thread and signs nothing if the session closes meanwhile", async () => {
+    const { boundary, reviewTransaction, authorize, sign } = createHarness();
+    const session = await activateSession(boundary);
+    const processed = await sendPayload(
+      boundary,
+      session,
+      txPayload(Buffer.from("approve me")),
+    );
+    if (processed.kind !== "request") {
+      throw new Error("Expected an IrohaConnect signing request.");
+    }
+    sign.mockClear();
+    const review = deferReview(reviewTransaction);
+    const approval = boundary.approveRequest({
+      sessionToken: session.sessionToken,
+      requestToken: processed.requestToken,
+    });
+    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(2));
+    expect(authorize).toHaveBeenCalled();
+
+    // The re-review holds the slot too.
+    const overlapping = await sendPayload(boundary, session, rawPayload(3));
+    expect(overlapping.kind).toBe("response");
+    if (overlapping.kind === "response") {
+      expect(decryptResponse(session, overlapping.frameBase64)).toMatchObject({
+        code: "REQUEST_IN_FLIGHT",
+      });
+    }
+
+    boundary.closeSession(session.sessionToken);
+    review.release();
+    await expect(approval).rejects.toThrow(/closed or stale/u);
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("signs the payload hash once the awaited re-review matches", async () => {
+    const { boundary, reviewTransaction, sign } = createHarness();
+    const session = await activateSession(boundary);
+    const payload = Buffer.from("async approval");
+    const processed = await sendPayload(boundary, session, txPayload(payload));
+    if (processed.kind !== "request") {
+      throw new Error("Expected an IrohaConnect signing request.");
+    }
+    const review = deferReview(reviewTransaction);
+    sign.mockClear();
+    const approval = boundary.approveRequest({
+      sessionToken: session.sessionToken,
+      requestToken: processed.requestToken,
+    });
+    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(2));
+    expect(sign).not.toHaveBeenCalled();
+    review.release();
+    const approved = await approval;
+    expect(approved.signed).toBe(true);
+    expect(Array.from(sign.mock.calls.at(-1)?.[1] ?? [])).toEqual(
+      Array.from(irohaTransactionPayloadHash(payload)),
+    );
   });
 });

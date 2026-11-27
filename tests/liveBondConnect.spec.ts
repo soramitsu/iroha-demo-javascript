@@ -215,7 +215,7 @@ describe.skipIf(!LIVE)(
               socket.send(base64ToBytes(approved.frameBase64));
               return;
             }
-            const processed = boundary.processFrame({
+            const processed = await boundary.processFrame({
               sessionToken,
               frameBase64: bytesToBase64(bytes),
             });

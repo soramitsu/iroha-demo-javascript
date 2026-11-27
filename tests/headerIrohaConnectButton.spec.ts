@@ -59,6 +59,9 @@ const SETTLEMENT_TEST_FIELDS: [string, string][] = [
   ["Maximum fee", "0.25"],
 ];
 
+/** Holds transaction reviews open while a test inspects the UI. */
+let reviewGate: Promise<void> = Promise.resolve();
+
 const fakeTransactionReview = (
   context: IrohaConnectWalletContext,
   payloadBytes: Uint8Array,
@@ -310,6 +313,7 @@ describe("HeaderIrohaConnectButton", () => {
 
   beforeEach(() => {
     connectQrDecodeHandler = null;
+    reviewGate = Promise.resolve();
     takePendingDeepLinkMock.mockReset().mockResolvedValue(null);
     FakeWebSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeWebSocket);
@@ -323,7 +327,11 @@ describe("HeaderIrohaConnectButton", () => {
     testIrohaConnectBoundary = new IrohaConnectBoundary({
       assertContext: async (context) => ({ ...context }),
       authorize: async () => true,
-      reviewTransaction: fakeTransactionReview,
+      // Asynchronous, as in preload, where the review runs in main's worker.
+      reviewTransaction: async (context, payloadBytes) => {
+        await reviewGate;
+        return fakeTransactionReview(context, payloadBytes);
+      },
       sign: async (context, message) => {
         const result = (await signIrohaConnectMessageMock({
           ...context,
@@ -1133,6 +1141,94 @@ describe("HeaderIrohaConnectButton", () => {
     expect(
       decodeLatestWalletEnvelope(socket, keys.walletKey).payload.type,
     ).toBe("sign_result_ok");
+  });
+
+  it("shows a reviewing state while a settlement is reviewed and keeps answering the relay", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    let releaseReview!: () => void;
+    reviewGate = new Promise<void>((resolve) => {
+      releaseReview = resolve;
+    });
+    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from(payload).toString("base64"),
+      }),
+    );
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await flushPromises();
+
+    const reviewing = document.body.querySelector<HTMLDialogElement>(
+      '[data-testid="header-connect-request-reviewing"]',
+    );
+    expect(reviewing?.open).toBe(true);
+    expect(reviewing?.getAttribute("aria-busy")).toBe("true");
+    expect(reviewing?.textContent).toContain(t("Reviewing request..."));
+    expect(reviewing?.querySelectorAll("button")).toHaveLength(0);
+    expect(getOpenDialog()?.textContent).not.toContain("Settle game session");
+
+    // The window is not blocked: a ping that arrives during the review is
+    // answered at once, in sequence.
+    const sentBefore = socket.sent.length;
+    emitBinaryMessage(
+      socket,
+      encodeControlConnectFrame({
+        sid: VALID_CONNECT_SID,
+        direction: "app_to_wallet",
+        seq: 3,
+        control: { type: "ping", nonce: 7 },
+      }),
+    );
+    await flushPromises();
+    expect(socket.sent).toHaveLength(sentBefore + 1);
+    expect(
+      decodeConnectFrame(socket.sent.at(-1) as Uint8Array).control,
+    ).toEqual({ type: "pong", nonce: 7 });
+
+    releaseReview();
+    await flushPromises();
+    expect(reviewing?.open).toBe(false);
+    expect(getOpenDialog()?.textContent).toContain("Settle game session");
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    getDialogButtonByText(t("Reject")).click();
+    await flushPromises();
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload,
+    ).toMatchObject({ type: "sign_result_err", code: "USER_REJECTED" });
+  });
+
+  it("does not show the reviewing state for a request reviewed promptly", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from("prompt").toString("base64"),
+      }),
+    );
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(
+      document.body.querySelector<HTMLDialogElement>(
+        '[data-testid="header-connect-request-reviewing"]',
+      )?.open,
+    ).toBe(false);
+    expect(getOpenDialog()?.textContent).toContain(
+      t("Approve transaction signature?"),
+    );
   });
 
   it("closes the relay instead of buffering a second execution-size request while one awaits approval", async () => {

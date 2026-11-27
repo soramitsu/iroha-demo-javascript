@@ -997,10 +997,11 @@ export interface IrohaBridge {
   approveIrohaConnectSession(input: {
     approvalToken: string;
   }): Promise<{ sessionToken: string; frameBase64: string }>;
+  /** Resolves after any transaction review, which runs off the UI thread. */
   processIrohaConnectFrame(input: {
     sessionToken: string;
     frameBase64: string;
-  }): IrohaConnectProcessedFrame;
+  }): Promise<IrohaConnectProcessedFrame>;
   approveIrohaConnectRequest(input: {
     sessionToken: string;
     requestToken: string;
