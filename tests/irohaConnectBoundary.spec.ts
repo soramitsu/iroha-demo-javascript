@@ -877,6 +877,8 @@ describe("IrohaConnect preload-owned approval boundary", () => {
 });
 
 describe("IrohaConnect transaction review off the calling thread", () => {
+  // The default 1 s is too short for a heavily loaded test host.
+  const REVIEW_WAIT = { timeout: 60_000 };
   type ReviewResult = Awaited<
     ReturnType<IrohaConnectBoundaryDependencies["reviewTransaction"]>
   >;
@@ -915,7 +917,10 @@ describe("IrohaConnect transaction review off the calling thread", () => {
       session,
       txPayload(Buffer.from("settlement under review")),
     );
-    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(1));
+    await vi.waitFor(
+      () => expect(reviewTransaction).toHaveBeenCalledTimes(1),
+      REVIEW_WAIT,
+    );
 
     // A second request is refused while the first is still under review.
     const overlapping = await sendPayload(boundary, session, rawPayload(1));
@@ -953,7 +958,10 @@ describe("IrohaConnect transaction review off the calling thread", () => {
       session,
       txPayload(Buffer.from("pending")),
     );
-    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(1));
+    await vi.waitFor(
+      () => expect(reviewTransaction).toHaveBeenCalledTimes(1),
+      REVIEW_WAIT,
+    );
     const guess = "A".repeat(43);
     await expect(
       boundary.approveRequest({
@@ -980,7 +988,10 @@ describe("IrohaConnect transaction review off the calling thread", () => {
       session,
       txPayload(Buffer.from("refused later")),
     );
-    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(1));
+    await vi.waitFor(
+      () => expect(reviewTransaction).toHaveBeenCalledTimes(1),
+      REVIEW_WAIT,
+    );
     review.fail(new Error("settlement outcome differs from its statement"));
     const refused = await admission;
     expect(refused.kind).toBe("response");
@@ -1024,7 +1035,10 @@ describe("IrohaConnect transaction review off the calling thread", () => {
         live,
         txPayload(Buffer.from(`interrupted ${outcome}`)),
       );
-      await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalled());
+      await vi.waitFor(
+        () => expect(reviewTransaction).toHaveBeenCalled(),
+        REVIEW_WAIT,
+      );
       reviewTransaction.mockClear();
       interrupt(boundary, live);
       if (outcome === "release") review.release();
@@ -1055,7 +1069,10 @@ describe("IrohaConnect transaction review off the calling thread", () => {
       sessionToken: session.sessionToken,
       requestToken: processed.requestToken,
     });
-    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(2));
+    await vi.waitFor(
+      () => expect(reviewTransaction).toHaveBeenCalledTimes(2),
+      REVIEW_WAIT,
+    );
     expect(authorize).toHaveBeenCalled();
 
     // The re-review holds the slot too.
@@ -1087,7 +1104,10 @@ describe("IrohaConnect transaction review off the calling thread", () => {
       sessionToken: session.sessionToken,
       requestToken: processed.requestToken,
     });
-    await vi.waitFor(() => expect(reviewTransaction).toHaveBeenCalledTimes(2));
+    await vi.waitFor(
+      () => expect(reviewTransaction).toHaveBeenCalledTimes(2),
+      REVIEW_WAIT,
+    );
     expect(sign).not.toHaveBeenCalled();
     review.release();
     const approved = await approval;

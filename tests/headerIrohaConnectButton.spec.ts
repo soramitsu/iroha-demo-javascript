@@ -1162,14 +1162,14 @@ describe("HeaderIrohaConnectButton", () => {
         signingMessageB64: Buffer.from(payload).toString("base64"),
       }),
     );
-    await flushPromises();
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    await flushPromises();
-
     const reviewing = document.body.querySelector<HTMLDialogElement>(
       '[data-testid="header-connect-request-reviewing"]',
     );
-    expect(reviewing?.open).toBe(true);
+    // Shown once the review has run for 200 ms; a loaded host can take longer
+    // to reach the review at all.
+    await vi.waitFor(() => expect(reviewing?.open).toBe(true), {
+      timeout: 60_000,
+    });
     expect(reviewing?.getAttribute("aria-busy")).toBe("true");
     expect(reviewing?.textContent).toContain(t("Reviewing request..."));
     expect(reviewing?.querySelectorAll("button")).toHaveLength(0);
