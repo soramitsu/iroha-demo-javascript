@@ -79,12 +79,16 @@ export type GameSettlementWireModule = Pick<
   | "hexToBytes"
 >;
 
+/**
+ * The production reviewer: `reviewConnectTransactionWithSdk` from
+ * electron/connectTransactionReviewWorkerCore.ts (the SDK's
+ * `reviewTransactionPayload`), or a stand-in with its input and review shape.
+ */
 export interface GameSettlementReviewerModule {
   reviewConnectTransactionPayload(input: {
     payloadBytes: Uint8Array;
     expectedAuthority: string;
     expectedNetworkId: string;
-    networkPrefix: number;
   }): { review: unknown };
 }
 

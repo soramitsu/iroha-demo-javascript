@@ -26,22 +26,24 @@
 //   decode/re-encode, approval verification or buffering limits.
 // * Wallet side: the production renderer (src/) in Chromium, clicked through
 //   its normal approve/reject buttons, and the production
-//   electron/irohaConnectBoundary.ts loaded in Node with the SDK selected by
-//   IROHA_JS_SDK_ROOT. Transaction reviews take the production off-thread
-//   path: the preload client (electron/connectTransactionReviewClient.ts) and
-//   the main-process runner (electron/connectTransactionReviewRunner.ts) drive
-//   electron/connectTransactionReview.ts in a worker thread
+//   electron/irohaConnectBoundary.ts loaded in Node against the current
+//   sibling SDK (scripts/iroha-sdk-current.mjs). Transaction reviews take the
+//   production off-thread path: the preload client
+//   (electron/connectTransactionReviewClient.ts) and the main-process runner
+//   (electron/connectTransactionReviewRunner.ts) drive the production worker
+//   core (electron/connectTransactionReviewWorkerCore.ts), and with it the
+//   SDK's `reviewTransactionPayload`, in a worker thread
 //   (scripts/e2e/connect-review-worker.mjs).
 //
 // Harness seams (the packaged app is unchanged and still write-authorizes only
 // the release origins):
 //
 // * `window.iroha` is supplied by this script. Its Connect methods mirror
-//   electron/preload.ts (same IPC input validation, same boundary calls) and are
-//   forwarded to Node over same-origin HTTP: synchronous XHR for the methods
-//   preload exposes synchronously, fetch for the rest.
+//   electron/preload.ts (the same boundary calls) and are forwarded to Node
+//   over same-origin HTTP: synchronous XHR for the methods preload exposes
+//   synchronously, fetch for the rest.
 // * The review worker loads the production worker core through Vite SSR
-//   instead of dist/main/connectTransactionReviewWorker.cjs, and skips that
+//   instead of dist/main/connectTransactionReviewWorker.mjs, and skips that
 //   entry's native-binding install (see connect-review-worker.mjs).
 // * Endpoint inspection and the boundary's `assertContext` accept exactly the
 //   loopback relay and the fixture network instead of a release origin.
@@ -63,8 +65,8 @@ import { brotliDecompressSync } from "node:zlib";
 
 import {
   buildIrohaSdkAliases,
-  resolveCompatibleIrohaSdkRoot,
-} from "../iroha-sdk-compat.mjs";
+  resolveCurrentIrohaSdkRoot,
+} from "../iroha-sdk-current.mjs";
 import { createHarnessConnectReviewWorker } from "./connect-review-worker.mjs";
 
 const HARNESS_FILE = fileURLToPath(import.meta.url);
@@ -110,9 +112,11 @@ const roundMs = (ms) => Math.round(ms * 10) / 10;
  * `decision` is what the harness does when the wallet shows a signing review.
  * `expect` is the outcome the case must reach. `refusal`, for a refusal before
  * consent, is the wallet reason the game must receive, so that the intended
- * check (not some earlier one) is the one that fired. `pending` (unused since the
- * wallet's execution-request corridor landed) would name a wallet change a
- * case waits for; such cases run only with `--include-pending`.
+ * check (not some earlier one) is the one that fired. The binding checks use
+ * the wording of the SDK's `reviewTransactionPayload`, which the boundary
+ * relays after "The wallet refused this transaction: ". `pending` (unused
+ * since the wallet's execution-request corridor landed) would name a wallet
+ * change a case waits for; such cases run only with `--include-pending`.
  */
 export const ACCEPTANCE_CASES = Object.freeze({
   pairing: {
@@ -151,6 +155,10 @@ export const ACCEPTANCE_CASES = Object.freeze({
     request: "settlement-changed-outcome",
     decision: "reject",
     expect: "refused-before-consent",
+    // Not expressible against the current SDK: its review has no typed
+    // game-settlement description and no outcome/statement-commitment check,
+    // so this request is refused for another reason and the case fails here
+    // until the SDK's settlement review reports this one.
     refusal: /settlement outcome differs from its statement commitment/u,
   },
   "settlement-wrong-network": {
@@ -159,7 +167,7 @@ export const ACCEPTANCE_CASES = Object.freeze({
     request: "settlement-wrong-network",
     decision: "reject",
     expect: "refused-before-consent",
-    refusal: /The transaction NetworkId is not this session's/u,
+    refusal: /transaction payload NetworkId differs from the session network/u,
   },
   "settlement-wrong-account": {
     summary:
@@ -168,7 +176,7 @@ export const ACCEPTANCE_CASES = Object.freeze({
     request: "settlement-wrong-account",
     decision: "reject",
     expect: "refused-before-consent",
-    refusal: /The transaction authority is not the paired account/u,
+    refusal: /transaction payload authority differs from the approved account/u,
   },
   oversize: {
     summary:
@@ -245,13 +253,11 @@ export const WALLET_SOURCE_FILES = Object.freeze([
   "src/types/connectTransactionReview.ts",
   "src/composables/useConnectRequestReview.ts",
   "electron/irohaConnectBoundary.ts",
-  "electron/connectTransactionReview.ts",
   "electron/connectTransactionReviewClient.ts",
   "electron/connectTransactionReviewProtocol.ts",
   "electron/connectTransactionReviewRunner.ts",
   "electron/connectTransactionReviewWorker.ts",
   "electron/connectTransactionReviewWorkerCore.ts",
-  "electron/firstReleaseIpcInput.ts",
   "electron/preload.ts",
   "electron/main.ts",
   "scripts/e2e/sora-cars-connect-acceptance.mjs",
@@ -552,6 +558,8 @@ const runGameClient = async () => {
       fixtureDirectory,
       cacheDir,
     }) {
+      // The game's own SDK dependency, shared with the game sources loaded
+      // below; the wallet side uses the current sibling SDK.
       const sdkRoot = realpathSync(
         join(gameRoot, "node_modules/@iroha/iroha-js"),
       );
@@ -1168,6 +1176,27 @@ export const buildRendererInitScript = (config) => `(() => {
   };
 })();`;
 
+const FEE_TERM_KEYS = new Set(["feePayer", "feeAsset", "maximumFee"]);
+
+/**
+ * The rows the normal renderer (src/utils/connectTransactionReview.ts) must
+ * show for the recorded settlement: each settlement term under its SDK label;
+ * the fee as the SDK reviews it, an `authority` payer, which the boundary has
+ * bound to the paired (active) account, and one fee limit row
+ * `<maximum> <asset> (nexus)` for the nexus charge limit the game builds.
+ */
+const expectedSettlementRows = (displayFields, accountId) => [
+  ...Object.entries(displayFields)
+    .filter(([key]) => !FEE_TERM_KEYS.has(key))
+    .map(([, { label, value }]) => [label, value]),
+  ["Active account", accountId],
+  ["Fee payer", "authority"],
+  [
+    "Fee limit",
+    `${displayFields.maximumFee.value} ${displayFields.feeAsset.value} (nexus)`,
+  ],
+];
+
 /** What the open wallet dialog shows, as text. Runs in the page. */
 const scrapeOpenDialog = () => {
   const dialog = document.querySelector("dialog.ui-dialog[open]");
@@ -1233,7 +1262,7 @@ const startWallet = async ({
   ];
   const dedupe = ["@noble/curves", "@noble/hashes"];
 
-  // Production modules in Node, resolved against the selected SDK.
+  // Production modules in Node, resolved against the current sibling SDK.
   const node = await createServer({
     root: repoRoot,
     configFile: false,
@@ -1251,7 +1280,6 @@ const startWallet = async ({
   const reviewRunner = await node.ssrLoadModule(
     "/electron/connectTransactionReviewRunner.ts",
   );
-  const ipc = await node.ssrLoadModule("/electron/firstReleaseIpcInput.ts");
   const reviewUi = await node.ssrLoadModule(
     "/src/utils/connectTransactionReview.ts",
   );
@@ -1354,31 +1382,17 @@ const startWallet = async ({
     },
   });
 
-  // electron/preload.ts, Connect methods only: identical validation and calls.
-  const exact = ipc.requireFirstReleaseIpcInput;
+  // electron/preload.ts, Connect methods only: the same boundary calls.
   const bridge = {
-    setIrohaConnectContext: (input) =>
-      boundary.setContext(exact(input, "irohaConnectContext")),
+    setIrohaConnectContext: (input) => boundary.setContext(input),
     resetIrohaConnectBoundary: () => boundary.reset(),
-    prepareIrohaConnectSession: (input) => {
-      const exactInput = exact(input, "irohaConnectPrepareSession");
-      return boundary.prepareSession({
-        ...exactInput,
-        context: exact(exactInput.context, "irohaConnectContext"),
-      });
-    },
-    approveIrohaConnectSession: (input) =>
-      boundary.approveSession(exact(input, "irohaConnectApproveSession")),
-    processIrohaConnectFrame: (input) =>
-      boundary.processFrame(exact(input, "irohaConnectProcessFrame")),
-    approveIrohaConnectRequest: (input) =>
-      boundary.approveRequest(exact(input, "irohaConnectApproveRequest")),
-    rejectIrohaConnectRequest: (input) =>
-      boundary.rejectRequest(exact(input, "irohaConnectRejectRequest")),
-    closeIrohaConnectSession: (input) =>
-      boundary.closeSession(
-        exact(input, "irohaConnectCloseSession").sessionToken,
-      ),
+    prepareIrohaConnectSession: (input) => boundary.prepareSession(input),
+    approveIrohaConnectSession: (input) => boundary.approveSession(input),
+    processIrohaConnectFrame: (input) => boundary.processFrame(input),
+    approveIrohaConnectRequest: (input) => boundary.approveRequest(input),
+    rejectIrohaConnectRequest: (input) => boundary.rejectRequest(input),
+    closeIrohaConnectSession: ({ sessionToken }) =>
+      boundary.closeSession(sessionToken),
   };
   /** Keep frames and tokens out of the log; record sizes, digests and reviews. */
   const summarize = (method, input, value) => {
@@ -1654,7 +1668,7 @@ const main = async () => {
   const manifest = JSON.parse(
     readFileSync(join(FIXTURE_DIRECTORY, "capture.json"), "utf8"),
   );
-  const sdkRoot = resolveCompatibleIrohaSdkRoot({
+  const sdkRoot = resolveCurrentIrohaSdkRoot({
     projectRoot: repoRoot,
     log: () => {},
   });
@@ -1883,25 +1897,21 @@ const main = async () => {
           } else {
             entry.displayed.request = dialog;
             if (plan.request === "settlement") {
-              // The normal renderer shows the seven bound terms on their own
-              // rows; the fee payer is the paired account.
+              // The normal renderer shows each settlement term on its own row
+              // and the fee as the SDK reviews it; the fee payer is the
+              // paired account.
               const rows = new Map(
                 dialog.rows.map((row) => [row.label, row.value?.trim()]),
               );
-              for (const [key, expected] of Object.entries(
+              const expectedRows = expectedSettlementRows(
                 manifest.displayFields,
-              )) {
-                assert.equal(
-                  rows.get(expected.label),
-                  key === "feePayer" ? wallet.accountId : expected.value,
-                  `displayed ${expected.label}`,
-                );
+                wallet.accountId,
+              );
+              for (const [label, expected] of expectedRows) {
+                assert.equal(rows.get(label), expected, `displayed ${label}`);
               }
               entry.displayedTerms = Object.fromEntries(
-                Object.values(manifest.displayFields).map(({ label }) => [
-                  label,
-                  rows.get(label) ?? null,
-                ]),
+                expectedRows.map(([label]) => [label, rows.get(label) ?? null]),
               );
             }
             entry.decision = plan.decision;

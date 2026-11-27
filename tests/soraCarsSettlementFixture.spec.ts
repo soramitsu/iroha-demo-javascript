@@ -120,6 +120,16 @@ const DISPLAY_FIELDS = {
   feeAsset: { label: "Fee asset", value: "744SHRoY9Z4T8PBbqLay2nJwVv5K" },
   maximumFee: { label: "Maximum fee", value: "0.25" },
 };
+/**
+ * The terms the review shows as fields of its `game_settlement` instruction;
+ * the fee payer, fee asset and maximum fee are in its fee payment.
+ */
+const SETTLEMENT_FIELDS = {
+  session: DISPLAY_FIELDS.session,
+  profile: DISPLAY_FIELDS.profile,
+  outcomeCommitment: DISPLAY_FIELDS.outcomeCommitment,
+  winners: DISPLAY_FIELDS.winners,
+};
 
 const accountOfSeed = (seedHex: string) =>
   AccountAddress.fromAccount({
@@ -127,9 +137,12 @@ const accountOfSeed = (seedHex: string) =>
   }).toI105(NETWORK_PREFIX);
 
 /**
- * Stands in for electron/connectTransactionReview.ts with the review the gate
- * requires, so these tests do not depend on which SDK is selected. The real
- * reviewer is exercised by `npm run verify:sora-cars-settlement`.
+ * Stands in for the production reviewer (`reviewConnectTransactionWithSdk` in
+ * electron/connectTransactionReviewWorkerCore.ts, the SDK's
+ * `reviewTransactionPayload`) with the review the gate requires and the SDK's
+ * refusal for each binding, so these tests need neither the native binding
+ * nor an SDK that reviews game settlements. The real reviewer is exercised by
+ * `npm run verify:sora-cars-settlement`.
  */
 const settlementReviewer = (
   overrides: {
@@ -143,29 +156,49 @@ const settlementReviewer = (
     expectedNetworkId,
   }) => {
     if (overrides.bindsSession !== false) {
-      if (expectedAuthority !== AUTHORITY) {
-        throw new Error("The transaction authority is not the paired account.");
-      }
       if (expectedNetworkId !== NETWORK_ID) {
         throw new Error(
-          "The transaction NetworkId is not this session's NetworkId.",
+          "transaction payload NetworkId differs from the session network",
+        );
+      }
+      if (expectedAuthority !== AUTHORITY) {
+        throw new Error(
+          "transaction payload authority differs from the approved account",
         );
       }
     }
     return {
       review: {
+        schema: "iroha.connect-transaction-review.v1",
         networkId: NETWORK_ID,
         authority: AUTHORITY,
         payloadHashHex: PAYLOAD_HASH_HEX,
         payloadByteLength: payloadBytes.length,
+        creationTimeMs: "1",
+        ttlMs: "120000",
+        feePayment: {
+          payer: "authority",
+          sponsorProgram: null,
+          gasLimit: null,
+          chargeLimits: [
+            {
+              kind: "nexus",
+              assetDefinitionId: DISPLAY_FIELDS.feeAsset.value,
+              maxAmount: DISPLAY_FIELDS.maximumFee.value,
+            },
+          ],
+        },
+        metadata: "{}",
         instructions: [
           {
-            wireId: "iroha.instruction.v1::game::SettleGameSessionV1",
+            index: 1,
             kind: "game_settlement",
-            warning: null,
-            fields: overrides.fields ?? Object.values(DISPLAY_FIELDS),
+            title: "Settle game session",
+            fields: overrides.fields ?? Object.values(SETTLEMENT_FIELDS),
+            json: null,
           },
         ],
+        warnings: [],
       },
     };
   },
@@ -604,7 +637,7 @@ describe("game settlement gate helpers", { timeout: TEST_TIMEOUT_MS }, () => {
       reviewer: settlementReviewer({
         bindsSession: false,
         fields: Object.values({
-          ...DISPLAY_FIELDS,
+          ...SETTLEMENT_FIELDS,
           winners: { label: "Winning slots", value: "1, 0" },
         }),
       }),

@@ -86,19 +86,27 @@ describe("SORA Cars acceptance case plan", { timeout: TIMEOUT_MS }, () => {
       expect(plan.expect).toBe("refused-before-consent");
     }
     const reason = (name) => ACCEPTANCE_CASES[name].refusal;
-    // The wording electron/connectTransactionReview.ts uses for each check.
+    // The SDK's reviewTransactionPayload wording for each binding check, as
+    // the wallet boundary relays it.
     expect(
-      "The wallet refused this transaction: The transaction NetworkId is not this session's hash:…: transaction payload NetworkId does not match",
+      "The wallet refused this transaction: transaction payload NetworkId differs from the session network",
     ).toMatch(reason("settlement-wrong-network"));
     expect(
-      "The wallet refused this transaction: The transaction authority is not the paired account: transaction payload authority does not match the requested signer",
+      "The wallet refused this transaction: transaction payload authority differs from the approved account",
     ).toMatch(reason("settlement-wrong-account"));
+    // No current reviewer carries the statement-commitment check: the SDK
+    // review has no game-settlement description, so this request is refused
+    // for another reason (for example by the execution corridor), which must
+    // not satisfy the case. The pattern keeps the settlement check's reason.
+    expect("settlement outcome differs from its statement commitment").toMatch(
+      reason("settlement-changed-outcome"),
+    );
     expect(
-      "The wallet refused this transaction: The transaction payload is not a reviewable game settlement: invalid settlement: settlement outcome differs from its statement commitment",
-    ).toMatch(reason("settlement-changed-outcome"));
+      "The wallet refused this transaction: execution-size requests must contain exactly one reviewed native game settlement.",
+    ).not.toMatch(reason("settlement-changed-outcome"));
     // A refusal for another reason does not satisfy the network case.
     expect(
-      "The wallet refused this transaction: The transaction authority is not the paired account: …",
+      "The wallet refused this transaction: transaction payload authority differs from the approved account",
     ).not.toMatch(reason("settlement-wrong-network"));
   });
 

@@ -10,8 +10,10 @@
 // (schema iroha.wallet.game-settlement-capture.v1, which carries the captured
 // request frame itself) is still accepted as the argument.
 //
-// The gate runs the production frame codec and transaction review, loaded
-// through Vite SSR against the SDK selected by IROHA_JS_SDK_ROOT. Requests
+// The gate runs the production frame codec and transaction review (the SDK's
+// `reviewTransactionPayload` through
+// electron/connectTransactionReviewWorkerCore.ts), loaded through Vite SSR
+// against the current sibling SDK (scripts/iroha-sdk-current.mjs). Requests
 // through the wallet boundary take the production off-thread path: the
 // preload review client and the main-process runner, with the review in a
 // worker thread (scripts/e2e/connect-review-worker.mjs). It prints a JSON
@@ -26,8 +28,8 @@ import { brotliDecompressSync } from "node:zlib";
 
 import {
   buildIrohaSdkAliases,
-  resolveCompatibleIrohaSdkRoot,
-} from "./iroha-sdk-compat.mjs";
+  resolveCurrentIrohaSdkRoot,
+} from "./iroha-sdk-current.mjs";
 import { createHarnessConnectReviewWorker } from "./e2e/connect-review-worker.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -64,6 +66,34 @@ export const GAME_SETTLEMENT_DISPLAY_FIELD_KEYS = Object.freeze([
 ]);
 
 const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/**
+ * Require a review to show every recorded display term: the settlement terms
+ * are fields of its one `game_settlement` instruction under their recorded
+ * labels; the fee payer, fee asset and maximum fee come from the review's fee
+ * payment (an `authority` payer is the reviewed authority) and its one charge
+ * limit.
+ */
+const assertReviewShowsRecordedTerms = (review, displayFields) => {
+  const fields = new Map(
+    review.instructions[0].fields.map(({ label, value }) => [label, value]),
+  );
+  const { payer, sponsorProgram, chargeLimits } = review.feePayment;
+  assert.equal(chargeLimits.length, 1, "the review must carry one fee limit");
+  const fee = {
+    feePayer: payer === "authority" ? review.authority : sponsorProgram,
+    feeAsset: chargeLimits[0].assetDefinitionId,
+    maximumFee: chargeLimits[0].maxAmount,
+  };
+  for (const name of GAME_SETTLEMENT_DISPLAY_FIELD_KEYS) {
+    const expected = displayFields[name];
+    assert.equal(
+      Object.hasOwn(fee, name) ? fee[name] : fields.get(expected.label),
+      expected.value,
+      "confirmation field " + name,
+    );
+  }
+};
 
 const readBounded = (path, maximum) => {
   const fd = openSync(path, "r");
@@ -357,7 +387,6 @@ export const exerciseSettlementThroughWalletBoundary = async ({
           payloadBytes,
           expectedAuthority: walletContext.accountId,
           expectedNetworkId: walletContext.networkId,
-          networkPrefix: walletContext.networkPrefix,
         })),
     sign: async (_walletContext, message) => {
       signedMessages.push(Buffer.from(message));
@@ -501,8 +530,10 @@ export const exerciseSettlementThroughWalletBoundary = async ({
 
 /**
  * Run the gate against loaded modules: `wire` is
- * src/utils/soraswapConnectWire.ts, `reviewer` is
- * electron/connectTransactionReview.ts and `ui` is
+ * src/utils/soraswapConnectWire.ts, `reviewer.reviewConnectTransactionPayload`
+ * is `reviewConnectTransactionWithSdk` from
+ * electron/connectTransactionReviewWorkerCore.ts (the SDK's
+ * `reviewTransactionPayload`) and `ui` is
  * src/utils/connectTransactionReview.ts.
  */
 export const qualifyGameSettlementReview = async ({
@@ -640,7 +671,6 @@ export const qualifyGameSettlementReview = async ({
       payloadBytes: payload,
       expectedAuthority,
       expectedNetworkId,
-      networkPrefix: manifest.networkPrefix,
     }).review;
   await check("typedSettlementReview", () => {
     const inspected = review(manifest.authority, manifest.networkId);
@@ -653,38 +683,25 @@ export const qualifyGameSettlementReview = async ({
     assert.equal(inspected.payloadHashHex, manifest.payloadHashHex);
     assert.equal(inspected.payloadByteLength, payload.length);
     assert.equal(inspected.instructions.length, 1);
-    const [instruction] = inspected.instructions;
     assert.equal(
-      instruction.wireId,
-      "iroha.instruction.v1::game::SettleGameSessionV1",
-    );
-    assert.ok(
-      !["unknown", "undecoded"].includes(instruction.kind),
+      inspected.instructions[0].kind,
+      "game_settlement",
       "dedicated settlement review required",
     );
-    assert.equal(instruction.warning, null);
-    const fields = new Map(
-      instruction.fields.map(({ label, value }) => [label, value]),
-    );
-    for (const name of GAME_SETTLEMENT_DISPLAY_FIELD_KEYS) {
-      const expected = manifest.displayFields[name];
-      assert.equal(
-        fields.get(expected.label),
-        expected.value,
-        "confirmation field " + name,
-      );
-    }
+    assert.deepEqual(inspected.warnings, [], "review warnings");
+    assertReviewShowsRecordedTerms(inspected, manifest.displayFields);
   });
+  // The SDK review's own refusals for each binding.
   await check("mismatchedAuthority", () =>
     assert.throws(
       () => review(manifest.wrongAuthority, manifest.networkId),
-      /authority is not the paired account/iu,
+      /transaction payload authority differs from the approved account/iu,
     ),
   );
   await check("mismatchedNetwork", () =>
     assert.throws(
       () => review(manifest.authority, manifest.wrongNetworkId),
-      /not this session's/iu,
+      /transaction payload NetworkId differs from the session network/iu,
     ),
   );
 
@@ -711,16 +728,7 @@ export const qualifyGameSettlementReview = async ({
     assert.equal(outcome.frameBytes, capture.requestFrameBytes);
     assert.equal(outcome.admitted, true, outcome.refusal ?? "not admitted");
     assert.ok(ui.isExecutionRequestTransactionReview(outcome.review));
-    const fields = new Map(
-      outcome.review.instructions[0].fields.map(({ label, value }) => [
-        label,
-        value,
-      ]),
-    );
-    for (const name of GAME_SETTLEMENT_DISPLAY_FIELD_KEYS) {
-      const expected = manifest.displayFields[name];
-      assert.equal(fields.get(expected.label), expected.value, name);
-    }
+    assertReviewShowsRecordedTerms(outcome.review, manifest.displayFields);
     assert.equal(outcome.transactionConfirmations, 1);
     assert.equal(outcome.response.type, "sign_result_ok");
     assert.equal(outcome.signedMessageHex, manifest.payloadHashHex);
@@ -750,7 +758,10 @@ export const qualifyGameSettlementReview = async ({
     boundaryCases.wrongNetwork = outcome;
     assert.equal(outcome.admitted, false);
     assert.equal(outcome.response?.code, "INVALID_TRANSACTION");
-    assert.match(outcome.refusal, /not this session's/iu);
+    assert.match(
+      outcome.refusal,
+      /transaction payload NetworkId differs from the session network/iu,
+    );
   });
   await boundaryCheck("boundaryWrongAccount", async () => {
     const outcome = await boundaryCase({
@@ -759,7 +770,10 @@ export const qualifyGameSettlementReview = async ({
     boundaryCases.wrongAccount = outcome;
     assert.equal(outcome.admitted, false);
     assert.equal(outcome.response?.code, "INVALID_TRANSACTION");
-    assert.match(outcome.refusal, /authority is not the paired account/iu);
+    assert.match(
+      outcome.refusal,
+      /transaction payload authority differs from the approved account/iu,
+    );
   });
   await boundaryCheck("boundaryOversize", async () => {
     const outcome = await boundaryCase({
@@ -791,7 +805,7 @@ const main = async () => {
     );
   }
   const capture = loadGameSettlementCapture(process.argv[2]);
-  const sdk = resolveCompatibleIrohaSdkRoot({
+  const sdk = resolveCurrentIrohaSdkRoot({
     projectRoot: resolve(root),
     log: () => {},
   });
@@ -819,6 +833,9 @@ const main = async () => {
     const reviewClient = await server.ssrLoadModule(
       "/electron/connectTransactionReviewClient.ts",
     );
+    const reviewCore = await server.ssrLoadModule(
+      "/electron/connectTransactionReviewWorkerCore.ts",
+    );
     reviewWorkers = new reviewRunner.ConnectTransactionReviewRunner({
       createWorker: () =>
         createHarnessConnectReviewWorker({
@@ -837,9 +854,9 @@ const main = async () => {
       capture,
       wire: await server.ssrLoadModule("/src/utils/soraswapConnectWire.ts"),
       reviewer: {
-        ...(await server.ssrLoadModule(
-          "/electron/connectTransactionReview.ts",
-        )),
+        // In-process checks use the production reviewer directly.
+        reviewConnectTransactionPayload:
+          reviewCore.reviewConnectTransactionWithSdk,
         reviewTransaction:
           reviewClient.createOffThreadConnectTransactionReviewer(
             (_channel, input) =>

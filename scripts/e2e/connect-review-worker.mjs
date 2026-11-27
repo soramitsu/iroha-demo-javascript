@@ -1,12 +1,16 @@
 // Node-side stand-in for the wallet's transaction review worker
-// (dist/main/connectTransactionReviewWorker.cjs), for the harnesses that load
-// wallet modules through Vite SSR with the SDK selected by IROHA_JS_SDK_ROOT.
+// (dist/main/connectTransactionReviewWorker.mjs), for the harnesses that load
+// wallet modules through Vite SSR against the current sibling SDK
+// (scripts/iroha-sdk-current.mjs).
 //
 // The worker thread runs the production worker core
 // (electron/connectTransactionReviewWorkerCore.ts) and therefore the
-// production reviewer. Unlike the packaged entry it does not install the
-// wallet's provenance-checked native binding first: a harness SDK may not pass
-// those gates, and the settlement inspector is pure JavaScript.
+// production reviewer, the SDK's `reviewTransactionPayload`. Unlike the
+// packaged entry it does not install the wallet's provenance-checked native
+// binding first (that installer accepts only the built bundle and electron/
+// layouts). The SDK's review decodes natively, so the SDK's own loader
+// resolves and verifies its binding (IROHA_JS_NATIVE_DIR or the SDK's native
+// directory); without one every review is refused.
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -33,7 +37,7 @@ export const createHarnessConnectReviewWorker = ({
 if (!isMainThread && workerData?.marker === MARKER) {
   const { repoRoot, sdkRoot } = workerData;
   const { createServer } = await import("vite");
-  const { buildIrohaSdkAliases } = await import("../iroha-sdk-compat.mjs");
+  const { buildIrohaSdkAliases } = await import("../iroha-sdk-current.mjs");
   const server = await createServer({
     root: repoRoot,
     configFile: false,
