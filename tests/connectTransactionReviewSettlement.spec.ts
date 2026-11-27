@@ -222,8 +222,8 @@ describe("game settlement review", () => {
       describeGameSettlementPayout([0, 1]),
     );
     expect(fields.get("Created")).toBe("1970-01-01T00:00:00.001Z (1 ms)");
-    expect(fields.get("Valid until")).toBe(
-      "1970-01-01T00:02:00.001Z (120001 ms)",
+    expect(fields.get("Admission deadline")).toBe(
+      "1970-01-01T00:02:00.001Z (120001 ms), inclusive",
     );
     // Each bound term is its own renderer row and native-dialog line.
     const rows = connectTransactionReviewRows(result);
@@ -338,8 +338,12 @@ describe("game settlement review", () => {
     });
     const fields = fieldMap(result.instructions[0]!.fields);
     expect(fields.get("Fee charge kind")).toBe("nexus");
+    // Each limit caps only its own charge, and the first row says so.
+    expect(fields.get("Maximum fee")).toBe(
+      "0.25 for the nexus charge only; Fee limit 2 caps the other charge",
+    );
     expect(fields.get("Fee limit 2")).toBe(
-      `9007199254740993.01 of ${manifest.displayFields.feeAsset.value} (pipelineGas)`,
+      `9007199254740993.01 of ${manifest.displayFields.feeAsset.value} for the pipelineGas charge`,
     );
     expect(isExecutionRequestTransactionReview(result)).toBe(true);
   });
@@ -354,8 +358,8 @@ describe("game settlement review", () => {
     expect(fields.get("Created")).toBe(
       "18446744073709431615 ms since the Unix epoch",
     );
-    expect(fields.get("Valid until")).toBe(
-      "18446744073709551615 ms since the Unix epoch",
+    expect(fields.get("Admission deadline")).toBe(
+      "18446744073709551615 ms since the Unix epoch, inclusive",
     );
   });
 
@@ -384,17 +388,24 @@ describe("game settlement payout description", () => {
   it.each<[number[], RegExp]>([
     [
       [],
-      /^No winning slot: every admitted participant's stake is refunded and each staked item returns to its staker; /u,
+      /^No winning slot: each participant is owed back their stake if the session holds a pool, and each staked item returns to its staker; /u,
     ],
-    [[2], /^Slot 2 receives the session payout and every staked item; /u],
+    [
+      [2],
+      /^Slot 2 is awarded the pool, if the session holds one, and every staked item; /u,
+    ],
     [
       [0, 1],
-      /^Slots 0, 1 share the session payout and each staked item returns to its staker; /u,
+      /^Slots 0, 1 split the pool, if the session holds one, and each staked item returns to its staker; /u,
     ],
   ])("states the ledger rule for winners %j", (winners, expected) => {
     const text = describeGameSettlementPayout(winners);
     expect(text).toMatch(expected);
-    expect(text).toMatch(/this transaction names neither$/u);
+    // No promise of receipt: amounts come from the session and may stay claims.
+    expect(text).toMatch(
+      /the executor derives accounts and amounts from the session, and an award it cannot pay yet stays as a claim$/u,
+    );
+    expect(text).not.toMatch(/receives|refunded/u);
   });
 });
 
@@ -420,13 +431,20 @@ describe("game settlement inspection normalization", () => {
     });
   });
 
-  it("accepts a maximum fee at the SDK's 154-digit quantity bound", () => {
-    const value = structuredClone(inspection());
-    value.fee.chargeLimits[0]!.maxAmount = `${"9".repeat(126)}.${"1".repeat(28)}`;
-    expect(
-      normalizeGameSettlementInspection(value, expected).chargeLimits[0]!
-        .maxAmount,
-    ).toBe(`${"9".repeat(126)}.${"1".repeat(28)}`);
+  it("accepts a maximum fee at the SDK's 511-bit quantity bound", () => {
+    const largest = ((1n << 511n) - 1n).toString();
+    expect(largest).toHaveLength(154);
+    for (const maxAmount of [
+      largest,
+      `${largest.slice(0, 126)}.${largest.slice(126)}`,
+    ]) {
+      const value = structuredClone(inspection());
+      value.fee.chargeLimits[0]!.maxAmount = maxAmount;
+      expect(
+        normalizeGameSettlementInspection(value, expected).chargeLimits[0]!
+          .maxAmount,
+      ).toBe(maxAmount);
+    }
   });
 
   it.each<[string, (value: Record<string, any>) => void, RegExp]>([
@@ -512,6 +530,29 @@ describe("game settlement inspection normalization", () => {
       "maximum fee digits",
       (v) => (v.fee.chargeLimits[0].maxAmount = `${"9".repeat(150)}.12345`),
       /maximum fee exceeds the quantity bound/u,
+    ],
+    [
+      "maximum fee at 2^511",
+      (v) => (v.fee.chargeLimits[0].maxAmount = (1n << 511n).toString()),
+      /maximum fee exceeds the quantity bound/u,
+    ],
+    [
+      "fee kind order",
+      (v) =>
+        (v.fee.chargeLimits = [
+          { ...v.fee.chargeLimits[0], kind: "pipelineGas" },
+          { ...v.fee.chargeLimits[0], kind: "nexus" },
+        ]),
+      /unique and ordered nexus before pipelineGas/u,
+    ],
+    [
+      "duplicate fee kind",
+      (v) =>
+        (v.fee.chargeLimits = [
+          { ...v.fee.chargeLimits[0], kind: "pipelineGas" },
+          { ...v.fee.chargeLimits[0], kind: "pipelineGas" },
+        ]),
+      /unique and ordered nexus before pipelineGas/u,
     ],
     [
       "control character",

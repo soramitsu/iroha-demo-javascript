@@ -1001,11 +1001,12 @@ const requireText = (
 const DECIMAL_U64 = /^(?:0|[1-9]\d{0,19})$/u;
 const HASH_LITERAL = /^hash:[0-9A-F]{64}#[0-9A-F]{4}$/u;
 const GAME384_LITERAL = /^game384:[0-9A-F]{96}$/u;
-/** A canonical SDK quantity: at most 154 significant digits and scale 28. */
+/** A canonical SDK quantity literal: up to 154 digits and scale 28. */
 const DECIMAL_AMOUNT = /^(?:0|[1-9]\d{0,153})(?:\.\d{1,28})?$/u;
-const MAX_QUANTITY_DIGITS = 154;
-/** The two fee charge kinds the SDK reports, in its own spelling. */
-const FEE_CHARGE_KIND = /^(?:nexus|pipelineGas)$/u;
+/** The SDK's positive quantity bound: a mantissa below 2^511. */
+const MAX_QUANTITY_MANTISSA = (1n << 511n) - 1n;
+/** The two fee charge kinds the SDK reports, in its own spelling and order. */
+const FEE_CHARGE_KINDS = ["nexus", "pipelineGas"] as const;
 
 const requireSafeCount = (value: unknown, label: string, maximum: number) => {
   if (
@@ -1200,7 +1201,11 @@ export const normalizeGameSettlementInspection = (
       `Fee charge limit ${index + 1}`,
     );
     return {
-      kind: requireText(limitRecord.kind, "fee charge kind", FEE_CHARGE_KIND),
+      kind: requireText(
+        limitRecord.kind,
+        "fee charge kind",
+        /^(?:nexus|pipelineGas)$/u,
+      ),
       assetDefinitionId: requireText(
         limitRecord.assetDefinitionId,
         "fee asset",
@@ -1209,6 +1214,19 @@ export const normalizeGameSettlementInspection = (
       maxAmount: requireQuantity(limitRecord.maxAmount, "maximum fee"),
     };
   });
+  // At most one limit per kind, nexus before pipelineGas, as the SDK encodes.
+  const kindOrder = chargeLimits.map(({ kind }) =>
+    FEE_CHARGE_KINDS.indexOf(kind as (typeof FEE_CHARGE_KINDS)[number]),
+  );
+  if (
+    kindOrder.some(
+      (order, index) => index > 0 && order <= kindOrder[index - 1]!,
+    )
+  ) {
+    throw new Error(
+      "Game settlement fee charge limits must be unique and ordered nexus before pipelineGas.",
+    );
+  }
   const gasLimit =
     fee.gasLimit === null
       ? null
@@ -1273,35 +1291,36 @@ export const normalizeGameSettlementInspection = (
   };
 };
 
-/** `requireText` for a canonical quantity within the SDK's 154-digit bound. */
+/** `requireText` for a canonical quantity within the SDK's 511-bit bound. */
 const requireQuantity = (value: unknown, label: string): string => {
   const text = requireText(value, label, DECIMAL_AMOUNT);
-  if (text.replace(".", "").replace(/^0+/u, "").length > MAX_QUANTITY_DIGITS) {
+  if (BigInt(text.replace(".", "")) > MAX_QUANTITY_MANTISSA) {
     throw new Error(`Game settlement ${label} exceeds the quantity bound.`);
   }
   return text;
 };
 
 /**
- * Who the ledger pays, from the winning slots alone (iroha_core
- * `SettleGameSessionV1` and `game_items::item_recipient`): no winner refunds
- * every participant and returns each staked item to its staker; one winner
- * takes the payout and every staked item; several winners share the payout
- * and each staked item returns to its staker. Slots resolve to accounts from
- * the session's admissions, and amounts from its stakes, on the ledger.
+ * The award rule for the winning slots (iroha_core `SettleGameSessionV1`,
+ * `payout` and `game_items::item_recipient`). A session with no pool pays no
+ * fungible award; otherwise no winner refunds each participant's stake, one
+ * winner is awarded the pool and several split it, and an award the recipient
+ * cannot yet receive stays as a claim. A sole winner also takes every staked
+ * item; otherwise each item returns to its staker. The instruction selects
+ * slots; the executor derives accounts and amounts from the session.
  */
 export const describeGameSettlementPayout = (
   winnerSlots: readonly number[],
 ): string => {
   const scope =
-    "the ledger resolves slots to accounts and amounts from the session; this transaction names neither";
+    "the executor derives accounts and amounts from the session, and an award it cannot pay yet stays as a claim";
   if (winnerSlots.length === 0) {
-    return `No winning slot: every admitted participant's stake is refunded and each staked item returns to its staker; ${scope}`;
+    return `No winning slot: each participant is owed back their stake if the session holds a pool, and each staked item returns to its staker; ${scope}`;
   }
   if (winnerSlots.length === 1) {
-    return `Slot ${winnerSlots[0]} receives the session payout and every staked item; ${scope}`;
+    return `Slot ${winnerSlots[0]} is awarded the pool, if the session holds one, and every staked item; ${scope}`;
   }
-  return `Slots ${winnerSlots.join(", ")} share the session payout and each staked item returns to its staker; ${scope}`;
+  return `Slots ${winnerSlots.join(", ")} split the pool, if the session holds one, and each staked item returns to its staker; ${scope}`;
 };
 
 /** UTC instant of a u64 millisecond count, or the raw count outside Date's range. */
@@ -1340,9 +1359,15 @@ const describeGameSettlement = (
   ];
   const [primary, ...others] = inspection.chargeLimits;
   if (primary) {
+    // With two limits each caps only its own charge; say so on the first row.
     fields.push(
       field("Fee asset", primary.assetDefinitionId),
-      field("Maximum fee", primary.maxAmount),
+      field(
+        "Maximum fee",
+        others.length === 0
+          ? primary.maxAmount
+          : `${primary.maxAmount} for the ${primary.kind} charge only; Fee limit 2 caps the other charge`,
+      ),
       field("Fee charge kind", primary.kind),
     );
   } else {
@@ -1360,18 +1385,20 @@ const describeGameSettlement = (
     fields.push(
       field(
         `Fee limit ${index + 2}`,
-        `${limit.maxAmount} of ${limit.assetDefinitionId} (${limit.kind})`,
+        `${limit.maxAmount} of ${limit.assetDefinitionId} for the ${limit.kind} charge`,
       ),
     ),
   );
   fields.push(
     field("Gas limit", inspection.gasLimit ?? "Not set"),
     field("Created", describeEpochMs(BigInt(inspection.creationTimeMs))),
+    // iroha_core refuses admission only when now > creation + TTL. A
+    // QueuePlanSynced transaction may execute in a later block.
     field(
-      "Valid until",
-      describeEpochMs(
+      "Admission deadline",
+      `${describeEpochMs(
         BigInt(inspection.creationTimeMs) + BigInt(inspection.ttlMs),
-      ),
+      )}, inclusive`,
     ),
     field("Admission", "QueuePlanSynced"),
     field("Manifest commitment", inspection.manifestCommitment),
