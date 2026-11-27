@@ -1,0 +1,383 @@
+{
+ "schema": "iroha.wallet.sora-cars-connect-acceptance-summary.v1",
+ "source": {
+  "runId": "2026-11-26T08-56-34-481Z",
+  "reportSha256": "7508fde2cf8db316f4b52cb55dc98e5939e6bb22b7be137bd0a87f6670ac958b",
+  "reportBytes": 151109
+ },
+ "startedAt": "2026-11-26T08:56:34.486Z",
+ "finishedAt": "2026-11-26T10:33:48.067Z",
+ "scope": "Local loopback acceptance on the fixture network. No release endpoint, funded account or ledger submission is involved.",
+ "wallet": {
+  "commit": "5e95785c712c14a90ccb2dc365b39dbdbf0d1962",
+  "dirty": false,
+  "dirtyPaths": [],
+  "version": "2.0.1",
+  "sourceSha256": {
+   "src/components/HeaderIrohaConnectButton.vue": "cb2c51289f6d8781d79c2f084054b1bb0eb4f5ccfd34527cf164fa685aefb506",
+   "src/components/ui/AppDialog.vue": "a930126776b17ef42f797654144e9214f7dca230e1413eb6e0808f9a4699125c",
+   "src/services/iroha.ts": "2a5fec1f8e56c7d7e0dacc4c08d564a48e281be651949ae3f3f7b9a8808ea7f8",
+   "src/utils/irohaConnect.ts": "d5871766d04030dcd781d29866a950f2644d0f415b5de76f36559c7d226073dc",
+   "src/utils/soraswapConnectWire.ts": "31b779ecaed7e4856a2474a2f9a67beb20394c5b0598c8bafde06e6f35f3ba62",
+   "src/utils/connectTransactionReview.ts": "617e66de96775b35cd74a47b7dadf2d5f34d2b0397616ebcd535d0974565f46c",
+   "src/types/connectTransactionReview.ts": "5ea25f515480e5a2bc10a4f4e2faf63c3423f4291aff9eb30d3077f196e4f569",
+   "electron/irohaConnectBoundary.ts": "eec6992875b74fead2f9e77ec2290cbc711577465b5ab2a917af56638fa0aa42",
+   "electron/connectTransactionReview.ts": "fba7f0ad36dc062368b09494359d873cd7c1563448eecf5c22462055fe0ce71a",
+   "electron/firstReleaseIpcInput.ts": "bfd0348f5ede735b347b8ac3fc3f65d1e6da3091e79b04eed45e819aa6a311b6",
+   "electron/preload.ts": "1eb1b0ce6026b3c454a3d2cfe266f7afcd35a2e05a20a7fe78da03b09b252b1f",
+   "electron/main.ts": "1abbe100d2572b897a629144717aa8e3065c296f6d15fedc91e8abce3eca8f2d",
+   "scripts/e2e/sora-cars-connect-acceptance.mjs": "5cb4c8e06e9546e3af18f87e97d645dd3412f86a302fea5f02e1b9adb5f0066a"
+  },
+  "sdk": {
+   "commit": "70726d9bbe30b13e8547c5d53518963efe40a02f",
+   "dirty": false,
+   "dirtyPaths": []
+  },
+  "context": {
+   "toriiUrl": "http://127.0.0.1:58586",
+   "chainId": "5ca25ca2-0000-4000-8000-000000000753",
+   "networkPrefix": 753,
+   "networkId": "hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+   "accountId": "sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61"
+  },
+  "unavailableBridgeCalls": [],
+  "consoleErrors": []
+ },
+ "game": {
+  "commit": "04e0ff727bb4b3db17cc58badb671b5017965f7e",
+  "dirty": false,
+  "dirtyPaths": [],
+  "sdk": {
+   "commit": "7667e62b72bb48d3891269d39e69fc4437f43439",
+   "dirty": false,
+   "dirtyPaths": []
+  },
+  "nativeBindingSha256": "3a58caf001bacd1a3602479a675805ae42c5faad8cc820ccff865491884f4be5",
+  "settlement": {
+   "sessionId": "hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
+   "winnerSlots": [
+    0,
+    1
+   ],
+   "fixtureRebuildIdentical": true,
+   "fixturePayloadSha256": "d1f381b733c6cbf8e743765d532783e90fc9b124640dcc545a89c2b9191cbbb2",
+   "rebuiltPayloadSha256": "d1f381b733c6cbf8e743765d532783e90fc9b124640dcc545a89c2b9191cbbb2"
+  }
+ },
+ "fixture": {
+  "manifestSha256": "56ad610143d9bc2924d067caf1aef4eb77e5df8244df4d0c8065b62925cf79fb",
+  "networkId": "hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+  "unsignedPayloadSha256": "d1f381b733c6cbf8e743765d532783e90fc9b124640dcc545a89c2b9191cbbb2"
+ },
+ "environment": {
+  "node": "v26.13.1",
+  "platform": "darwin",
+  "chromium": "153.0.8010.12"
+ },
+ "cases": [
+  {
+   "name": "pairing",
+   "decision": null,
+   "outcome": null,
+   "error": null,
+   "requestFrame": null,
+   "walletResult": null,
+   "nativeConfirmation": null,
+   "displayedTerms": null,
+   "gameRequest": null,
+   "gameResponse": null,
+   "signatureVerification": null,
+   "oversize": null,
+   "rendererPanel": {
+    "message": "IrohaConnect approved.",
+    "isError": false
+   },
+   "responsiveness": null
+  },
+  {
+   "name": "ordinary",
+   "decision": "no consent requested",
+   "outcome": "refused-before-consent",
+   "error": null,
+   "requestFrame": {
+    "bytes": 844,
+    "sha256": "bf9c9cb5ff55f54a645988c200a0969201baee9f665ae953db30bba39a1238e8"
+   },
+   "walletResult": {
+    "kind": "response",
+    "error": "The wallet refused this transaction: The transaction payload is not a canonical Iroha payload: transaction payload.admissionIntent must be TransactionAdmissionIntent::Ordinary",
+    "payloadByteLength": null,
+    "payloadHashHex": null
+   },
+   "nativeConfirmation": null,
+   "displayedTerms": null,
+   "gameRequest": {
+    "payloadBytes": 372,
+    "payloadSha256": "8bf0e9e9a0066f7d1d18eb322c75200555eec032c66fbf9e721f9bbadfa32d80",
+    "payloadHashHex": "d8102adfe57089b9a21f1032c6b454528d7e9bd852b234f0fc710ce2f164f795",
+    "networkId": "hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+    "authority": "sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61"
+   },
+   "gameResponse": {
+    "type": "no_signature",
+    "error": {
+     "name": "ConnectSignRequestError",
+     "message": "The wallet refused this transaction: The transaction payload is not a canonical Iroha payload: transaction payload.admissionIntent must be TransactionAdmissionIntent::Ordinary",
+     "code": "INVALID_TRANSACTION"
+    }
+   },
+   "signatureVerification": null,
+   "oversize": null,
+   "rendererPanel": {
+    "message": "IrohaConnect approved.",
+    "isError": false
+   },
+   "responsiveness": null
+  },
+  {
+   "name": "settlement-approved",
+   "decision": "approve",
+   "outcome": "signed",
+   "error": null,
+   "requestFrame": {
+    "bytes": 2720281,
+    "sha256": "de39dbf8483e1b24b514574bb48b8633fd3bf7bca80faacd2e0d99ff5bac4f47"
+   },
+   "walletResult": {
+    "kind": "request",
+    "error": null,
+    "payloadByteLength": 2719809,
+    "payloadHashHex": "6d452d408fad50851d85812cdb616671a46c3fcf79960dd9c21d78448a75f1d3"
+   },
+   "nativeConfirmation": {
+    "acceptedByMainProcessGuard": true,
+    "approved": true,
+    "lines": [
+     "Network: hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+     "Signer: sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61",
+     "Payload hash to sign: 6d452d408fad50851d85812cdb616671a46c3fcf79960dd9c21d78448a75f1d3",
+     "Payload: 2719809 bytes, instructions, TTL 120000 ms",
+     "Review digest: 537f00b4d86f296fa27e5483e169d658870e11579298b7ad56feeb1e04830f4e",
+     "Instructions (1):",
+     "1. Settle game session [iroha.instruction.v1::game::SettleGameSessionV1]",
+     "   Game session: hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
+     "   Execution profile: hash:D0061F99990BEA3327C8AA7A107470377A7C1AA300639D0108FFA2DD1DA23B87#A48A",
+     "   Outcome commitment: game384:B5809037C4B62FE2B48B380983A355B9AEB56DF341B39E30E8A777FCC6F356AEEE42B5271B11EC4C3C4EE968654CD2EC",
+     "   Winning slots: 0, 1",
+     "   Terminal tick: 8100",
+     "   Payout recipients: The accounts admitted to the winning slots; this transaction names slots, not accounts or amounts",
+     "   Fee payer: sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61",
+     "   Fee asset: 744SHRoY9Z4T8PBbqLay2nJwVv5K",
+     "   Maximum fee: 0.25",
+     "   Fee charge kind: nexus",
+     "   Gas limit: Not set",
+     "   Admission: QueuePlanSynced",
+     "   Manifest commitment: game384:3F6F05346C9B776388C4AC46551DB46E2BB4CBAC79EBEC2C9736F995A4B8DF051FE3EB7BD81168B47E2D6BFCB7BBCEA6",
+     "   Admission commitment: game384:46C89C739DFFB01B523B75DDB0E1AC5D4A194A322FEE7AC6706D5A1A70587A5F1EE32AC8AF2BAF483754601D9F9A8544",
+     "   Execution proof: 2718775 bytes"
+    ]
+   },
+   "displayedTerms": {
+    "Game session": "hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
+    "Execution profile": "hash:D0061F99990BEA3327C8AA7A107470377A7C1AA300639D0108FFA2DD1DA23B87#A48A",
+    "Outcome commitment": "game384:B5809037C4B62FE2B48B380983A355B9AEB56DF341B39E30E8A777FCC6F356AEEE42B5271B11EC4C3C4EE968654CD2EC",
+    "Winning slots": "0, 1",
+    "Fee payer": "sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61",
+    "Fee asset": "744SHRoY9Z4T8PBbqLay2nJwVv5K",
+    "Maximum fee": "0.25"
+   },
+   "gameRequest": {
+    "payloadBytes": 2719809,
+    "payloadSha256": "0fe1b3e8cb956142859ea1dc96ec4a26264b56d78140e147a38c4c9437d76cc7",
+    "payloadHashHex": "6d452d408fad50851d85812cdb616671a46c3fcf79960dd9c21d78448a75f1d3",
+    "networkId": "hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+    "authority": "sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61"
+   },
+   "gameResponse": {
+    "type": "sign_result_ok",
+    "signatureBytes": 64
+   },
+   "signatureVerification": {
+    "signatureOverPayloadHash": true,
+    "sdkFinalized": true,
+    "transactionHashHex": "d96ec20ff44afeaf7457f8f9261e4e5a0ac851519b0459e7bde1c82122a6cd75",
+    "error": null
+   },
+   "oversize": null,
+   "rendererPanel": {
+    "message": "IrohaConnect approved.",
+    "isError": false
+   },
+   "responsiveness": null
+  },
+  {
+   "name": "settlement-rejected",
+   "decision": "reject",
+   "outcome": "rejected-by-user",
+   "error": null,
+   "requestFrame": {
+    "bytes": 2720281,
+    "sha256": "8140592bdba5ea6de36aa18a5f0e74d4617270e29539b3734a2810b83f4142ef"
+   },
+   "walletResult": {
+    "kind": "request",
+    "error": null,
+    "payloadByteLength": 2719809,
+    "payloadHashHex": "71a9e346e1098e43d2e8369f98e9ca4738aa6f8e294a96070c008c90bcde058b"
+   },
+   "nativeConfirmation": null,
+   "displayedTerms": {
+    "Game session": "hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
+    "Execution profile": "hash:D0061F99990BEA3327C8AA7A107470377A7C1AA300639D0108FFA2DD1DA23B87#A48A",
+    "Outcome commitment": "game384:B5809037C4B62FE2B48B380983A355B9AEB56DF341B39E30E8A777FCC6F356AEEE42B5271B11EC4C3C4EE968654CD2EC",
+    "Winning slots": "0, 1",
+    "Fee payer": "sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61",
+    "Fee asset": "744SHRoY9Z4T8PBbqLay2nJwVv5K",
+    "Maximum fee": "0.25"
+   },
+   "gameRequest": {
+    "payloadBytes": 2719809,
+    "payloadSha256": "540fbe1bf104028c2cfa7cc7ff99110844c335ea3d82340c01342d4553a2a9e3",
+    "payloadHashHex": "71a9e346e1098e43d2e8369f98e9ca4738aa6f8e294a96070c008c90bcde058b",
+    "networkId": "hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+    "authority": "sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61"
+   },
+   "gameResponse": {
+    "type": "no_signature",
+    "error": {
+     "name": "ConnectSignRequestError",
+     "message": "Rejected by user.",
+     "code": "USER_REJECTED"
+    }
+   },
+   "signatureVerification": null,
+   "oversize": null,
+   "rendererPanel": {
+    "message": "IrohaConnect approved.",
+    "isError": false
+   },
+   "responsiveness": null
+  },
+  {
+   "name": "settlement-changed-outcome",
+   "decision": "no consent requested",
+   "outcome": "refused-before-consent",
+   "error": null,
+   "requestFrame": {
+    "bytes": 2720280,
+    "sha256": "e2b812f74d7bce4b4601578de3e2212f04a5f257773945f52d137e40f5075108"
+   },
+   "walletResult": {
+    "kind": "response",
+    "error": "The wallet refused this transaction: The transaction payload is not a reviewable game settlement: invalid settlement: settlement outcome differs from its statement commitment",
+    "payloadByteLength": null,
+    "payloadHashHex": null
+   },
+   "nativeConfirmation": null,
+   "displayedTerms": null,
+   "gameRequest": {
+    "payloadBytes": 2719808,
+    "payloadSha256": "4bc7530776271513a5310959d431ea0a61dcbde4ea29e79d53684cd49575225c",
+    "payloadHashHex": "6d7adafd93927207d43407b874b2d430024a344bf54ab0c1c1dfdf9e8e24a68b",
+    "networkId": "hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+    "authority": "sorauﾛ1PXZnpyaXﾗMｶApﾃnﾊﾒﾐWZ9yhｿYFchｷﾖtｵｦﾒcN2ｦヱ2APA61"
+   },
+   "gameResponse": {
+    "type": "no_signature",
+    "error": {
+     "name": "ConnectSignRequestError",
+     "message": "The wallet refused this transaction: The transaction payload is not a reviewable game settlement: invalid settlement: settlement outcome differs from its statement commitment",
+     "code": "INVALID_TRANSACTION"
+    }
+   },
+   "signatureVerification": null,
+   "oversize": null,
+   "rendererPanel": {
+    "message": "IrohaConnect approved.",
+    "isError": false
+   },
+   "responsiveness": null
+  },
+  {
+   "name": "settlement-wrong-network",
+   "decision": "no consent requested",
+   "outcome": null,
+   "error": "接続先のネットワークが、このリリースの指定と一致しません。 / Endpoint network identity differs from this release.",
+   "requestFrame": null,
+   "walletResult": null,
+   "nativeConfirmation": null,
+   "displayedTerms": null,
+   "gameRequest": null,
+   "gameResponse": null,
+   "signatureVerification": null,
+   "oversize": null,
+   "rendererPanel": {
+    "message": "IrohaConnect approved.",
+    "isError": false
+   },
+   "responsiveness": null
+  },
+  {
+   "name": "settlement-wrong-account",
+   "decision": "no consent requested",
+   "outcome": "refused-before-consent",
+   "error": null,
+   "requestFrame": {
+    "bytes": 2720281,
+    "sha256": "3b9190aa18eaceb25ed36f2538efff5b913e7e7b0c95aa2af6e9083ae11e77c2"
+   },
+   "walletResult": {
+    "kind": "response",
+    "error": "The wallet refused this transaction: The transaction authority is not the paired account: transaction payload authority does not match the requested signer",
+    "payloadByteLength": null,
+    "payloadHashHex": null
+   },
+   "nativeConfirmation": null,
+   "displayedTerms": null,
+   "gameRequest": {
+    "payloadBytes": 2719809,
+    "payloadSha256": "0aa974d074db63174260587f04f34448092e395365d31eac86e250477558a2bd",
+    "payloadHashHex": "099b83a55a7b1cf090619a1a575d6298339edf86b8657841dda897de90fea8fb",
+    "networkId": "hash:97104D6D499469597764A276572BAE26750622EAC20556942A93F6842122B595#D2D3",
+    "authority": "sorauﾛ1NkﾍﾒRAﾌﾎzLsﾉaPg53ﾊﾐp6SﾏﾅﾏcgNJsﾇzkjﾃUｽAﾗMUUXV1"
+   },
+   "gameResponse": {
+    "type": "no_signature",
+    "error": {
+     "name": "ConnectSignRequestError",
+     "message": "The wallet refused this transaction: The transaction authority is not the paired account: transaction payload authority does not match the requested signer",
+     "code": "INVALID_TRANSACTION"
+    }
+   },
+   "signatureVerification": null,
+   "oversize": null,
+   "rendererPanel": {
+    "message": "IrohaConnect approved.",
+    "isError": false
+   },
+   "responsiveness": null
+  },
+  {
+   "name": "oversize",
+   "decision": "no consent requested",
+   "outcome": "refused-at-admission",
+   "error": null,
+   "requestFrame": null,
+   "walletResult": null,
+   "nativeConfirmation": null,
+   "displayedTerms": null,
+   "gameRequest": null,
+   "gameResponse": null,
+   "signatureVerification": null,
+   "oversize": {
+    "frameBytes": 4194777,
+    "ceiling": 4194776
+   },
+   "rendererPanel": {
+    "message": "IrohaConnect relay frames must contain 1..4194776 bytes.",
+    "isError": true
+   },
+   "responsiveness": null
+  }
+ ]
+}
