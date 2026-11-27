@@ -1,75 +1,69 @@
 import { randomBytes } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { mkdirSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
-import { dirname, join } from "node:path";
-import { NetworkId } from "@iroha/iroha-js/canonical-request";
-import type { ToriiVpnQuote, ToriiVpnSession } from "@iroha/iroha-js";
+import {
+  LocalSigningContext,
+  NetworkId,
+  quoteAndSignTransaction,
+  ToriiClient,
+} from "@iroha/iroha-js";
 import { normalizeCryptoAlgorithm } from "@iroha/iroha-js/crypto";
 import { withBoundedHttpGetFetchRetry } from "./httpReadRetry";
 import { nodeFetch } from "./nodeFetch";
-import { readBoundedJsonResponse } from "./boundedJsonResponse";
 import {
   BundledVpnController,
   type VpnControllerStatus,
   type VpnLocalController,
 } from "./vpnController";
 import type {
+  VpnAuthContext,
   VpnAvailability,
   VpnExitClass,
   VpnProfile,
   VpnReceipt,
+  VpnReceiptSource,
+  VpnReceiptStatus,
   VpnStatus,
 } from "../src/types/iroha";
+import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import { sanitizeErrorMessage } from "../src/utils/errorMessage";
 import {
   DEFAULT_SIGNING_ALGORITHM,
   signingAlgorithmLabel,
 } from "../src/utils/signingAlgorithms";
+import { buildAuthorityFeePaymentIntent } from "./feePayment";
 import { waitForFinalizedTransaction } from "./transactionFinality";
-import { FirstReleaseVpnTransport } from "./firstReleaseVpnTransport";
 import {
-  buildFirstReleaseAuthorityTransactionDraft,
-  signFirstReleaseAuthorityTransaction,
-  submitFirstReleaseTransaction,
-} from "./firstReleaseTransaction";
-import {
-  parseExactVpnProfile,
-  parseExactVpnQuote,
-  parseExactVpnReceipt,
-  parseExactVpnReceiptList,
-  parseExactVpnSession,
-} from "./vpnResponseSchema";
-import { requireFirstReleaseInputText } from "./firstReleaseReadInput";
-import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
+  fetchCanonicalExplorerJson,
+  type CanonicalExplorerReadAuth,
+} from "./canonicalExplorerRead";
 
 type VpnAvailabilityInput = {
   toriiUrl: string;
 };
 
-type VpnAuthContext = {
-  toriiUrl: string;
-  chainId: string;
-  accountId: string;
-  networkPrefix: number;
+type VpnRuntimeAuthContext = VpnAuthContext & {
   privateKeyHex: string;
-  signingAlgorithm: string;
+  signingAlgorithm?: string;
 };
 
-type VpnConnectInput = VpnAuthContext & {
+type VpnConnectInput = Omit<
+  VpnRuntimeAuthContext,
+  "chainId" | "networkId" | "networkPrefix"
+> & {
+  chainId: string;
+  networkId: string;
+  networkPrefix: number;
   exitClass: VpnExitClass;
 };
 
-type VpnStatusInput = Pick<
-  VpnAuthContext,
-  "toriiUrl" | "chainId" | "accountId" | "networkPrefix"
-> &
-  Partial<Pick<VpnAuthContext, "privateKeyHex" | "signingAlgorithm">>;
+type VpnStatusInput = Partial<VpnRuntimeAuthContext>;
 
 type ActiveVpnSession = {
   toriiUrl: string;
   chainId: string;
+  networkId: string;
   accountId: string;
   networkPrefix: number;
   privateKeyHex: string;
@@ -81,22 +75,6 @@ type ActiveVpnSession = {
   expiresAtMs: number;
   connectedAtMs: number;
   meterFamily: string;
-  quoteId: string;
-  paymentReference: string;
-  paymentTxHash: string;
-  feeAssetId: string;
-  escrowAccountId: string;
-  operatorAccountId: string;
-  leaseFee: string;
-  flowLabelBits: number;
-  paddingBudgetMs: number;
-  relayIdHex: string;
-  relayMldsa65PublicKeyHex: string;
-  descriptorCommitHex: string;
-  tlsServerName: string;
-  relayTlsSpkiSha256Hex: string;
-  relayCertificateSha256Hex: string;
-  directorySnapshotDigestHex: string;
   routePushes: string[];
   excludedRoutes: string[];
   dnsServers: string[];
@@ -105,68 +83,63 @@ type ActiveVpnSession = {
   helperTicketHex: string;
   bytesIn: number;
   bytesOut: number;
-  status: "active";
-  pendingRemoteExpiry: boolean;
+  awaitingSettlement: boolean;
 };
 
 type VpnRuntimeContext = {
   key: string;
   toriiUrl: string;
   chainId: string;
+  networkId: string;
   accountId: string;
   networkPrefix: number;
 };
 
 const SUPPORTED_PLATFORMS = new Set(["darwin", "linux"]);
+const MAX_RECEIPTS = 24;
+const VPN_RECEIPT_SOURCES = new Set<VpnReceiptSource>([
+  "torii",
+  "relay",
+  "wsv",
+]);
+const VPN_RECEIPT_STATUSES = new Set<VpnReceiptStatus>([
+  "disconnected",
+  "expired",
+  "replaced",
+  "settlement_pending",
+  "settled",
+]);
 const VPN_PAYMENT_WAIT_TIMEOUT_MS = 60_000;
 const VPN_PAYMENT_POLL_INTERVAL_MS = 1_000;
-const MAX_VPN_FINALITY_JSON_BYTES = 1024 * 1024;
 const vpnToriiFetch: typeof fetch = (input, init) =>
   withBoundedHttpGetFetchRetry(nodeFetch, input, init);
 
-const fetchVpnFinalityJson = async (
-  toriiUrl: string,
-  path: string,
-): Promise<unknown> => {
-  const endpoint = new URL(path, `${normalizeEndpointUrl(toriiUrl)}/`);
-  const response = await vpnToriiFetch(endpoint, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-  });
-  if (!response.ok) {
-    throw new Error(
-      `VPN payment finality read ${path} failed with HTTP ${response.status}.`,
-    );
-  }
-  return readBoundedJsonResponse(response, {
-    label: `VPN payment finality read ${path}`,
-    maximumBytes: MAX_VPN_FINALITY_JSON_BYTES,
-    requireApplicationJson: true,
-  });
-};
-
 const waitForVpnPaymentFinalizedBlock = async (
-  client: FirstReleaseVpnTransport,
+  client: ToriiClient,
   toriiUrl: string,
   hashHex: string,
+  auth: CanonicalExplorerReadAuth,
 ) =>
   waitForFinalizedTransaction({
     hashHex,
     timeoutMs: VPN_PAYMENT_WAIT_TIMEOUT_MS,
     intervalMs: VPN_PAYMENT_POLL_INTERVAL_MS,
-    getGlobalStatus: () => client.getTransactionStatus(hashHex),
+    getGlobalStatus: () =>
+      client.getTransactionStatus(hashHex, { scope: "global" }),
     getExplorerTransaction: () =>
-      fetchVpnFinalityJson(
+      fetchCanonicalExplorerJson({
         toriiUrl,
-        `/v1/explorer/transactions/${encodeURIComponent(hashHex)}`,
-      ),
+        path: `/v1/explorer/transactions/${encodeURIComponent(hashHex)}`,
+        label: `VPN explorer transaction ${hashHex}`,
+        auth,
+      }),
     getExplorerBlock: (blockHeight) =>
-      fetchVpnFinalityJson(
+      fetchCanonicalExplorerJson({
         toriiUrl,
-        `/v1/explorer/blocks/${encodeURIComponent(String(blockHeight))}`,
-      ),
-    getExplorerMetrics: () =>
-      fetchVpnFinalityJson(toriiUrl, "/v1/explorer/metrics"),
+        path: `/v1/explorer/blocks/${encodeURIComponent(String(blockHeight))}`,
+        label: `VPN explorer block ${blockHeight}`,
+        auth,
+      }),
     wait: (delayMs) =>
       new Promise<void>((resolve) => {
         setTimeout(resolve, delayMs);
@@ -204,42 +177,30 @@ const emptyStatus = (overrides?: Partial<VpnStatus>): VpnStatus => ({
   ...overrides,
 });
 
-const normalizeHex = (value: unknown, label: string) => {
+const normalizeHex = (value: string, label: string) => {
+  const normalized = value.trim().replace(/^0x/i, "");
   if (
-    typeof value !== "string" ||
-    (value.length !== 64 && value.length !== 128) ||
-    !/^[\da-f]+$/u.test(value)
+    !normalized ||
+    normalized.length % 2 !== 0 ||
+    !/^[\da-f]+$/i.test(normalized)
   ) {
-    throw new Error(
-      `${label} must be an exact lowercase 32- or 64-byte hex key.`,
-    );
+    throw new Error(`${label} must be an even-length hex string.`);
   }
-  return value;
+  return normalized;
 };
 
 const toPrivateKeyBuffer = (privateKeyHex: string) =>
   Buffer.from(normalizeHex(privateKeyHex, "privateKeyHex"), "hex");
 
-const normalizeVpnSigningAlgorithm = (value: unknown): string => {
-  const literal = requireFirstReleaseInputText(value, "signingAlgorithm", 64);
-  const normalized = normalizeCryptoAlgorithm(literal);
-  if (normalized !== literal) {
-    throw new Error("signingAlgorithm must be an exact supported identifier.");
-  }
-  return normalized;
-};
+const normalizeVpnSigningAlgorithm = (value?: string | null) =>
+  normalizeCryptoAlgorithm(value || DEFAULT_SIGNING_ALGORITHM);
 
 const buildVpnCanonicalAuth = (
   auth: Pick<
-    VpnAuthContext,
-    | "accountId"
-    | "chainId"
-    | "networkPrefix"
-    | "privateKeyHex"
-    | "signingAlgorithm"
+    VpnRuntimeAuthContext,
+    "accountId" | "privateKeyHex" | "signingAlgorithm"
   >,
   operationLabel: string,
-  networkId: NetworkId,
 ) => {
   const signingAlgorithm = normalizeVpnSigningAlgorithm(auth.signingAlgorithm);
   if (signingAlgorithm !== DEFAULT_SIGNING_ALGORITHM) {
@@ -249,38 +210,20 @@ const buildVpnCanonicalAuth = (
   }
   return {
     accountId: auth.accountId,
-    networkId,
-    networkPrefix: auth.networkPrefix,
-    // Allocate the secret only after every fallible public-field validation.
     privateKey: toPrivateKeyBuffer(auth.privateKeyHex),
   };
 };
 
-const runWithVpnCanonicalAuth = async <T>(
-  auth: Pick<
-    VpnAuthContext,
-    | "accountId"
-    | "chainId"
-    | "networkPrefix"
-    | "privateKeyHex"
-    | "signingAlgorithm"
-  >,
-  operationLabel: string,
-  operation: (
-    canonicalAuth: ReturnType<typeof buildVpnCanonicalAuth>,
-  ) => Promise<T>,
-  networkId: NetworkId,
-): Promise<T> => {
-  const canonicalAuth = buildVpnCanonicalAuth(auth, operationLabel, networkId);
-  try {
-    return await operation(canonicalAuth);
-  } finally {
-    canonicalAuth.privateKey.fill(0);
+const normalizeChainId = (value: string) => {
+  const normalized = value.trim();
+  if (!normalized) {
+    throw new Error("chainId is required.");
   }
+  return normalized;
 };
 
-const normalizeChainId = (value: unknown) =>
-  requireFirstReleaseInputText(value, "chainId", 128);
+const normalizeNetworkId = (value: string) =>
+  NetworkId.parse(value.trim()).literal;
 
 const generateVpnMeteringPublicKeyHex = () => randomBytes(32).toString("hex");
 
@@ -299,192 +242,58 @@ const normalizeVpnTxInstructions = (
 const nowMs = () => Date.now();
 
 const normalizeVpnAccountId = (
-  value: unknown,
+  value: string,
   label: string,
-  networkPrefix: number,
-) => {
-  return normalizeCanonicalAccountIdLiteral(
-    requireFirstReleaseInputText(value, label, 1_024),
-    label,
-    networkPrefix,
-  );
-};
+  networkPrefix?: number,
+) => normalizeCanonicalAccountIdLiteral(value, label, networkPrefix);
 
 const normalizeVpnNetworkPrefix = (value: unknown): number | null => {
-  return typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    !Object.is(value, -0) &&
-    value >= 0 &&
-    value <= 0x3fff
-    ? value
+  const normalized = Number(value);
+  return Number.isInteger(normalized) && normalized >= 0 && normalized <= 0xffff
+    ? normalized
     : null;
-};
-
-const isPlainInputRecord = (
-  value: unknown,
-): value is Record<string, unknown> => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-};
-
-const requireExactInputKeys = (
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[],
-  label: string,
-) => {
-  const actual = Object.keys(value).sort();
-  const allowed = new Set([...required, ...optional]);
-  if (
-    required.some((key) => !Object.prototype.hasOwnProperty.call(value, key)) ||
-    actual.some((key) => !allowed.has(key))
-  ) {
-    throw new Error(`${label} contains missing or unknown fields.`);
-  }
-};
-
-const normalizeVpnToriiUrl = (value: unknown): string => {
-  const literal = requireFirstReleaseInputText(value, "toriiUrl", 2_048);
-  const normalized = normalizeEndpointUrl(literal);
-  const endpoint = new URL(normalized);
-  if (
-    literal !== normalized ||
-    endpoint.protocol !== "https:" ||
-    endpoint.pathname !== "/"
-  ) {
-    throw new Error(
-      "toriiUrl must be an exact HTTPS origin without a path, query, fragment, credentials, or trailing slash.",
-    );
-  }
-  return normalized;
-};
-
-const requireVpnAvailabilityInput = (value: unknown): VpnAvailabilityInput => {
-  if (!isPlainInputRecord(value)) {
-    throw new Error("VPN availability input must be a plain object.");
-  }
-  requireExactInputKeys(value, ["toriiUrl"], [], "VPN availability input");
-  return { toriiUrl: normalizeVpnToriiUrl(value.toriiUrl) };
-};
-
-const requireVpnStatusInput = (value: unknown): VpnStatusInput => {
-  if (!isPlainInputRecord(value)) {
-    throw new Error("VPN status input must be a plain object.");
-  }
-  requireExactInputKeys(
-    value,
-    ["toriiUrl", "chainId", "accountId", "networkPrefix"],
-    ["privateKeyHex", "signingAlgorithm"],
-    "VPN status input",
-  );
-  const networkPrefix = normalizeVpnNetworkPrefix(value.networkPrefix);
-  if (networkPrefix === null) {
-    throw new Error(
-      "networkPrefix must be an exact integer between 0 and 16383.",
-    );
-  }
-  const privateKeyPresent = Object.prototype.hasOwnProperty.call(
-    value,
-    "privateKeyHex",
-  );
-  const signingAlgorithmPresent = Object.prototype.hasOwnProperty.call(
-    value,
-    "signingAlgorithm",
-  );
-  if (signingAlgorithmPresent !== privateKeyPresent) {
-    throw new Error(
-      "privateKeyHex and signingAlgorithm must be provided together for authenticated VPN status input.",
-    );
-  }
-  const normalized: VpnStatusInput = {
-    toriiUrl: normalizeVpnToriiUrl(value.toriiUrl),
-    chainId: normalizeChainId(value.chainId),
-    accountId: normalizeVpnAccountId(
-      value.accountId,
-      "accountId",
-      networkPrefix,
-    ),
-    networkPrefix,
-  };
-  if (privateKeyPresent) {
-    normalized.privateKeyHex = normalizeHex(
-      value.privateKeyHex,
-      "privateKeyHex",
-    );
-    normalized.signingAlgorithm = normalizeVpnSigningAlgorithm(
-      value.signingAlgorithm,
-    );
-  }
-  return normalized;
-};
-
-const requireVpnConnectInput = (value: unknown): VpnConnectInput => {
-  if (!isPlainInputRecord(value)) {
-    throw new Error("VPN connect input must be a plain object.");
-  }
-  requireExactInputKeys(
-    value,
-    [
-      "toriiUrl",
-      "chainId",
-      "accountId",
-      "networkPrefix",
-      "privateKeyHex",
-      "signingAlgorithm",
-      "exitClass",
-    ],
-    [],
-    "VPN connect input",
-  );
-  const networkPrefix = normalizeVpnNetworkPrefix(value.networkPrefix);
-  if (networkPrefix === null) {
-    throw new Error(
-      "networkPrefix must be an exact integer between 0 and 16383.",
-    );
-  }
-  if (!isVpnExitClass(value.exitClass)) {
-    throw new Error("VPN exitClass is not supported by this endpoint.");
-  }
-  return {
-    toriiUrl: normalizeVpnToriiUrl(value.toriiUrl),
-    chainId: normalizeChainId(value.chainId),
-    accountId: normalizeVpnAccountId(
-      value.accountId,
-      "accountId",
-      networkPrefix,
-    ),
-    networkPrefix,
-    privateKeyHex: normalizeHex(value.privateKeyHex, "privateKeyHex"),
-    signingAlgorithm: normalizeVpnSigningAlgorithm(value.signingAlgorithm),
-    exitClass: value.exitClass,
-  };
 };
 
 const resolveVpnRuntimeContext = (
   input?: Partial<
-    Pick<VpnAuthContext, "toriiUrl" | "chainId" | "accountId" | "networkPrefix">
+    Pick<
+      VpnAuthContext,
+      "toriiUrl" | "chainId" | "networkId" | "accountId" | "networkPrefix"
+    >
   > | null,
 ): VpnRuntimeContext | null => {
-  if (!input) {
+  const chainId = String(input?.chainId ?? "").trim();
+  const networkIdRaw = String(input?.networkId ?? "").trim();
+  const networkPrefix = normalizeVpnNetworkPrefix(input?.networkPrefix);
+  const accountIdRaw = String(input?.accountId ?? "").trim();
+  if (
+    !input?.toriiUrl ||
+    !chainId ||
+    !networkIdRaw ||
+    networkPrefix === null ||
+    !accountIdRaw
+  ) {
     return null;
   }
   try {
-    const networkPrefix = normalizeVpnNetworkPrefix(input.networkPrefix);
-    if (networkPrefix === null) return null;
-    const toriiUrl = normalizeVpnToriiUrl(input.toriiUrl);
-    const chainId = normalizeChainId(input.chainId);
+    const toriiUrl = normalizeEndpointUrl(input.toriiUrl);
+    const networkId = normalizeNetworkId(networkIdRaw);
     const accountId = normalizeVpnAccountId(
-      input.accountId,
+      accountIdRaw,
       "accountId",
       networkPrefix,
     );
     return {
-      key: JSON.stringify([toriiUrl, chainId, networkPrefix, accountId]),
+      key: JSON.stringify([
+        toriiUrl,
+        chainId,
+        networkId,
+        networkPrefix,
+        accountId,
+      ]),
       toriiUrl,
       chainId,
+      networkId,
       accountId,
       networkPrefix,
     };
@@ -498,10 +307,17 @@ const VPN_EXIT_CLASSES: readonly VpnExitClass[] = [
   "low-latency",
   "high-security",
 ];
+const FULL_TUNNEL_ROUTE_PUSHES = ["0.0.0.0/0", "::/0"] as const;
 
 const isVpnExitClass = (value: unknown): value is VpnExitClass =>
   typeof value === "string" &&
   (VPN_EXIT_CLASSES as readonly string[]).includes(value);
+
+const inferTunnelAddressFamily = (value: string) => {
+  const address = value.split("/", 1)[0]?.trim() ?? "";
+  const family = isIP(address);
+  return family === 4 || family === 6 ? family : null;
+};
 
 export const resolveVpnRelayEndpoint = (
   relayEndpoint: string,
@@ -575,13 +391,22 @@ export const resolveVpnRelayEndpointForController = async (
 
 export const resolveVpnRoutePushesForController = (
   routePushes: readonly string[],
+  tunnelAddresses: readonly string[],
 ) => {
-  if (routePushes.length === 0) {
-    throw new Error(
-      "VPN route pushes are required; the controller will not invent full-tunnel routes.",
-    );
+  if (routePushes.length > 0) {
+    return [...routePushes];
   }
-  return [...routePushes];
+
+  const families = new Set(
+    tunnelAddresses
+      .map(inferTunnelAddressFamily)
+      .filter((family): family is 4 | 6 => family === 4 || family === 6),
+  );
+
+  return FULL_TUNNEL_ROUTE_PUSHES.filter((cidr) => {
+    const family = inferTunnelAddressFamily(cidr);
+    return family ? families.has(family) : false;
+  });
 };
 
 export const resolveVpnExcludedRoutesForController = (
@@ -613,37 +438,87 @@ export const resolveVpnExcludedRoutesForController = (
 };
 
 const normalizeProfile = (
-  profile: unknown,
+  profile: VpnProfile | null,
   toriiUrl: string,
 ): VpnProfile | null => {
   if (!profile) {
     return null;
   }
-  const parsed = parseExactVpnProfile(profile);
+  const stringArray = (value: unknown, label: string): string[] => {
+    if (
+      !Array.isArray(value) ||
+      value.some(
+        (entry) =>
+          typeof entry !== "string" || !entry.trim() || entry.trim() !== entry,
+      )
+    ) {
+      throw new Error(`VPN profile ${label} must be an array of strings.`);
+    }
+    return [...value];
+  };
+  if (typeof profile.available !== "boolean") {
+    throw new Error("VPN profile available must be a boolean.");
+  }
+  if (
+    !Array.isArray(profile.supportedExitClasses) ||
+    profile.supportedExitClasses.length === 0 ||
+    profile.supportedExitClasses.some((value) => !isVpnExitClass(value)) ||
+    new Set(profile.supportedExitClasses).size !==
+      profile.supportedExitClasses.length
+  ) {
+    throw new Error(
+      "VPN profile supportedExitClasses must contain unique supported service classes.",
+    );
+  }
+  const supportedExitClasses = [...profile.supportedExitClasses];
+  if (
+    !isVpnExitClass(profile.defaultExitClass) ||
+    !supportedExitClasses.includes(profile.defaultExitClass)
+  ) {
+    throw new Error(
+      "VPN profile defaultExitClass must be one of its supported service classes.",
+    );
+  }
+  if (
+    typeof profile.relayEndpoint !== "string" ||
+    !profile.relayEndpoint.trim()
+  ) {
+    throw new Error("VPN profile relayEndpoint is required.");
+  }
+  if (
+    !Number.isSafeInteger(profile.leaseSecs) ||
+    profile.leaseSecs <= 0 ||
+    !Number.isSafeInteger(profile.dnsPushIntervalSecs) ||
+    profile.dnsPushIntervalSecs <= 0 ||
+    !Number.isSafeInteger(profile.mtuBytes) ||
+    profile.mtuBytes <= 0
+  ) {
+    throw new Error(
+      "VPN profile lease, DNS interval, and MTU must be positive integers.",
+    );
+  }
+  if (
+    typeof profile.meterFamily !== "string" ||
+    !profile.meterFamily.trim() ||
+    typeof profile.displayBillingLabel !== "string" ||
+    !profile.displayBillingLabel.trim()
+  ) {
+    throw new Error("VPN profile meter family and billing label are required.");
+  }
   return {
-    ...parsed,
-    relayEndpoint: parsed.relayEndpoint
-      ? resolveVpnRelayEndpoint(parsed.relayEndpoint, toriiUrl)
-      : "",
-    supportedExitClasses: parsed.supportedExitClasses.map((value) => {
-      if (!isVpnExitClass(value)) {
-        throw new Error("VPN profile returned an unsupported service class.");
-      }
-      return value;
-    }),
-    defaultExitClass: (() => {
-      if (!isVpnExitClass(parsed.defaultExitClass)) {
-        throw new Error(
-          "VPN profile returned an unsupported default service class.",
-        );
-      }
-      return parsed.defaultExitClass;
-    })(),
-    routePushes: [...parsed.routePushes],
-    excludedRoutes: [...parsed.excludedRoutes],
-    dnsServers: [...parsed.dnsServers],
-    tunnelAddresses: [...parsed.tunnelAddresses],
-    flowLabelBits: 24,
+    available: profile.available,
+    relayEndpoint: resolveVpnRelayEndpoint(profile.relayEndpoint, toriiUrl),
+    supportedExitClasses,
+    defaultExitClass: profile.defaultExitClass,
+    leaseSecs: profile.leaseSecs,
+    dnsPushIntervalSecs: profile.dnsPushIntervalSecs,
+    meterFamily: profile.meterFamily,
+    routePushes: stringArray(profile.routePushes, "routePushes"),
+    excludedRoutes: stringArray(profile.excludedRoutes, "excludedRoutes"),
+    dnsServers: stringArray(profile.dnsServers, "dnsServers"),
+    tunnelAddresses: stringArray(profile.tunnelAddresses, "tunnelAddresses"),
+    mtuBytes: profile.mtuBytes,
+    displayBillingLabel: profile.displayBillingLabel,
   };
 };
 
@@ -663,182 +538,52 @@ const normalizeProfileExitClass = (
 };
 
 const normalizeReceipt = (
-  receipt: unknown,
+  receipt: Awaited<ReturnType<ToriiClient["listVpnReceipts"]>>["items"][number],
   toriiUrl?: string,
-  expectedAccountId?: string,
 ): VpnReceipt => {
-  const parsed = parseExactVpnReceipt(receipt);
-  if (expectedAccountId && parsed.accountId !== expectedAccountId) {
-    throw new Error(
-      "VPN receipt account does not match the authenticated wallet.",
-    );
-  }
-  if (!isVpnExitClass(parsed.exitClass)) {
+  if (!isVpnExitClass(receipt.exitClass)) {
     throw new Error("VPN receipt returned an unsupported service class.");
   }
-  if (
-    parsed.receiptSource !== "torii" &&
-    parsed.receiptSource !== "relay" &&
-    parsed.receiptSource !== "wsv"
-  ) {
-    throw new Error("VPN receipt returned an unsupported canonical source.");
+  if (!VPN_RECEIPT_STATUSES.has(receipt.status)) {
+    throw new Error("VPN receipt returned an unsupported status.");
   }
-  const exitClass = parsed.exitClass;
-  const receiptSource = parsed.receiptSource;
+  if (!VPN_RECEIPT_SOURCES.has(receipt.receiptSource as VpnReceiptSource)) {
+    throw new Error("VPN receipt returned an unsupported source.");
+  }
   return {
-    ...parsed,
-    exitClass,
+    sessionId: receipt.sessionId,
+    accountId: receipt.accountId,
+    exitClass: receipt.exitClass,
     relayEndpoint: toriiUrl
-      ? resolveVpnRelayEndpoint(parsed.relayEndpoint, toriiUrl)
-      : parsed.relayEndpoint,
-    receiptSource,
-    settleLeaseInstruction: parsed.settleLeaseInstruction
-      ? { ...parsed.settleLeaseInstruction }
-      : null,
+      ? resolveVpnRelayEndpoint(receipt.relayEndpoint, toriiUrl)
+      : receipt.relayEndpoint,
+    meterFamily: receipt.meterFamily,
+    connectedAtMs: receipt.connectedAtMs,
+    disconnectedAtMs: receipt.disconnectedAtMs,
+    durationMs: receipt.durationMs,
+    bytesIn: receipt.bytesIn,
+    bytesOut: receipt.bytesOut,
+    status: receipt.status,
+    receiptSource: receipt.receiptSource as VpnReceiptSource,
+    quoteId: receipt.quoteId,
+    paymentTxHash: receipt.paymentTxHash,
+    feeAssetId: receipt.feeAssetId,
+    escrowAccountId: receipt.escrowAccountId,
+    operatorAccountId: receipt.operatorAccountId,
+    leaseFee: receipt.leaseFee,
+    earnedFee: receipt.earnedFee,
+    refundedFee: receipt.refundedFee,
+    leaseIdHex: receipt.leaseIdHex,
+    settleLeaseInstruction: receipt.settleLeaseInstruction,
   };
 };
-
-const assertVpnFieldMatches = (
-  label: string,
-  actual: unknown,
-  expected: unknown,
-) => {
-  const matches =
-    Array.isArray(actual) && Array.isArray(expected)
-      ? actual.length === expected.length &&
-        actual.every((value, index) => value === expected[index])
-      : actual === expected;
-  if (!matches) {
-    throw new Error(
-      `${label} does not match the previously reviewed VPN data.`,
-    );
-  }
-};
-
-const VPN_PROFILE_BOUND_QUOTE_FIELDS = [
-  "relayEndpoint",
-  "leaseSecs",
-  "operatorAccountId",
-  "leaseFee",
-  "routePushes",
-  "excludedRoutes",
-  "dnsServers",
-  "tunnelAddresses",
-  "mtuBytes",
-  "meterFamily",
-  "flowLabelBits",
-  "paddingBudgetMs",
-  "relayIdHex",
-  "relayMldsa65PublicKeyHex",
-  "descriptorCommitHex",
-  "tlsServerName",
-  "relayTlsSpkiSha256Hex",
-  "relayCertificateSha256Hex",
-  "directorySnapshotDigestHex",
-] as const satisfies ReadonlyArray<keyof VpnProfile & keyof ToriiVpnQuote>;
-
-const normalizeQuote = (
-  value: unknown,
-  toriiUrl: string,
-  profile: VpnProfile,
-  expected: {
-    accountId: string;
-    exitClass: VpnExitClass;
-    meteringPublicKeyHex: string;
-  },
-): ToriiVpnQuote => {
-  const parsed = parseExactVpnQuote(value);
-  const normalized = {
-    ...parsed,
-    relayEndpoint: resolveVpnRelayEndpoint(parsed.relayEndpoint, toriiUrl),
-    routePushes: [...parsed.routePushes],
-    excludedRoutes: [...parsed.excludedRoutes],
-    dnsServers: [...parsed.dnsServers],
-    tunnelAddresses: [...parsed.tunnelAddresses],
-    openLeaseInstruction: { ...parsed.openLeaseInstruction },
-  };
-  assertVpnFieldMatches(
-    "VPN quote accountId",
-    normalized.accountId,
-    expected.accountId,
-  );
-  assertVpnFieldMatches(
-    "VPN quote exitClass",
-    normalized.exitClass,
-    expected.exitClass,
-  );
-  assertVpnFieldMatches(
-    "VPN quote meteringPublicKeyHex",
-    normalized.meteringPublicKeyHex,
-    expected.meteringPublicKeyHex,
-  );
-  for (const field of VPN_PROFILE_BOUND_QUOTE_FIELDS) {
-    assertVpnFieldMatches(
-      `VPN quote ${field}`,
-      normalized[field],
-      profile[field],
-    );
-  }
-  if (normalized.quoteExpiresAtMs <= nowMs()) {
-    throw new Error("VPN quote is already expired.");
-  }
-  return normalized;
-};
-
-const VPN_QUOTE_BOUND_SESSION_FIELDS = [
-  "accountId",
-  "exitClass",
-  "relayEndpoint",
-  "leaseSecs",
-  "meterFamily",
-  "quoteId",
-  "paymentReference",
-  "feeAssetId",
-  "escrowAccountId",
-  "operatorAccountId",
-  "leaseFee",
-  "flowLabelBits",
-  "paddingBudgetMs",
-  "relayIdHex",
-  "relayMldsa65PublicKeyHex",
-  "descriptorCommitHex",
-  "tlsServerName",
-  "relayTlsSpkiSha256Hex",
-  "relayCertificateSha256Hex",
-  "directorySnapshotDigestHex",
-  "routePushes",
-  "excludedRoutes",
-  "dnsServers",
-  "tunnelAddresses",
-  "mtuBytes",
-] as const satisfies ReadonlyArray<keyof ToriiVpnQuote & keyof ToriiVpnSession>;
-
-const VPN_STABLE_SESSION_FIELDS = [
-  ...VPN_QUOTE_BOUND_SESSION_FIELDS,
-  "sessionId",
-  "expiresAtMs",
-  "connectedAtMs",
-  "paymentTxHash",
-  "helperTicketHex",
-  "status",
-] as const satisfies ReadonlyArray<keyof ToriiVpnSession>;
-
-export type VpnNetworkIdResolver = (input: {
-  toriiUrl: string;
-  chainId: string;
-  networkPrefix: number;
-}) => Promise<NetworkId>;
 
 export class VpnRuntime {
-  private readonly receiptsPath: string;
-
-  private readonly activeSessionPath: string;
-
   private readonly helperVersion: string;
 
   private readonly platform: string;
 
-  private readonly clients = new Map<string, FirstReleaseVpnTransport>();
+  private readonly clients = new Map<string, ToriiClient>();
 
   private readonly controller: VpnLocalController;
 
@@ -860,44 +605,18 @@ export class VpnRuntime {
 
   private remoteSessionActive = false;
 
-  private readonly resolveNetworkId: VpnNetworkIdResolver;
-
   constructor(options: {
     userDataPath: string;
     helperVersion: string;
-    /** Endpoint-derived, pinned transaction NetworkId for canonical auth. */
-    resolveNetworkId: VpnNetworkIdResolver;
     controller?: VpnLocalController;
-    isPackaged?: boolean;
-    resourcesPath?: string | null;
   }) {
     this.platform = process.platform;
     this.helperVersion = options.helperVersion;
-    this.resolveNetworkId = options.resolveNetworkId;
-    this.receiptsPath = join(options.userDataPath, "vpn", "receipts.json");
-    this.activeSessionPath = join(
-      options.userDataPath,
-      "vpn",
-      "active-session.json",
-    );
-    this.controller =
-      options.controller ??
-      new BundledVpnController({
-        isPackaged: options.isPackaged === true,
-        resourcesPath: options.resourcesPath,
-      });
-    mkdirSync(dirname(this.receiptsPath), { recursive: true });
-    this.receipts = this.loadReceipts();
-    this.activeSession = this.loadActiveSession();
-    if (this.activeSession) {
-      this.state = this.activeSession.pendingRemoteExpiry
-        ? "remote-expiry-pending"
-        : "reconciling";
-    }
+    this.controller = options.controller ?? new BundledVpnController();
+    this.receipts = [];
   }
 
-  async getAvailability(input: unknown): Promise<VpnAvailability> {
-    const validatedInput = requireVpnAvailabilityInput(input);
+  async getAvailability(input: VpnAvailabilityInput): Promise<VpnAvailability> {
     if (!this.isPlatformSupported()) {
       return {
         platformSupported: false,
@@ -955,7 +674,7 @@ export class VpnRuntime {
     let profile: VpnProfile | null = null;
     let profileError: unknown = null;
     try {
-      profile = await this.fetchProfile(validatedInput.toriiUrl);
+      profile = await this.fetchProfile(input.toriiUrl);
     } catch (error) {
       profileError = error;
     }
@@ -1005,30 +724,27 @@ export class VpnRuntime {
     };
   }
 
-  async getProfile(input: unknown): Promise<VpnProfile | null> {
-    const validatedInput = requireVpnAvailabilityInput(input);
-    return this.fetchProfile(validatedInput.toriiUrl);
+  async getProfile(input: VpnAvailabilityInput): Promise<VpnProfile | null> {
+    return this.fetchProfile(input.toriiUrl);
   }
 
-  async getStatus(input?: unknown): Promise<VpnStatus> {
-    if (input === undefined) {
+  async getStatus(input?: VpnStatusInput): Promise<VpnStatus> {
+    if (!resolveVpnRuntimeContext(input)) {
       const controller = await this.controller.getStatus();
       return this.buildLocalControllerStatus(controller);
     }
-    const validatedInput = requireVpnStatusInput(input);
-    const controller = await this.reconcile(validatedInput);
+    const controller = await this.reconcile(input);
     return this.buildStatus(controller);
   }
 
   async connect(input: VpnConnectInput): Promise<VpnStatus> {
-    input = requireVpnConnectInput(input);
     if (!this.isPlatformSupported()) {
       throw new Error("Sora VPN currently supports macOS and Linux only.");
     }
     const requestedContext = this.activateReceiptsContext(input);
     if (!requestedContext) {
       throw new Error(
-        "VPN endpoint, chain, network prefix, and account context are required.",
+        "VPN endpoint, chain, NetworkId, network prefix, and account context are required.",
       );
     }
     if (
@@ -1037,7 +753,7 @@ export class VpnRuntime {
     ) {
       this.markActiveSessionContextMismatch(input);
       throw new Error(
-        "An active VPN session belongs to a different endpoint, chain, network prefix, or account. Switch back to its owning wallet to disconnect it.",
+        "An active VPN session belongs to a different endpoint, chain, NetworkId, network prefix, or account. Switch back to its owning wallet to disconnect it.",
       );
     }
     this.state = "connecting";
@@ -1073,11 +789,7 @@ export class VpnRuntime {
 
     const exitClass = normalizeProfileExitClass(profile, input.exitClass);
     const chainId = normalizeChainId(input.chainId);
-    const networkId = await this.resolveNetworkId({
-      toriiUrl: input.toriiUrl,
-      chainId,
-      networkPrefix: input.networkPrefix,
-    });
+    const networkId = normalizeNetworkId(input.networkId);
     const accountId = normalizeVpnAccountId(
       input.accountId,
       "accountId",
@@ -1086,61 +798,56 @@ export class VpnRuntime {
     const signingAlgorithm = normalizeVpnSigningAlgorithm(
       input.signingAlgorithm,
     );
-    const client = this.getClient(input.toriiUrl);
-    let session: ToriiVpnSession | null = null;
-    let validatedSession: ActiveVpnSession | null = null;
-    let canonicalAuth: ReturnType<typeof buildVpnCanonicalAuth> | null = null;
+    const privateKey = toPrivateKeyBuffer(input.privateKeyHex);
+    const client = this.getClient(input.toriiUrl, {
+      networkId,
+      networkPrefix: input.networkPrefix,
+    });
+    let session: Awaited<ReturnType<ToriiClient["createVpnSession"]>> | null =
+      null;
     try {
-      canonicalAuth = buildVpnCanonicalAuth(
+      const canonicalAuth = buildVpnCanonicalAuth(
         {
           accountId,
-          chainId,
-          networkPrefix: input.networkPrefix,
           privateKeyHex: input.privateKeyHex,
           signingAlgorithm,
         },
         "VPN connect",
-        networkId,
       );
       const meteringPublicKeyHex = generateVpnMeteringPublicKeyHex();
-      const quote = normalizeQuote(
-        await client.createVpnQuote(
-          {
-            exitClass,
-            meteringPublicKeyHex,
-          },
-          canonicalAuth,
-        ),
-        input.toriiUrl,
-        profile,
-        { accountId, exitClass, meteringPublicKeyHex },
+      const quote = await client.createVpnQuote(
+        {
+          exitClass,
+          meteringPublicKeyHex,
+        },
+        { canonicalAuth },
       );
-      const paymentDraft = buildFirstReleaseAuthorityTransactionDraft({
-        networkId,
-        networkPrefix: input.networkPrefix,
-        authority: accountId,
-        instructions: normalizeVpnTxInstructions([quote.openLeaseInstruction]),
-      });
-      const paymentFeeQuote = await client.quoteAuthorityTransaction(
-        paymentDraft,
-        canonicalAuth,
+      const paymentTransaction = await quoteAndSignTransaction(
+        client,
+        {
+          networkId: NetworkId.parse(networkId),
+          authority: accountId,
+          instructions: normalizeVpnTxInstructions([
+            quote.openLeaseInstruction,
+          ]),
+          feePayment: buildAuthorityFeePaymentIntent(),
+          privateKey,
+          privateKeyAlgorithm: signingAlgorithm,
+        },
+        { canonicalAuth },
       );
-      const paymentTransaction = signFirstReleaseAuthorityTransaction({
-        networkId,
-        draft: paymentDraft,
-        quote: paymentFeeQuote,
-        privateKey: canonicalAuth.privateKey,
-        privateKeyAlgorithm: signingAlgorithm,
-      });
       const paymentTxHash = paymentTransaction.hash.toString("hex");
-      await submitFirstReleaseTransaction({
-        toriiUrl: input.toriiUrl,
-        signedTransaction: paymentTransaction.signedTransaction,
-      });
+      await client.submitTransaction(paymentTransaction.signedTransaction);
       await waitForVpnPaymentFinalizedBlock(
         client,
         input.toriiUrl,
         paymentTxHash,
+        {
+          networkId,
+          networkPrefix: input.networkPrefix,
+          accountId,
+          privateKey: canonicalAuth.privateKey,
+        },
       );
       session = await client.createVpnSession(
         {
@@ -1149,24 +856,18 @@ export class VpnRuntime {
           paymentTxHash,
           meteringPublicKeyHex,
         },
-        canonicalAuth,
+        { canonicalAuth },
       );
       if (session.exitClass !== exitClass) {
         throw new Error(
           `VPN session service class mismatch: requested "${exitClass}", received "${String(session.exitClass)}".`,
         );
       }
-      const normalizedSession = this.normalizeRemoteSession(
-        session,
-        {
-          ...input,
-          accountId,
-          signingAlgorithm,
-        },
-        false,
-        { quote, paymentTxHash },
-      );
-      validatedSession = normalizedSession;
+      const normalizedSession = this.normalizeRemoteSession(session, {
+        ...input,
+        accountId,
+        signingAlgorithm,
+      });
       const controllerRelayEndpoint =
         await resolveVpnRelayEndpointForController(
           normalizedSession.relayEndpoint,
@@ -1174,12 +875,14 @@ export class VpnRuntime {
         );
       const controllerRoutePushes = resolveVpnRoutePushesForController(
         normalizedSession.routePushes,
+        normalizedSession.tunnelAddresses,
       );
       await this.controller.connect({
         sessionId: normalizedSession.sessionId,
         relayEndpoint: controllerRelayEndpoint,
         exitClass: normalizedSession.exitClass,
         helperTicketHex: normalizedSession.helperTicketHex,
+        // Torii currently omits default route pushes for exit VPN sessions.
         routePushes: controllerRoutePushes,
         excludedRoutes: resolveVpnExcludedRoutesForController(
           normalizedSession.excludedRoutes,
@@ -1191,48 +894,43 @@ export class VpnRuntime {
         mtuBytes: normalizedSession.mtuBytes,
       });
       this.activeSession = normalizedSession;
-      this.persistActiveSession();
       this.remoteSessionActive = true;
       this.state = "connected";
       this.lastError = null;
-      return this.getStatus({
-        toriiUrl: normalizedSession.toriiUrl,
-        chainId: normalizedSession.chainId,
-        accountId: normalizedSession.accountId,
-        networkPrefix: normalizedSession.networkPrefix,
-        privateKeyHex: normalizedSession.privateKeyHex,
-        signingAlgorithm: normalizedSession.signingAlgorithm,
-      });
+      return this.getStatus(input);
     } catch (error) {
-      if (validatedSession) {
-        validatedSession.pendingRemoteExpiry = true;
-        this.activeSession = validatedSession;
+      if (session?.sessionId) {
+        this.activeSession = this.normalizeRemoteSession(
+          session,
+          {
+            ...input,
+            accountId,
+            chainId,
+            networkId,
+            signingAlgorithm,
+          },
+          true,
+        );
         this.remoteSessionActive = true;
-        this.reconcileState = "remote-expiry-pending";
       }
       this.state = "error";
       this.lastError = sanitizeErrorMessage(
         error instanceof Error ? error.message : String(error),
       );
       throw error;
-    } finally {
-      canonicalAuth?.privateKey.fill(0);
     }
   }
 
-  async disconnect(input: unknown): Promise<VpnStatus> {
-    const validatedInput = requireVpnStatusInput(input);
+  async disconnect(input?: VpnStatusInput): Promise<VpnStatus> {
     if (!this.activeSession) {
-      this.activateReceiptsContext(validatedInput);
-      const controller = await this.reconcile(validatedInput);
+      this.activateReceiptsContext(input);
+      const controller = await this.reconcile(input);
       this.state = controller.active ? "repair-needed" : "idle";
       return this.buildStatus(controller);
     }
 
-    if (
-      !this.inputMatchesActiveSessionContext(validatedInput, this.activeSession)
-    ) {
-      this.markActiveSessionContextMismatch(validatedInput);
+    if (!this.inputMatchesActiveSessionContext(input, this.activeSession)) {
+      this.markActiveSessionContextMismatch(input);
       const controller = await this.controller.getStatus();
       return this.buildStatus(controller);
     }
@@ -1247,20 +945,12 @@ export class VpnRuntime {
       return this.buildStatus(controller);
     }
 
-    session.pendingRemoteExpiry = true;
-    this.persistActiveSession();
-    this.remoteSessionActive = session.expiresAtMs > nowMs();
-    this.state = this.remoteSessionActive ? "remote-expiry-pending" : "idle";
-    this.reconcileState = this.remoteSessionActive
-      ? "remote-expiry-pending"
-      : "expired";
-    this.lastError = this.remoteSessionActive
-      ? "The local tunnel is disconnected. The prepaid remote lease remains active until its fixed expiry because the first-release Torii contract has no session-delete operation."
-      : null;
-    if (!this.remoteSessionActive) {
-      this.activeSession = null;
-      this.persistActiveSession();
-    }
+    session.awaitingSettlement = true;
+    this.remoteSessionActive = true;
+    this.state = "settlement-pending";
+    this.reconcileState = "remote-active-local-tunnel-down";
+    this.lastError =
+      "The local tunnel is disconnected. Torii will close the lease only after authenticated relay and client metering evidence is settled, or the lease expires.";
     return this.buildStatus(controller);
   }
 
@@ -1281,13 +971,12 @@ export class VpnRuntime {
       return this.buildLocalControllerStatus(controller);
     }
 
-    this.activeSession.pendingRemoteExpiry = true;
-    this.persistActiveSession();
+    this.activeSession.awaitingSettlement = true;
     this.remoteSessionActive = true;
-    this.state = "remote-expiry-pending";
-    this.reconcileState = "remote-expiry-pending";
+    this.state = "settlement-pending";
+    this.reconcileState = "remote-active-local-tunnel-down";
     this.lastError =
-      "The local tunnel is disconnected. The prepaid remote lease remains active until its fixed expiry because the first-release Torii contract has no session-delete operation.";
+      "The local tunnel is disconnected. Torii will close the lease only after authenticated relay and client metering evidence is settled, or the lease expires.";
     return this.buildStatus(controller);
   }
 
@@ -1306,13 +995,13 @@ export class VpnRuntime {
       this.lastError = null;
     } else if (this.activeSessionContextVisible) {
       this.state = controller.active
-        ? this.activeSession.pendingRemoteExpiry
-          ? "remote-expiry-pending"
+        ? this.activeSession.awaitingSettlement
+          ? "settlement-pending"
           : "connected"
         : "reconciling";
       this.reconcileState = controller.active
-        ? this.activeSession.pendingRemoteExpiry
-          ? "remote-expiry-pending"
+        ? this.activeSession.awaitingSettlement
+          ? "settlement-pending"
           : null
         : "local-controller-repaired-awaiting-live-status";
       this.lastError = null;
@@ -1320,29 +1009,26 @@ export class VpnRuntime {
     return this.buildLocalControllerStatus(controller);
   }
 
-  async listReceipts(input?: unknown): Promise<VpnReceipt[]> {
-    if (input === undefined) {
+  async listReceipts(input?: VpnStatusInput): Promise<VpnReceipt[]> {
+    if (!input) {
       this.activateReceiptsContext(null);
       return [];
     }
-    const validatedInput = requireVpnStatusInput(input);
-    const receiptContext = this.activateReceiptsContext(validatedInput);
-    if (!receiptContext) throw new Error("VPN status input is invalid.");
-    const auth = this.resolveAuthInput(validatedInput, null);
+    const receiptContext = this.activateReceiptsContext(input);
+    if (!receiptContext) {
+      return [];
+    }
+    const auth = this.resolveAuthInput(input, null);
     if (auth) {
-      await this.syncReceiptsFromServer(auth);
+      await this.syncReceiptsFromServer(auth).catch(() => undefined);
     }
     return this.receiptsContextKey === receiptContext.key
       ? [...this.receipts]
       : [];
   }
 
-  async shutdown() {
-    this.persistActiveSession();
-  }
-
   private activateReceiptsContext(
-    input?: Partial<VpnAuthContext> | ActiveVpnSession | null,
+    input?: VpnStatusInput | ActiveVpnSession | null,
   ): VpnRuntimeContext | null {
     const context = resolveVpnRuntimeContext(input);
     if (!context) {
@@ -1369,6 +1055,7 @@ export class VpnRuntime {
     const requestedContext = resolveVpnRuntimeContext({
       toriiUrl: input?.toriiUrl ?? session.toriiUrl,
       chainId: input?.chainId ?? session.chainId,
+      networkId: input?.networkId ?? session.networkId,
       accountId: input?.accountId ?? session.accountId,
       networkPrefix: input?.networkPrefix ?? session.networkPrefix,
     });
@@ -1386,193 +1073,105 @@ export class VpnRuntime {
     this.state = "repair-needed";
     this.reconcileState = "active-session-context-mismatch";
     this.lastError =
-      "An active VPN session belongs to a different endpoint, chain, network prefix, or account. Switch back to its owning wallet to manage it.";
+      "An active VPN session belongs to a different endpoint, chain, NetworkId, network prefix, or account. Switch back to its owning wallet to manage it.";
   }
 
   private isPlatformSupported() {
     return SUPPORTED_PLATFORMS.has(this.platform);
   }
 
-  private getClient(toriiUrl: string) {
-    const normalized = normalizeVpnToriiUrl(toriiUrl);
-    const cached = this.clients.get(normalized);
+  private getClient(
+    toriiUrl: string,
+    localNetworkContext?: { networkId: string; networkPrefix: number },
+  ) {
+    const normalized = toriiUrl.trim();
+    const normalizedNetworkId = localNetworkContext
+      ? normalizeNetworkId(localNetworkContext.networkId)
+      : null;
+    const cacheKey = normalizedNetworkId
+      ? `${normalized}|${normalizedNetworkId}|${localNetworkContext?.networkPrefix}`
+      : normalized;
+    const cached = this.clients.get(cacheKey);
     if (cached) {
       return cached;
     }
-    const client = new FirstReleaseVpnTransport(normalized, nodeFetch);
-    this.clients.set(normalized, client);
+    const client = new ToriiClient(normalized, {
+      fetchImpl: vpnToriiFetch,
+      ...(normalizedNetworkId && localNetworkContext
+        ? {
+            localSigningContext: new LocalSigningContext(
+              NetworkId.parse(normalizedNetworkId),
+              localNetworkContext.networkPrefix,
+            ),
+          }
+        : {}),
+    });
+    this.clients.set(cacheKey, client);
     return client;
   }
 
   private async fetchProfile(toriiUrl: string) {
     const profile = await this.getClient(toriiUrl).getVpnProfile();
-    return normalizeProfile(profile, toriiUrl);
-  }
-
-  private loadReceipts(): VpnReceipt[] {
-    // Receipt history is fetched live for the active authenticated endpoint.
-    // Quarantine the former global cross-network cache without migration.
-    rmSync(this.receiptsPath, { force: true });
-    return [];
-  }
-
-  private loadActiveSession(): ActiveVpnSession | null {
-    // First-release boundary: the former global file was neither endpoint
-    // scoped nor safe to retain because it included signing material and the
-    // controller helper ticket. Do not migrate or resume it.
-    rmSync(this.activeSessionPath, { force: true });
-    return null;
-  }
-
-  private persistReceipts() {
-    rmSync(this.receiptsPath, { force: true });
-  }
-
-  private persistActiveSession() {
-    // Keep session secrets and endpoint-derived state in memory only. The
-    // platform controller is reconciled explicitly after restart.
-    rmSync(this.activeSessionPath, { force: true });
+    return normalizeProfile(profile as VpnProfile | null, toriiUrl);
   }
 
   private normalizeRemoteSession(
-    session: unknown,
-    auth: VpnAuthContext,
-    pendingRemoteExpiry = false,
-    expected?: {
-      quote?: ToriiVpnQuote;
-      paymentTxHash?: string;
-      previous?: ActiveVpnSession;
-    },
+    session: Awaited<ReturnType<ToriiClient["createVpnSession"]>>,
+    auth: VpnRuntimeAuthContext,
+    awaitingSettlement = false,
   ): ActiveVpnSession {
     const networkPrefix = normalizeVpnNetworkPrefix(auth.networkPrefix);
     if (networkPrefix === null) {
       throw new Error("networkPrefix is required for a VPN session.");
     }
-    const parsed = parseExactVpnSession(session);
-    if (!isVpnExitClass(parsed.exitClass)) {
+    if (!isVpnExitClass(session.exitClass)) {
       throw new Error("VPN session returned an unsupported service class.");
-    }
-    if (parsed.status !== "active") {
-      throw new Error("VPN session returned an unsupported status.");
-    }
-    const exitClass = parsed.exitClass;
-    const status: "active" = parsed.status;
-    const normalized = {
-      ...parsed,
-      exitClass,
-      relayEndpoint: resolveVpnRelayEndpoint(
-        parsed.relayEndpoint,
-        auth.toriiUrl,
-      ),
-      routePushes: [...parsed.routePushes],
-      excludedRoutes: [...parsed.excludedRoutes],
-      dnsServers: [...parsed.dnsServers],
-      tunnelAddresses: [...parsed.tunnelAddresses],
-      status,
-    };
-    assertVpnFieldMatches(
-      "VPN session accountId",
-      normalized.accountId,
-      auth.accountId,
-    );
-    if (normalized.expiresAtMs <= normalized.connectedAtMs) {
-      throw new Error("VPN session expiry must be after its connection time.");
-    }
-    if (expected?.quote) {
-      assertVpnFieldMatches(
-        "VPN session sessionId",
-        normalized.sessionId,
-        expected.quote.sessionIdHex,
-      );
-      for (const field of VPN_QUOTE_BOUND_SESSION_FIELDS) {
-        assertVpnFieldMatches(
-          `VPN session ${field}`,
-          normalized[field],
-          expected.quote[field],
-        );
-      }
-    }
-    if (expected?.paymentTxHash) {
-      assertVpnFieldMatches(
-        "VPN session paymentTxHash",
-        normalized.paymentTxHash,
-        expected.paymentTxHash,
-      );
-    }
-    if (expected?.previous) {
-      for (const field of VPN_STABLE_SESSION_FIELDS) {
-        assertVpnFieldMatches(
-          `VPN refreshed session ${field}`,
-          normalized[field],
-          expected.previous[field],
-        );
-      }
     }
     return {
       toriiUrl: auth.toriiUrl,
       chainId: normalizeChainId(String(auth.chainId ?? "")),
+      networkId: normalizeNetworkId(String(auth.networkId ?? "")),
       accountId: auth.accountId,
       networkPrefix,
       privateKeyHex: auth.privateKeyHex,
       signingAlgorithm: normalizeVpnSigningAlgorithm(auth.signingAlgorithm),
-      sessionId: normalized.sessionId,
-      exitClass: normalized.exitClass,
-      relayEndpoint: normalized.relayEndpoint,
-      leaseSecs: normalized.leaseSecs,
-      expiresAtMs: normalized.expiresAtMs,
-      connectedAtMs: normalized.connectedAtMs,
-      meterFamily: normalized.meterFamily,
-      quoteId: normalized.quoteId,
-      paymentReference: normalized.paymentReference,
-      paymentTxHash: normalized.paymentTxHash,
-      feeAssetId: normalized.feeAssetId,
-      escrowAccountId: normalized.escrowAccountId,
-      operatorAccountId: normalized.operatorAccountId,
-      leaseFee: normalized.leaseFee,
-      flowLabelBits: normalized.flowLabelBits,
-      paddingBudgetMs: normalized.paddingBudgetMs,
-      relayIdHex: normalized.relayIdHex,
-      relayMldsa65PublicKeyHex: normalized.relayMldsa65PublicKeyHex,
-      descriptorCommitHex: normalized.descriptorCommitHex,
-      tlsServerName: normalized.tlsServerName,
-      relayTlsSpkiSha256Hex: normalized.relayTlsSpkiSha256Hex,
-      relayCertificateSha256Hex: normalized.relayCertificateSha256Hex,
-      directorySnapshotDigestHex: normalized.directorySnapshotDigestHex,
-      routePushes: normalized.routePushes,
-      excludedRoutes: normalized.excludedRoutes,
-      dnsServers: normalized.dnsServers,
-      tunnelAddresses: normalized.tunnelAddresses,
-      mtuBytes: normalized.mtuBytes,
-      helperTicketHex: normalized.helperTicketHex,
-      bytesIn: normalized.bytesIn,
-      bytesOut: normalized.bytesOut,
-      status: normalized.status,
-      pendingRemoteExpiry,
+      sessionId: session.sessionId,
+      exitClass: session.exitClass,
+      relayEndpoint: resolveVpnRelayEndpoint(
+        session.relayEndpoint,
+        auth.toriiUrl,
+      ),
+      leaseSecs: session.leaseSecs,
+      expiresAtMs: session.expiresAtMs,
+      connectedAtMs: session.connectedAtMs,
+      meterFamily: session.meterFamily,
+      routePushes: [...session.routePushes],
+      excludedRoutes: [...session.excludedRoutes],
+      dnsServers: [...session.dnsServers],
+      tunnelAddresses: [...session.tunnelAddresses],
+      mtuBytes: session.mtuBytes,
+      helperTicketHex: session.helperTicketHex,
+      bytesIn: session.bytesIn,
+      bytesOut: session.bytesOut,
+      awaitingSettlement,
     };
   }
 
-  private async syncReceiptsFromServer(auth: VpnAuthContext) {
+  private async syncReceiptsFromServer(auth: VpnRuntimeAuthContext) {
     const context = this.activateReceiptsContext(auth);
     if (!context) {
       return [];
     }
     const generation = ++this.receiptsGeneration;
-    const receipts = await runWithVpnCanonicalAuth(
-      auth,
-      "VPN receipt sync",
-      async (canonicalAuth) =>
-        parseExactVpnReceiptList(
-          await this.getClient(auth.toriiUrl).listVpnReceipts(canonicalAuth),
-        ),
-      await this.resolveNetworkId({
-        toriiUrl: auth.toriiUrl,
-        chainId: auth.chainId,
-        networkPrefix: auth.networkPrefix,
-      }),
-    );
-    const normalizedReceipts = receipts.items.map((item) =>
-      normalizeReceipt(item, auth.toriiUrl, auth.accountId),
-    );
+    const receipts = await this.getClient(auth.toriiUrl, {
+      networkId: normalizeNetworkId(String(auth.networkId ?? "")),
+      networkPrefix: normalizeVpnNetworkPrefix(auth.networkPrefix)!,
+    }).listVpnReceipts({
+      canonicalAuth: buildVpnCanonicalAuth(auth, "VPN receipt sync"),
+    });
+    const normalizedReceipts = receipts.items
+      .map((item) => normalizeReceipt(item, auth.toriiUrl))
+      .slice(0, MAX_RECEIPTS);
     if (
       this.receiptsContextKey !== context.key ||
       this.receiptsGeneration !== generation
@@ -1580,47 +1179,47 @@ export class VpnRuntime {
       return [];
     }
     this.receipts = normalizedReceipts;
-    this.persistReceipts();
     return [...this.receipts];
   }
 
   private resolveAuthInput(
     input?: VpnStatusInput,
     session?: ActiveVpnSession | null,
-  ): VpnAuthContext | null {
+  ): VpnRuntimeAuthContext | null {
     if (session && !this.inputMatchesActiveSessionContext(input, session)) {
       return null;
     }
     const toriiUrl = input?.toriiUrl ?? session?.toriiUrl;
     const chainId = input?.chainId ?? session?.chainId;
+    const networkId = input?.networkId ?? session?.networkId;
     const accountIdRaw = input?.accountId ?? session?.accountId;
     const privateKeyHex = input?.privateKeyHex ?? session?.privateKeyHex;
-    const signingAlgorithmRaw =
-      input?.signingAlgorithm ?? session?.signingAlgorithm;
     const networkPrefix = input?.networkPrefix ?? session?.networkPrefix;
-    const normalizedNetworkPrefix = normalizeVpnNetworkPrefix(networkPrefix);
+    const signingAlgorithm = normalizeVpnSigningAlgorithm(
+      input?.signingAlgorithm ?? session?.signingAlgorithm,
+    );
     if (
       !toriiUrl ||
       !chainId ||
+      !networkId ||
       !accountIdRaw ||
       !privateKeyHex ||
-      !signingAlgorithmRaw ||
-      normalizedNetworkPrefix === null
+      normalizeVpnNetworkPrefix(networkPrefix) === null
     ) {
       return null;
     }
-    const signingAlgorithm = normalizeVpnSigningAlgorithm(signingAlgorithmRaw);
     return {
       toriiUrl,
       chainId,
+      networkId: normalizeNetworkId(networkId),
       accountId: normalizeVpnAccountId(
         accountIdRaw,
         "accountId",
-        normalizedNetworkPrefix,
+        networkPrefix,
       ),
       privateKeyHex,
       signingAlgorithm,
-      networkPrefix: normalizedNetworkPrefix,
+      networkPrefix: normalizeVpnNetworkPrefix(networkPrefix) ?? undefined,
     };
   }
 
@@ -1654,59 +1253,50 @@ export class VpnRuntime {
     this.activateReceiptsContext(input ?? this.activeSession);
 
     if (this.activeSession.expiresAtMs <= nowMs()) {
+      const auth = this.resolveAuthInput(input, this.activeSession);
       this.activeSession = null;
-      this.persistActiveSession();
       this.remoteSessionActive = false;
       this.state = "idle";
       this.reconcileState = "expired";
+      if (auth) {
+        await this.syncReceiptsFromServer(auth).catch(() => undefined);
+      }
       return controller;
     }
 
     const auth = this.resolveAuthInput(input, this.activeSession);
     if (!auth) {
       this.remoteSessionActive = true;
-      this.state = this.activeSession.pendingRemoteExpiry
-        ? "remote-expiry-pending"
+      this.state = this.activeSession.awaitingSettlement
+        ? "settlement-pending"
         : controller.active
           ? "connected"
           : "reconciling";
-      this.reconcileState = this.activeSession.pendingRemoteExpiry
-        ? "remote-expiry-pending"
-        : controller.active
-          ? null
-          : "waiting-for-authenticated-reconciliation";
+      this.reconcileState = controller.active
+        ? null
+        : "waiting-for-authenticated-reconciliation";
       return controller;
     }
 
-    const activeSessionId = this.activeSession.sessionId;
-    const remote = await runWithVpnCanonicalAuth(
-      auth,
-      "VPN status refresh",
-      (canonicalAuth) =>
-        this.getClient(auth.toriiUrl).getVpnSession(
-          activeSessionId,
-          canonicalAuth,
-        ),
-      await this.resolveNetworkId({
-        toriiUrl: auth.toriiUrl,
-        chainId: auth.chainId,
-        networkPrefix: auth.networkPrefix,
-      }),
-    );
+    const remote = await this.getClient(auth.toriiUrl, {
+      networkId: normalizeNetworkId(String(auth.networkId ?? "")),
+      networkPrefix: normalizeVpnNetworkPrefix(auth.networkPrefix)!,
+    }).getVpnSession(this.activeSession.sessionId, {
+      canonicalAuth: buildVpnCanonicalAuth(auth, "VPN status refresh"),
+    });
 
     if (remote) {
-      const previousSession = this.activeSession;
       this.activeSession = this.normalizeRemoteSession(
         remote,
         auth,
-        previousSession.pendingRemoteExpiry,
-        { previous: previousSession },
+        this.activeSession.awaitingSettlement,
       );
-      this.persistActiveSession();
       this.remoteSessionActive = true;
-      if (this.activeSession.pendingRemoteExpiry || !controller.active) {
-        this.state = "remote-expiry-pending";
-        this.reconcileState = "remote-expiry-pending";
+      if (this.activeSession.awaitingSettlement || !controller.active) {
+        this.state = "settlement-pending";
+        this.reconcileState = controller.active
+          ? "settlement-pending"
+          : "remote-active-local-tunnel-down";
       } else if (controller.repairRequired) {
         this.state = "repair-needed";
         this.reconcileState = "controller-repair-required";
@@ -1726,7 +1316,6 @@ export class VpnRuntime {
     }
 
     this.activeSession = null;
-    this.persistActiveSession();
     this.state = "idle";
     this.reconcileState = null;
     this.lastError = null;

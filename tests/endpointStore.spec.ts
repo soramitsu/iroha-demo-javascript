@@ -3,7 +3,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { inspectEndpoint } from "@/services/iroha";
 import { useEndpointStore } from "@/stores/endpoint";
 import type { EndpointInspection } from "@/types/endpointInspection";
-import { unpinnedNetworkIdentity } from "./helpers/networkIdentityFixture";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 vi.mock("@/services/iroha", () => ({
   inspectEndpoint: vi.fn(),
@@ -11,7 +12,8 @@ vi.mock("@/services/iroha", () => ({
 
 const context = {
   toriiUrl: "https://taira.sora.org",
-  chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+  chainId: TAIRA_CHAIN_ID,
+  networkId: TAIRA_NETWORK_ID,
   networkPrefix: 369,
 };
 
@@ -22,17 +24,18 @@ const inspection = (
   toriiUrl: context.toriiUrl,
   expected: {
     chainId: context.chainId,
+    networkId: context.networkId,
     networkPrefix: context.networkPrefix,
   },
   observed: {
     chainId: context.chainId,
+    networkId: context.networkId,
     networkPrefix: context.networkPrefix,
   },
   identityStatus: accessMode === "read-write" ? "matched" : "unverified",
   accessMode,
   checkedAtMs: 1,
   evidence: [],
-  networkIdentity: unpinnedNetworkIdentity(),
   features: {} as EndpointInspection["features"],
   diagnostic: {
     code:

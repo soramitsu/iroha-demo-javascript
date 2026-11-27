@@ -142,8 +142,11 @@ const explorerUrl = computed(
         preset.connection.networkPrefix === session.connection.networkPrefix,
     )?.explorerUrl ?? "",
 );
-const requestAccountId = computed(() =>
-  getPublicAccountId(activeAccount.value, session.connection.networkPrefix),
+const requestAccountId = computed(
+  () =>
+    getPublicAccountId(activeAccount.value, session.connection.networkPrefix) ||
+    activeAccount.value?.accountId ||
+    "",
 );
 const { localeStore, t } = useAppI18n();
 const metrics = ref<ExplorerMetricsResponse | null>(null);
@@ -229,13 +232,21 @@ const refresh = async () => {
   qrError.value = false;
   try {
     const [metricsResult, qrResult] = await Promise.allSettled([
-      Promise.resolve().then(() => getExplorerMetrics(toriiUrl)),
+      accountId
+        ? Promise.resolve().then(() =>
+            getExplorerMetrics({
+              toriiUrl,
+              networkId: session.connection.networkId,
+              networkPrefix: session.connection.networkPrefix,
+              accountId,
+            }),
+          )
+        : Promise.resolve(null),
       accountId
         ? Promise.resolve().then(() =>
             getExplorerAccountQr({
               toriiUrl,
               accountId,
-              networkPrefix: session.connection.networkPrefix,
             }),
           )
         : Promise.resolve(null),
@@ -281,7 +292,12 @@ const copyQr = async () => {
 };
 
 watch(
-  () => [session.connection.toriiUrl, requestAccountId.value],
+  () => [
+    session.connection.toriiUrl,
+    session.connection.networkId,
+    session.connection.networkPrefix,
+    requestAccountId.value,
+  ],
   () => {
     refresh();
   },

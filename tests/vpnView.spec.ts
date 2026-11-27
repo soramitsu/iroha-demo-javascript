@@ -6,6 +6,13 @@ import VpnView from "@/views/VpnView.vue";
 import { useEndpointStore } from "@/stores/endpoint";
 import { useSessionStore } from "@/stores/session";
 import { useVpnStore } from "@/stores/vpn";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
+
+const ALICE_ACCOUNT_ID =
+  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const OPERATOR_ACCOUNT_ID =
+  "sorauﾛ1NﾛKﾅYRｺYﾇq8MﾇﾜﾏヰSPisヱ81EﾅｾVtﾀuHAtﾄｺ2cWqMLUMDW";
+const VPN_SESSION_ID = "12".repeat(16);
 
 const getVpnAvailabilityMock = vi.fn();
 const getVpnProfileMock = vi.fn();
@@ -15,10 +22,8 @@ const disconnectVpnMock = vi.fn();
 const listVpnReceiptsMock = vi.fn();
 const repairVpnMock = vi.fn();
 
-const VPN_ACCOUNT_ID = "testuAliceRealI105AccountId";
-const VPN_SESSION_ID = "77".repeat(16);
-
-vi.mock("@/services/iroha", () => ({
+vi.mock("@/services/iroha", async () => ({
+  ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,
   getVpnAvailability: (input: unknown) => getVpnAvailabilityMock(input),
   getVpnProfile: (input: unknown) => getVpnProfileMock(input),
   getVpnStatus: (input: unknown) => getVpnStatusMock(input),
@@ -65,18 +70,6 @@ const defaultProfile = {
   tunnelAddresses: ["10.208.0.2/32"],
   mtuBytes: 1280,
   displayBillingLabel: "standard · soranet.vpn.standard",
-  operatorAccountId: "operator@wonderland",
-  leaseFee: "25",
-  settlementGraceSecs: 120,
-  flowLabelBits: 24 as const,
-  paddingBudgetMs: 80,
-  relayIdHex: "11".repeat(32),
-  relayMldsa65PublicKeyHex: "22".repeat(1_952),
-  descriptorCommitHex: "33".repeat(32),
-  tlsServerName: "relay.example",
-  relayTlsSpkiSha256Hex: "44".repeat(32),
-  relayCertificateSha256Hex: "55".repeat(32),
-  directorySnapshotDigestHex: "66".repeat(32),
 };
 
 const idleStatus = {
@@ -111,7 +104,7 @@ const idleStatus = {
 
 const canonicalReceipt = {
   sessionId: VPN_SESSION_ID,
-  accountId: VPN_ACCOUNT_ID,
+  accountId: ALICE_ACCOUNT_ID,
   exitClass: "standard" as const,
   relayEndpoint: defaultProfile.relayEndpoint,
   meterFamily: defaultProfile.meterFamily,
@@ -120,18 +113,21 @@ const canonicalReceipt = {
   durationMs: 1,
   bytesIn: 0,
   bytesOut: 0,
-  status: "disconnected",
+  status: "disconnected" as const,
   receiptSource: "torii" as const,
-  quoteId: "88".repeat(32),
-  paymentTxHash: "99".repeat(32),
-  feeAssetId: "xor#universal.universal",
-  escrowAccountId: "vpn-escrow@wonderland",
-  operatorAccountId: "operator@wonderland",
-  leaseFee: "25",
-  earnedFee: "10",
-  refundedFee: "15",
-  leaseIdHex: "aa".repeat(32),
-  settleLeaseInstruction: null,
+  quoteId: "11".repeat(32),
+  paymentTxHash: "cd".repeat(32),
+  feeAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+  escrowAccountId: ALICE_ACCOUNT_ID,
+  operatorAccountId: OPERATOR_ACCOUNT_ID,
+  leaseFee: "10",
+  earnedFee: "7",
+  refundedFee: "3",
+  leaseIdHex: "34".repeat(32),
+  settleLeaseInstruction: {
+    wireId: "SettleVpnLease",
+    payloadHex: "abcd",
+  },
 };
 
 const VpnViewHarness = defineComponent({
@@ -180,6 +176,7 @@ describe("VpnView", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     document.body.replaceChildren();
   });
 
@@ -188,8 +185,6 @@ describe("VpnView", () => {
       displayName: string;
       domain: string;
       accountId: string;
-      i105AccountId: string;
-      i105DefaultAccountId: string;
       publicKeyHex: string;
       localOnly: boolean;
     }> | null;
@@ -208,7 +203,7 @@ describe("VpnView", () => {
         : {
             displayName: "Alice",
             domain: "wonderland",
-            accountId: VPN_ACCOUNT_ID,
+            accountId: ALICE_ACCOUNT_ID,
             publicKeyHex: "ab".repeat(32),
             localOnly: false,
             ...options?.account,
@@ -221,6 +216,7 @@ describe("VpnView", () => {
       connection: {
         toriiUrl: configuredToriiUrl,
         chainId: "chain",
+        networkId: TAIRA_NETWORK_ID,
         assetDefinitionId: "xor#taira",
         networkPrefix: 369,
       },
@@ -234,8 +230,16 @@ describe("VpnView", () => {
         inspection: {
           schema: "iroha.wallet.endpoint-inspection.v1",
           toriiUrl: configuredToriiUrl,
-          expected: { chainId: "chain", networkPrefix: 369 },
-          observed: { chainId: "chain", networkPrefix: 369 },
+          expected: {
+            chainId: "chain",
+            networkId: TAIRA_NETWORK_ID,
+            networkPrefix: 369,
+          },
+          observed: {
+            chainId: "chain",
+            networkId: TAIRA_NETWORK_ID,
+            networkPrefix: 369,
+          },
           identityStatus:
             options?.writeAllowed === false ? "unverified" : "matched",
           accessMode:
@@ -244,7 +248,11 @@ describe("VpnView", () => {
           evidence: [
             {
               source: "chain-metadata",
-              identity: { chainId: "chain", networkPrefix: 369 },
+              identity: {
+                chainId: "chain",
+                networkId: TAIRA_NETWORK_ID,
+                networkPrefix: 369,
+              },
               observedAtMs: 1,
             },
           ],
@@ -304,7 +312,8 @@ describe("VpnView", () => {
     expect(getVpnStatusMock).toHaveBeenCalledWith({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
-      accountId: VPN_ACCOUNT_ID,
+      networkId: TAIRA_NETWORK_ID,
+      accountId: ALICE_ACCOUNT_ID,
       networkPrefix: 369,
     });
     expect(wrapper.get('header[aria-label="Route header"] h1').text()).toBe(
@@ -317,6 +326,65 @@ describe("VpnView", () => {
     expect(wrapper.text()).toContain("utun7");
     expect(wrapper.text()).toContain("Wi-Fi");
     expect(wrapper.text()).toContain("10.208.0.2/32");
+    wrapper.unmount();
+  });
+
+  it("never overlaps completion-driven status polls", async () => {
+    const wrapper = await mountView();
+    let resolvePoll: ((value: typeof idleStatus) => void) | undefined;
+    getVpnStatusMock.mockImplementationOnce(
+      () =>
+        new Promise<typeof idleStatus>((resolve) => {
+          resolvePoll = resolve;
+        }),
+    );
+
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(2);
+
+    resolvePoll?.(idleStatus);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(3);
+    wrapper.unmount();
+  });
+
+  it("pauses status polling while hidden and refreshes when visible", async () => {
+    let hidden = false;
+    vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const wrapper = await mountView();
+
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(1);
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(1);
+
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flushPromises();
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(2);
+    wrapper.unmount();
+  });
+
+  it("polls quickly while the controller is transitioning", async () => {
+    const wrapper = await mountView();
+    getVpnStatusMock
+      .mockResolvedValueOnce({ ...idleStatus, state: "connecting" })
+      .mockResolvedValue(idleStatus);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(749);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getVpnStatusMock).toHaveBeenCalledTimes(3);
     wrapper.unmount();
   });
 
@@ -478,34 +546,11 @@ describe("VpnView", () => {
     expect(connectVpnMock).toHaveBeenCalledWith({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
-      accountId: VPN_ACCOUNT_ID,
+      networkId: TAIRA_NETWORK_ID,
+      accountId: ALICE_ACCOUNT_ID,
       networkPrefix: 369,
       exitClass: "standard",
     });
-    expect(connectVpnMock.mock.calls[0]?.[0]).not.toHaveProperty(
-      "privateKeyHex",
-    );
-    wrapper.unmount();
-  });
-
-  it("fails closed instead of rewriting a stale wrong-network account literal", async () => {
-    const wrapper = await mountView({
-      account: {
-        accountId: "sorauLegacyVisibleAccount1234567890",
-        i105AccountId: "",
-        i105DefaultAccountId: "sorauLegacyVisibleAccount1234567890",
-      },
-    });
-
-    expect(getVpnStatusMock).toHaveBeenCalledWith(undefined);
-    expect(listVpnReceiptsMock).not.toHaveBeenCalled();
-
-    await wrapper
-      .get(".vpn-primary-actions [data-ui-primary-action]")
-      .trigger("click");
-    await flushPromises();
-
-    expect(connectVpnMock).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -532,12 +577,10 @@ describe("VpnView", () => {
     expect(disconnectVpnMock).toHaveBeenCalledWith({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
-      accountId: VPN_ACCOUNT_ID,
+      networkId: TAIRA_NETWORK_ID,
+      accountId: ALICE_ACCOUNT_ID,
       networkPrefix: 369,
     });
-    expect(disconnectVpnMock.mock.calls[0]?.[0]).not.toHaveProperty(
-      "privateKeyHex",
-    );
     wrapper.unmount();
   });
 

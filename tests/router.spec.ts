@@ -1,32 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { accountAddressBridge } from "./helpers/accountAddressBridge";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AccountAddress } from "@iroha/iroha-js/browser";
 import { createPinia, setActivePinia } from "pinia";
-import { AccountAddress } from "@iroha/iroha-js/address";
-import router, { APP_NAV_ITEMS } from "@/router";
-import {
-  SESSION_SCHEMA,
-  SESSION_STORAGE_KEY,
-  SESSION_VERSION,
-} from "@/stores/session";
-import { TAIRA_CHAIN_PRESET } from "@/constants/chains";
+import router, { APP_NAV_ITEMS, NETWORK_HUB_PATH } from "@/router";
+import { SESSION_STORAGE_KEY, SESSION_STORAGE_SCHEMA } from "@/stores/session";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 import { useSessionStore } from "@/stores/session";
-import {
-  deriveAccountAddressView,
-  normalizeCanonicalAccountIdLiteral,
-} from "../electron/accountAddress";
 
-const ALICE_PUBLIC_KEY_HEX =
-  "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737";
-const ALICE_ACCOUNT_ID = AccountAddress.fromAccount({
-  publicKey: Uint8Array.from(
-    ALICE_PUBLIC_KEY_HEX.match(/.{2}/gu)!.map((byte) =>
-      Number.parseInt(byte, 16),
-    ),
+const SAVED_PUBLIC_KEY =
+  "8A88E3DD7409F195FD52DB2D3CBA5D72CA6709BF1D94121BF3748801B40F6F5C";
+const SAVED_ACCOUNT_ID = AccountAddress.fromAccount({
+  publicKey: Uint8Array.from(SAVED_PUBLIC_KEY.match(/.{2}/gu) ?? [], (byte) =>
+    Number.parseInt(byte, 16),
   ),
+  algorithm: "ed25519",
 }).toI105(TAIRA_CHAIN_PRESET.connection.networkPrefix);
-
 const savedSession = {
-  schema: SESSION_SCHEMA,
-  version: SESSION_VERSION,
+  schema: SESSION_STORAGE_SCHEMA,
   connection: { ...TAIRA_CHAIN_PRESET.connection },
   authority: {
     accountId: "",
@@ -36,47 +26,44 @@ const savedSession = {
   accounts: [
     {
       displayName: "Alice",
-      domain: "default",
-      accountId: ALICE_ACCOUNT_ID,
-      publicKeyHex: ALICE_PUBLIC_KEY_HEX,
+      domain: "wonderland",
+      accountId: SAVED_ACCOUNT_ID,
+      publicKeyHex: SAVED_PUBLIC_KEY,
       signingAlgorithm: "ed25519",
       hasStoredSecret: true,
       localOnly: false,
     },
   ],
-  activeAccountId: ALICE_ACCOUNT_ID,
+  activeAccountId: SAVED_ACCOUNT_ID,
 };
+const isSecureVaultAvailable = vi.fn(async () => true);
+const listAccountSecretFlags = vi.fn(async () => ({
+  [SAVED_ACCOUNT_ID]: true,
+}));
 
 describe("router guard", () => {
   beforeEach(() => {
-    (window as unknown as { iroha: unknown }).iroha = {
-      deriveAccountAddress: deriveAccountAddressView,
-      validateCanonicalAccountId: ({
-        accountId,
-        networkPrefix,
-      }: {
-        accountId: string;
-        networkPrefix: number;
-      }) =>
-        normalizeCanonicalAccountIdLiteral(
-          accountId,
-          "accountId",
-          networkPrefix,
-        ),
-      isSecureVaultAvailable: async () => true,
-      listAccountSecretFlags: async ({
-        accountIds,
-      }: {
-        accountIds: string[];
-      }) =>
-        Object.fromEntries(accountIds.map((accountId) => [accountId, true])),
-    };
     localStorage.clear();
+    isSecureVaultAvailable.mockClear();
+    listAccountSecretFlags.mockClear();
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable,
+      listAccountSecretFlags,
+    };
     setActivePinia(createPinia());
   });
 
-  afterEach(() => {
-    delete (window as { iroha?: unknown }).iroha;
+  it("keeps route views lazy until their route is visited", () => {
+    const routeComponents = router
+      .getRoutes()
+      .filter((route) => route.path !== "/")
+      .map((route) => route.components?.default);
+
+    expect(routeComponents).toHaveLength(APP_NAV_ITEMS.length);
+    expect(
+      routeComponents.every((component) => typeof component === "function"),
+    ).toBe(true);
   });
 
   it("allows protected routes when a saved account is present", async () => {
@@ -86,6 +73,9 @@ describe("router guard", () => {
 
     expect(router.currentRoute.value.path).toBe("/vpn");
     expect(useSessionStore().hasAccount).toBe(true);
+    expect(listAccountSecretFlags).toHaveBeenCalledWith({
+      accountIds: [SAVED_ACCOUNT_ID],
+    });
   });
 
   it("opens the wallet from the root route when a saved account is present", async () => {
@@ -118,6 +108,7 @@ describe("router guard", () => {
 
     expect(router.currentRoute.value.path).toBe("/settings");
     expect(useSessionStore().hasAccount).toBe(false);
+    expect(isSecureVaultAvailable).not.toHaveBeenCalled();
   });
 
   it("derives protected-route behavior from route metadata", async () => {
@@ -142,25 +133,14 @@ describe("router guard", () => {
         .sort((left, right) => left.navOrder - right.navOrder)
         .map((item) => item.navLabelKey);
 
-    expect(labelsFor("daily")).toEqual(["Wallet", "Send", "Receive"]);
-    expect(labelsFor("grow")).toEqual([
-      "Staking",
-      "Governance",
-      "Subscriptions",
-    ]);
-    expect(labelsFor("services")).toEqual([
-      "Stats",
-      "Explore",
-      "SoraCloud",
-      "VPN",
-      "Kaigi",
-    ]);
-    expect(APP_NAV_ITEMS.some((item) => item.to === "/offline")).toBe(false);
+    expect(labelsFor("daily")).toEqual(["Wallet", "Send", "Receive", "Kaigi"]);
+    expect(labelsFor("grow")).toEqual(["Staking", "Subscriptions"]);
+    expect(labelsFor("services")).toEqual(["Stats", "SoraCloud", "VPN"]);
     expect(
       APP_NAV_ITEMS.filter((item) => item.navPlacement === "footer")
         .sort((left, right) => left.navOrder - right.navOrder)
         .map((item) => item.navLabelKey),
-    ).toEqual(["Settings", "Advanced", "Saved Wallets"]);
+    ).toEqual(["Settings", "Saved Wallets"]);
     expect(
       APP_NAV_ITEMS.every(
         (item) =>
@@ -184,9 +164,6 @@ describe("router guard", () => {
 
     expect(new Set(metadataRoutes).size).toBe(metadataRoutes.length);
     expect(metadataRoutes).toEqual(navigableRoutes);
-    expect(router.getRoutes().some((route) => route.path === "/sccp")).toBe(
-      false,
-    );
   });
 
   it("uses unique, finite ordering coordinates within every nav group", () => {
@@ -201,8 +178,11 @@ describe("router guard", () => {
       if (item.navPlacement === "primary") {
         expect(["daily", "grow", "services"]).toContain(item.navGroup);
         expect(item.requiresAccount).toBe(true);
-      } else {
+      } else if (item.navPlacement === "footer") {
         expect(item.navGroup).toBe("system");
+      } else {
+        expect(item.navPlacement).toBe("hidden");
+        expect(item.requiresAccount).toBe(true);
       }
     }
   });
@@ -222,6 +202,56 @@ describe("router guard", () => {
         navPlacement: item.navPlacement,
       });
     }
+  });
+
+  it("moves read-only protocol dashboards behind the Settings Network hub", () => {
+    const item = (path: string) =>
+      APP_NAV_ITEMS.find((candidate) => candidate.to === path);
+
+    expect(NETWORK_HUB_PATH).toBe("/network");
+    expect(item(NETWORK_HUB_PATH)).toMatchObject({
+      titleKey: "Network",
+      navLabelKey: "Network",
+      navPlacement: "hidden",
+      navParent: "/settings",
+      requiresAccount: true,
+    });
+    expect(
+      APP_NAV_ITEMS.filter((candidate) => candidate.navParent === "/network")
+        .sort((left, right) => left.navOrder - right.navOrder)
+        .map((candidate) => candidate.to),
+    ).toEqual(["/explore", "/governance", "/sccp", "/offline"]);
+    for (const path of ["/explore", "/governance", "/sccp", "/offline"]) {
+      expect(item(path)?.navPlacement, path).toBe("hidden");
+    }
+    expect(item("/settings")?.subtitleKey).toBe(
+      "Network, language, and appearance",
+    );
+  });
+
+  it("keeps hidden network pages routable for a saved wallet", async () => {
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(savedSession));
+
+    for (const path of [
+      "/network",
+      "/explore",
+      "/governance",
+      "/sccp",
+      "/offline",
+    ]) {
+      await router.push(path);
+      expect(router.currentRoute.value.path).toBe(path);
+    }
+    // Each push loads one lazy route view module.
+  }, 30_000);
+
+  it("uses the current-contract subtitles for governance, offline, and receive", () => {
+    const subtitleFor = (path: string) =>
+      APP_NAV_ITEMS.find((item) => item.to === path)?.subtitleKey;
+
+    expect(subtitleFor("/governance")).toBe("Read-only Parliament workspace");
+    expect(subtitleFor("/offline")).toBe("Offline evidence");
+    expect(subtitleFor("/receive")).toBe("Receive funds");
   });
 
   it("does not pass through the root redirect when no saved wallet exists", async () => {

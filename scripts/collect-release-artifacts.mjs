@@ -1,202 +1,116 @@
 #!/usr/bin/env node
 
 import {
-  constants,
   copyFileSync,
+  existsSync,
   lstatSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
-  realpathSync,
 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-.][0-9A-Za-z.-]+)?$/u;
-const RELEASE_ARTIFACT_PATTERN = /\.(?:AppImage|deb|dmg|exe|rpm|zip)$/u;
+const PLATFORM_SUFFIXES = Object.freeze({
+  mac: [".dmg", ".zip"],
+  win: [".exe", ".zip"],
+  linux: [".AppImage", ".deb", ".rpm"],
+});
+const ALL_SUFFIXES = new Set(Object.values(PLATFORM_SUFFIXES).flat());
+const PLATFORM_ARCHITECTURES = Object.freeze({
+  mac: new Set(["x64", "arm64"]),
+  win: new Set(["x64"]),
+  linux: new Set(["x64"]),
+});
+const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
+const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 
-const requireCanonicalDirectory = (directory, label) => {
-  const resolved = resolve(directory);
-  const stats = lstatSync(directory);
-  if (
-    directory !== resolved ||
-    !stats.isDirectory() ||
-    stats.isSymbolicLink() ||
-    realpathSync.native(directory) !== directory
-  ) {
-    throw new Error(`${label} must be a canonical physical directory.`);
+const requireRealDirectory = (path, label) => {
+  const stats = lstatSync(path);
+  if (!stats.isDirectory() || stats.isSymbolicLink()) {
+    throw new Error(`${label} must be a real, non-symlink directory.`);
   }
-  return stats;
-};
-
-const requireCanonicalOutputPath = (outputDirectory) => {
-  const resolved = resolve(outputDirectory);
-  if (outputDirectory !== resolved) {
-    throw new Error(
-      "The release artifact output must be an absolute normalized path.",
-    );
-  }
-  requireCanonicalDirectory(
-    dirname(outputDirectory),
-    "The release artifact output parent",
-  );
-};
-
-const artifactNamesFor = (version, platform, arch) => {
-  const prefix = `SORA-Wallet-${version}`;
-  if (platform === "mac" && (arch === "x64" || arch === "arm64")) {
-    return [`${prefix}-mac-${arch}.dmg`, `${prefix}-mac-${arch}.zip`];
-  }
-  if (platform === "win" && arch === "x64") {
-    return [`${prefix}-win-x64.exe`, `${prefix}-win-x64.zip`];
-  }
-  if (platform === "linux" && arch === "x64") {
-    return [
-      `${prefix}-linux-x64.AppImage`,
-      `${prefix}-linux-x64.deb`,
-      `${prefix}-linux-x64.rpm`,
-    ];
-  }
-  throw new Error(
-    `Unsupported first-release artifact target ${platform}/${arch ?? "unspecified"}.`,
-  );
-};
-
-export const expectedReleaseArtifactNames = ({ version, platform, arch }) => {
-  if (!VERSION_PATTERN.test(version)) {
-    throw new Error(`Invalid release version ${version}.`);
-  }
-  if (platform === "all") {
-    return [
-      ...artifactNamesFor(version, "mac", "x64"),
-      ...artifactNamesFor(version, "mac", "arm64"),
-      ...artifactNamesFor(version, "win", "x64"),
-      ...artifactNamesFor(version, "linux", "x64"),
-    ].toSorted();
-  }
-  return artifactNamesFor(version, platform, arch).toSorted();
-};
-
-export const validateReleaseArtifactInventory = ({
-  sourceDirectory,
-  version,
-  platform,
-  arch,
-}) => {
-  requireCanonicalDirectory(sourceDirectory, "The release artifact source");
-  const expected = expectedReleaseArtifactNames({ version, platform, arch });
-  const expectedSet = new Set(expected);
-  const directoryEntries = readdirSync(sourceDirectory);
-  const actual = (
-    platform === "all"
-      ? directoryEntries
-      : directoryEntries.filter((name) => RELEASE_ARTIFACT_PATTERN.test(name))
-  ).toSorted();
-
-  if (
-    actual.length !== expected.length ||
-    actual.some((name, index) => name !== expected[index])
-  ) {
-    throw new Error(
-      `Release artifact inventory mismatch: expected ${expected.join(
-        ", ",
-      )}; found ${actual.join(", ") || "nothing"}.`,
-    );
-  }
-
-  for (const name of actual) {
-    if (!expectedSet.has(name)) {
-      throw new Error(`Unexpected release artifact ${name}.`);
-    }
-    const path = resolve(sourceDirectory, name);
-    const stats = lstatSync(path);
-    if (
-      !stats.isFile() ||
-      stats.isSymbolicLink() ||
-      stats.nlink !== 1 ||
-      stats.size === 0 ||
-      realpathSync.native(path) !== path
-    ) {
-      throw new Error(
-        `Release artifact ${name} must be one non-empty canonical physical file.`,
-      );
-    }
-  }
-  return expected;
 };
 
 export const collectReleaseArtifacts = ({
-  sourceDirectory,
-  outputDirectory,
-  version,
   platform,
   arch,
+  version,
+  sourceDirectory,
+  targetDirectory,
 }) => {
-  requireCanonicalOutputPath(outputDirectory);
-  if (sourceDirectory === outputDirectory) {
+  const expectedSuffixes = PLATFORM_SUFFIXES[platform];
+  if (!expectedSuffixes) {
+    throw new Error(`Unsupported release platform: ${String(platform)}`);
+  }
+  if (!PLATFORM_ARCHITECTURES[platform].has(arch)) {
     throw new Error(
-      "The release artifact source and output directories must be distinct.",
+      `Unsupported release architecture for ${platform}: ${String(arch)}`,
     );
   }
-  const names = validateReleaseArtifactInventory({
-    arch,
-    platform,
-    sourceDirectory,
-    version,
-  });
-  mkdirSync(outputDirectory, { recursive: false });
-  for (const name of names) {
-    copyFileSync(
-      resolve(sourceDirectory, name),
-      resolve(outputDirectory, name),
-      constants.COPYFILE_EXCL,
+  if (typeof version !== "string" || !SEMVER_PATTERN.test(version)) {
+    throw new Error(`Invalid release version: ${String(version)}`);
+  }
+  const source = resolve(sourceDirectory);
+  const target = resolve(targetDirectory);
+  if (source === target) {
+    throw new Error(
+      "Release source and artifact output directories must differ.",
     );
   }
-  validateReleaseArtifactInventory({
-    arch,
-    platform,
-    sourceDirectory: outputDirectory,
-    version,
-  });
-  return names;
-};
-
-const readOption = (name) => {
-  const index = process.argv.indexOf(name);
-  if (index < 0 || !process.argv[index + 1]) {
-    throw new Error(`${name} is required.`);
+  requireRealDirectory(source, "Release source directory");
+  if (existsSync(target)) {
+    requireRealDirectory(target, "Artifact output directory");
+    if (readdirSync(target).length !== 0) {
+      throw new Error("Artifact output directory must start empty.");
+    }
+  } else {
+    mkdirSync(target, { recursive: true });
   }
-  return process.argv[index + 1];
-};
 
-const runCli = () => {
-  const sourceDirectory = resolve(readOption("--input"));
-  const version = readOption("--version");
-  const platform = readOption("--platform");
-  const arch = platform === "all" ? undefined : readOption("--arch");
-  if (process.argv.includes("--validate-only")) {
-    const names = validateReleaseArtifactInventory({
-      arch,
-      platform,
-      sourceDirectory,
-      version,
-    });
-    process.stdout.write(`${names.join("\n")}\n`);
-    return;
+  const files = readdirSync(source, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && !entry.isSymbolicLink())
+    .map((entry) => entry.name);
+  const recognized = files.filter((name) =>
+    [...ALL_SUFFIXES].some((suffix) => name.endsWith(suffix)),
+  );
+  const selected = expectedSuffixes.map(
+    (suffix) => `SORA-Wallet-${version}-${platform}-${arch}${suffix}`,
+  );
+  const missing = selected.filter((name) => !recognized.includes(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `Release platform ${platform}/${arch} is missing exact artifacts: ${missing.join(", ")}.`,
+    );
   }
-  const outputDirectory = resolve(readOption("--output"));
-  const names = collectReleaseArtifacts({
-    arch,
-    outputDirectory,
-    platform,
-    sourceDirectory,
-    version,
-  });
-  process.stdout.write(`${names.join("\n")}\n`);
+  const unexpected = recognized.filter((name) => !selected.includes(name));
+  if (unexpected.length > 0) {
+    throw new Error(
+      `Release platform ${platform} produced unexpected distributables: ${unexpected.join(", ")}.`,
+    );
+  }
+  for (const name of selected) {
+    copyFileSync(resolve(source, name), resolve(target, name));
+  }
+  return selected;
 };
 
-if (
-  process.argv[1] &&
-  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
-  runCli();
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const platformIndex = process.argv.indexOf("--platform");
+  const platform = platformIndex >= 0 ? process.argv[platformIndex + 1] : "";
+  const archIndex = process.argv.indexOf("--arch");
+  const arch = archIndex >= 0 ? process.argv[archIndex + 1] : "";
+  const packageJson = JSON.parse(
+    readFileSync(resolve(SCRIPT_DIRECTORY, "../package.json"), "utf8"),
+  );
+  const selected = collectReleaseArtifacts({
+    platform,
+    arch,
+    version: packageJson.version,
+    sourceDirectory: resolve(process.cwd(), "release"),
+    targetDirectory: resolve(process.cwd(), "artifact-output"),
+  });
+  console.info(
+    `Collected ${selected.length} exact ${platform}/${arch} artifacts for ${packageJson.version}.`,
+  );
 }

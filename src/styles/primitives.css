@@ -212,7 +212,7 @@ select:hover:not(:disabled) {
   border-color: var(--color-border-strong);
   box-shadow:
     var(--shadow-inset),
-    0 0 0 1px color-mix(in srgb, var(--gi-rim-light) 42%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--gi-rim) 42%, transparent);
 }
 
 input:focus,
@@ -268,7 +268,8 @@ label {
 .form-grid,
 .wizard-form-grid,
 .subscription-form-grid,
-.soracloud-form {
+.soracloud-form,
+.sccp-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4);
@@ -278,7 +279,8 @@ label {
 .form-grid > .ui-field,
 .wizard-form-grid > label,
 .subscription-form-grid > label,
-.soracloud-form label {
+.soracloud-form label,
+.sccp-field {
   min-width: 0;
   display: grid;
   gap: 7px;
@@ -722,7 +724,9 @@ button.card:active:not(:disabled),
 }
 
 .ui-segmented,
-.kaigi-mode-toggle {
+.payment-mode-toggle,
+.sccp-direction-tabs,
+.sccp-route-toggle {
   width: fit-content;
   padding: 4px;
   display: inline-grid;
@@ -736,7 +740,9 @@ button.card:active:not(:disabled),
 }
 
 .ui-segmented-option,
-.kaigi-mode-toggle button {
+.payment-mode-toggle button,
+.sccp-direction-tabs button,
+.sccp-route-toggle button {
   min-height: 44px;
   padding: 7px 13px;
   border: 0;
@@ -747,7 +753,9 @@ button.card:active:not(:disabled),
 }
 
 .ui-segmented-option:hover:not(:disabled),
-.kaigi-mode-toggle button:hover:not(:disabled) {
+.payment-mode-toggle button:hover:not(:disabled),
+.sccp-direction-tabs button:hover:not(:disabled),
+.sccp-route-toggle button:hover:not(:disabled) {
   color: var(--color-text);
   background: var(--color-surface-soft);
   box-shadow: var(--shadow-hover);
@@ -755,8 +763,10 @@ button.card:active:not(:disabled),
 }
 
 .ui-segmented-option.active,
-.kaigi-mode-toggle button.active {
-  color: var(--color-accent);
+.payment-mode-toggle button.active,
+.sccp-direction-tabs button.active,
+.sccp-route-toggle button.active {
+  color: var(--color-accent-strong);
   background: color-mix(
     in srgb,
     var(--color-accent-soft) 44%,
@@ -1106,7 +1116,8 @@ button.card:active:not(:disabled),
   .form-grid,
   .wizard-form-grid,
   .subscription-form-grid,
-  .soracloud-form {
+  .soracloud-form,
+  .sccp-form {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1132,7 +1143,9 @@ button.card:active:not(:disabled),
   }
 
   .ui-segmented,
-  .kaigi-mode-toggle {
+  .payment-mode-toggle,
+  .sccp-direction-tabs,
+  .sccp-route-toggle {
     width: 100%;
     grid-auto-columns: minmax(0, 1fr);
   }
@@ -1176,7 +1189,9 @@ button.card:active:not(:disabled),
   button.card:hover:not(:disabled),
   .card[role="button"]:hover,
   .ui-segmented-option:hover:not(:disabled),
-  .kaigi-mode-toggle button:hover:not(:disabled) {
+  .payment-mode-toggle button:hover:not(:disabled),
+  .sccp-direction-tabs button:hover:not(:disabled),
+  .sccp-route-toggle button:hover:not(:disabled) {
     transform: none;
   }
 }

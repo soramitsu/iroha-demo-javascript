@@ -1,107 +1,52 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { AccountAddress } from "@iroha/iroha-js/address";
+import { accountAddressBridge } from "./helpers/accountAddressBridge";
 import {
-  deriveAccountAddressView,
-  normalizeCanonicalAccountIdLiteral,
-} from "../electron/accountAddress";
-import {
-  SESSION_SCHEMA,
   SESSION_STORAGE_KEY,
-  SESSION_VERSION,
+  SESSION_STORAGE_SCHEMA,
   useSessionStore,
 } from "@/stores/session";
 import {
   DEFAULT_CHAIN_PRESET,
   MINAMOTO_CHAIN_PRESET,
-  TAIRA_CHAIN_PRESET,
 } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 
-const ALICE_PUBLIC_KEY_HEX =
-  "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737";
-const BOB_PUBLIC_KEY_HEX =
-  "a09aa5f47a6759802ff955f8dc2d2a14a5c99d23be97f864127ff9383455a4f0";
-const accountIdFor = (publicKeyHex: string, networkPrefix: number) =>
-  AccountAddress.fromAccount({
-    publicKey: Uint8Array.from(
-      publicKeyHex.match(/.{2}/gu)!.map((byte) => Number.parseInt(byte, 16)),
-    ),
-  }).toI105(networkPrefix);
-const ALICE_ACCOUNT_ID = accountIdFor(ALICE_PUBLIC_KEY_HEX, 369);
-const BOB_ACCOUNT_ID = accountIdFor(BOB_PUBLIC_KEY_HEX, 369);
-
-const persistedAccount = (overrides: Record<string, unknown> = {}) => ({
-  displayName: "Alice",
-  domain: "default",
-  accountId: ALICE_ACCOUNT_ID,
-  publicKeyHex: ALICE_PUBLIC_KEY_HEX,
-  signingAlgorithm: "ed25519",
-  hasStoredSecret: true,
-  localOnly: false,
-  ...overrides,
-});
-
-const persistedSession = (overrides: Record<string, unknown> = {}) => ({
-  schema: SESSION_SCHEMA,
-  version: SESSION_VERSION,
-  connection: {
-    toriiUrl: "https://torii.example",
-    chainId: "chain",
-    assetDefinitionId: "61CtjvNd9T3THAR65GsMVHr82Bjc",
-    networkPrefix: 369,
+vi.mock("@iroha/iroha-js/browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@iroha/iroha-js/browser")>()),
+  AccountAddress: {
+    fromAccount: () => {
+      throw new Error("Native binding is unavailable in the renderer.");
+    },
+    parseEncoded: () => {
+      throw new Error("Native binding is unavailable in the renderer.");
+    },
   },
-  authority: {
-    accountId: "",
+}));
+
+const ALICE_PUBLIC_KEY =
+  "8A88E3DD7409F195FD52DB2D3CBA5D72CA6709BF1D94121BF3748801B40F6F5C";
+const BOB_PUBLIC_KEY =
+  "8139770EA87D175F56A35466C34C7ECCCB8D8A91B4EE37A25DF60F5B8FC9B394";
+const accountIdFor = (publicKeyHex: string) =>
+  accountAddressBridge.deriveAccountAddress({
+    publicKeyHex,
     signingAlgorithm: "ed25519",
-    hasStoredSecret: false,
-  },
-  accounts: [persistedAccount()],
-  activeAccountId: ALICE_ACCOUNT_ID,
-  ...overrides,
-});
-
+    networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+  }).accountId;
+const ALICE_ACCOUNT_ID = accountIdFor(ALICE_PUBLIC_KEY);
+const BOB_ACCOUNT_ID = accountIdFor(BOB_PUBLIC_KEY);
 const snapshot = () =>
-  JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}") as Record<
-    string,
-    unknown
-  >;
+  JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
 
-const hydrateRaw = async (raw: string) => {
-  localStorage.setItem(SESSION_STORAGE_KEY, raw);
-  const store = useSessionStore();
-  vi.spyOn(store, "syncStoredSecrets").mockResolvedValue(undefined);
-  await store.hydrate();
-  return store;
-};
-
-const hydratePayload = (payload: unknown) =>
-  hydrateRaw(JSON.stringify(payload));
-
-describe("session store", () => {
+describe("session store v1", () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
     localStorage.clear();
-    delete (window as { iroha?: unknown }).iroha;
-    (window as unknown as { iroha: unknown }).iroha = {
-      deriveAccountAddress: deriveAccountAddressView,
-      validateCanonicalAccountId: ({
-        accountId,
-        networkPrefix,
-      }: {
-        accountId: string;
-        networkPrefix: number;
-      }) =>
-        normalizeCanonicalAccountIdLiteral(
-          accountId,
-          "accountId",
-          networkPrefix,
-        ),
-    };
+    (window as { iroha?: unknown }).iroha = { ...accountAddressBridge };
     setActivePinia(createPinia());
   });
 
-  it("initialises with defaults", () => {
+  it("initializes with the exact default chain and NetworkId", () => {
     const store = useSessionStore();
 
     expect(store.connection).toEqual(DEFAULT_CHAIN_PRESET.connection);
@@ -110,319 +55,27 @@ describe("session store", () => {
     expect(store.hasAccount).toBe(false);
   });
 
-  it("persists one explicit public-session DTO without secrets or runtime state", () => {
+  it("skips secure-vault IPC when there are no saved account identities", async () => {
+    const isSecureVaultAvailable = vi.fn(async () => true);
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable,
+    };
+    const store = useSessionStore();
+
+    await store.syncStoredSecrets();
+
+    expect(store.secretsHydrated).toBe(true);
+    expect(isSecureVaultAvailable).not.toHaveBeenCalled();
+  });
+
+  it("persists canonical accounts without renderer-held secrets", () => {
     const store = useSessionStore();
     store.addAccount({
       displayName: "Alice",
       domain: "default",
       accountId: ALICE_ACCOUNT_ID,
-      publicKeyHex: ALICE_PUBLIC_KEY_HEX,
-      hasStoredSecret: true,
-      localOnly: false,
-    });
-    store.updateAuthority({
-      accountId: BOB_ACCOUNT_ID,
-      hasStoredSecret: true,
-    });
-
-    store.persistState();
-
-    const persisted = snapshot();
-    expect(Object.keys(persisted).sort()).toEqual(
-      [
-        "schema",
-        "version",
-        "connection",
-        "authority",
-        "accounts",
-        "activeAccountId",
-      ].sort(),
-    );
-    expect(persisted.schema).toBe(SESSION_SCHEMA);
-    expect(persisted.version).toBe(SESSION_VERSION);
-    expect(persisted).not.toHaveProperty("hydrated");
-    expect(persisted).not.toHaveProperty("customChains");
-    expect(persisted.authority).toEqual({
-      accountId: BOB_ACCOUNT_ID,
-      signingAlgorithm: "ed25519",
-      hasStoredSecret: true,
-    });
-    expect(persisted.accounts).toEqual([
-      {
-        displayName: "Alice",
-        domain: "default",
-        accountId: ALICE_ACCOUNT_ID,
-        publicKeyHex: ALICE_PUBLIC_KEY_HEX,
-        signingAlgorithm: "ed25519",
-        hasStoredSecret: true,
-        localOnly: false,
-      },
-    ]);
-    expect(JSON.stringify(store.$state)).not.toContain("privateKeyHex");
-    expect(JSON.stringify(persisted)).not.toContain("privateKeyHex");
-  });
-
-  it("rejects private keys at the session-state boundary", () => {
-    const store = useSessionStore();
-
-    expect(() =>
-      store.addAccount({
-        displayName: "Alice",
-        domain: "default",
-        accountId: ALICE_ACCOUNT_ID,
-        publicKeyHex: ALICE_PUBLIC_KEY_HEX,
-        privateKeyHex: "cd".repeat(32),
-        hasStoredSecret: true,
-        localOnly: false,
-      }),
-    ).toThrow("Session account must not include private key material.");
-    expect(() =>
-      store.updateAuthority({
-        accountId: BOB_ACCOUNT_ID,
-        privateKeyHex: "ef".repeat(32),
-        hasStoredSecret: true,
-      } as never),
-    ).toThrow("Session authority must not include private key material.");
-    expect(store.accounts).toEqual([]);
-    expect(JSON.stringify(store.$state)).not.toContain("cd".repeat(32));
-    expect(JSON.stringify(store.$state)).not.toContain("ef".repeat(32));
-  });
-
-  it("hydrates the exact current DTO without rewriting account identifiers", async () => {
-    const payload = persistedSession();
-
-    const store = await hydratePayload(payload);
-
-    expect(store.connection).toEqual(payload.connection);
-    expect(store.accounts).toHaveLength(1);
-    expect(store.accounts[0]?.accountId).toBe(ALICE_ACCOUNT_ID);
-    expect(store.accounts[0]?.i105AccountId).toBe(ALICE_ACCOUNT_ID);
-    expect(store.activeAccountId).toBe(ALICE_ACCOUNT_ID);
-    expect(store.activeAccount?.hasStoredSecret).toBe(true);
-    expect(store.activeAccount).not.toHaveProperty("privateKeyHex");
-  });
-
-  it("rejects saved accounts when the native address bridge is unavailable", async () => {
-    delete (window as { iroha?: unknown }).iroha;
-    const store = await hydratePayload(persistedSession());
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it("rejects a saved account that is not bound to its public key", async () => {
-    const store = await hydratePayload(
-      persistedSession({
-        accounts: [persistedAccount({ publicKeyHex: BOB_PUBLIC_KEY_HEX })],
-      }),
-    );
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it("rejects an account literal for a different network prefix", async () => {
-    const accountId = accountIdFor(ALICE_PUBLIC_KEY_HEX, 753);
-    const store = await hydratePayload(
-      persistedSession({
-        accounts: [persistedAccount({ accountId })],
-        activeAccountId: accountId,
-      }),
-    );
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it("accepts an empty account set only with a null active account", async () => {
-    const store = await hydratePayload(
-      persistedSession({ accounts: [], activeAccountId: null }),
-    );
-
-    expect(store.accounts).toEqual([]);
-    expect(store.activeAccountId).toBeNull();
-  });
-
-  it.each([
-    ["an unversioned payload", { connection: persistedSession().connection }],
-    ["a different schema", persistedSession({ schema: "other-session" })],
-    ["a different version", persistedSession({ version: 2 })],
-    [
-      "a legacy user field",
-      { ...persistedSession(), user: persistedAccount() },
-    ],
-    ["an unknown root field", { ...persistedSession(), unknown: true }],
-    [
-      "a missing root field",
-      (() => {
-        const payload = persistedSession();
-        delete (payload as { authority?: unknown }).authority;
-        return payload;
-      })(),
-    ],
-  ])("rejects %s as a whole", async (_label, payload) => {
-    const store = await hydratePayload(payload);
-
-    expect(store.connection).toEqual(DEFAULT_CHAIN_PRESET.connection);
-    expect(store.accounts).toEqual([]);
-    expect(store.activeAccountId).toBeNull();
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it("rejects duplicate JSON object keys before parsing", async () => {
-    const raw = JSON.stringify(persistedSession()).replace(
-      `"version":${SESSION_VERSION}`,
-      `"version":${SESSION_VERSION},"version":${SESSION_VERSION}`,
-    );
-    const store = await hydrateRaw(raw);
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it("rejects duplicate nested JSON object keys before parsing", async () => {
-    const raw = JSON.stringify(persistedSession()).replace(
-      '"displayName":"Alice"',
-      '"displayName":"Alice","displayName":"Mallory"',
-    );
-    const store = await hydrateRaw(raw);
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it("rejects an oversized saved session before JSON parsing", async () => {
-    const store = await hydrateRaw(" ".repeat(1_048_577));
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it.each([
-    [
-      "connection extras",
-      persistedSession({
-        connection: {
-          ...persistedSession().connection,
-          endpoint: "https://legacy.example",
-        },
-      }),
-    ],
-    [
-      "authority secrets",
-      persistedSession({
-        authority: {
-          ...persistedSession().authority,
-          privateKeyHex: "",
-        },
-      }),
-    ],
-    [
-      "account secrets",
-      persistedSession({
-        accounts: [persistedAccount({ privateKeyHex: "" })],
-      }),
-    ],
-    [
-      "legacy account fields",
-      persistedSession({
-        accounts: [persistedAccount({ ih58: "legacy" })],
-      }),
-    ],
-    [
-      "missing account fields",
-      persistedSession({
-        accounts: [
-          (() => {
-            const account = persistedAccount();
-            delete (account as { localOnly?: unknown }).localOnly;
-            return account;
-          })(),
-        ],
-      }),
-    ],
-  ])("rejects exact-shape violation: %s", async (_label, payload) => {
-    const store = await hydratePayload(payload);
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it.each([
-    ["string network prefix", { networkPrefix: "369" }],
-    ["fractional network prefix", { networkPrefix: 369.5 }],
-    ["noncanonical endpoint", { toriiUrl: "https://torii.example/" }],
-    ["empty chain ID", { chainId: "" }],
-    ["retired asset alias", { assetDefinitionId: "xor#universal" }],
-    [
-      "invalid asset checksum",
-      { assetDefinitionId: "4Zust3cNxsgov3757wxRW7DtR8n6" },
-    ],
-  ])("rejects invalid connection type/value: %s", async (_label, change) => {
-    const store = await hydratePayload(
-      persistedSession({
-        connection: { ...persistedSession().connection, ...change },
-      }),
-    );
-
-    expect(store.connection).toEqual(DEFAULT_CHAIN_PRESET.connection);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it.each([
-    ["legacy account ID", { accountId: "alice@wonderland" }],
-    ["noncanonical account ID", { accountId: ` ${ALICE_ACCOUNT_ID}` }],
-    ["wrong boolean type", { localOnly: 0 }],
-    ["noncanonical signing algorithm", { signingAlgorithm: " Ed25519 " }],
-    ["missing public key", { publicKeyHex: "" }],
-  ])("rejects invalid account type/value: %s", async (_label, change) => {
-    const account = persistedAccount(change);
-    const store = await hydratePayload(
-      persistedSession({
-        accounts: [account],
-        activeAccountId: account.accountId,
-      }),
-    );
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it("rejects duplicate account IDs instead of merging them", async () => {
-    const store = await hydratePayload(
-      persistedSession({
-        accounts: [persistedAccount(), persistedAccount({ displayName: "B" })],
-      }),
-    );
-
-    expect(store.accounts).toEqual([]);
-    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-  });
-
-  it.each([
-    ["missing", null],
-    ["unknown", BOB_ACCOUNT_ID],
-    ["wrong type", 42],
-  ])(
-    "rejects a %s active-account selector without falling back",
-    async (_label, id) => {
-      const store = await hydratePayload(
-        persistedSession({ activeAccountId: id }),
-      );
-
-      expect(store.accounts).toEqual([]);
-      expect(store.activeAccountId).toBeNull();
-      expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
-    },
-  );
-
-  it("adds, updates, and switches accounts at runtime", () => {
-    const store = useSessionStore();
-    store.addAccount({
-      displayName: "Alice",
-      domain: "default",
-      accountId: ALICE_ACCOUNT_ID,
-      publicKeyHex: ALICE_PUBLIC_KEY_HEX,
+      publicKeyHex: ALICE_PUBLIC_KEY,
       hasStoredSecret: true,
       localOnly: false,
     });
@@ -430,116 +83,395 @@ describe("session store", () => {
       displayName: "Bob",
       domain: "default",
       accountId: BOB_ACCOUNT_ID,
-      publicKeyHex: BOB_PUBLIC_KEY_HEX,
+      publicKeyHex: BOB_PUBLIC_KEY,
       hasStoredSecret: true,
       localOnly: true,
     });
-
     store.setActiveAccount(ALICE_ACCOUNT_ID);
-    store.updateActiveAccount({ displayName: "Renamed" });
+    store.updateAuthority({
+      accountId: ALICE_ACCOUNT_ID,
+      hasStoredSecret: true,
+    });
+    store.persistState();
 
-    expect(store.accounts).toHaveLength(2);
-    expect(store.activeAccount?.displayName).toBe("Renamed");
+    expect(store.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
     expect(store.hasAccount).toBe(true);
+    expect(snapshot()).toMatchObject({
+      schema: SESSION_STORAGE_SCHEMA,
+      activeAccountId: ALICE_ACCOUNT_ID,
+      accounts: [
+        { accountId: ALICE_ACCOUNT_ID },
+        { accountId: BOB_ACCOUNT_ID },
+      ],
+      authority: { accountId: ALICE_ACCOUNT_ID },
+    });
+    expect(JSON.stringify(snapshot())).not.toContain("privateKeyHex");
   });
 
-  it("keeps current endpoint and preset update behavior", () => {
+  it("derives and rehydrates through preload when browser address operations are unavailable", async () => {
+    const derive = vi.spyOn(window.iroha, "deriveAccountAddress");
+    const normalize = vi.spyOn(window.iroha, "normalizeAccountId");
     const store = useSessionStore();
-    store.updateConnection({
-      toriiUrl: " http://127.0.0.1:8080/ ",
-      chainId: "custom-chain",
-      networkPrefix: 99,
+    store.addAccount({
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+      hasStoredSecret: true,
     });
-    expect(store.connection.toriiUrl).toBe("http://127.0.0.1:8080");
+    store.persistState();
 
-    store.updateConnection({
-      toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
+    setActivePinia(createPinia());
+    const restored = useSessionStore();
+    await restored.hydrate();
+
+    expect(restored.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(restored.accounts).toHaveLength(1);
+    expect(derive).toHaveBeenCalledWith({
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+      networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
     });
+    expect(normalize).toHaveBeenCalledWith({
+      accountId: ALICE_ACCOUNT_ID,
+      networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+    });
+  });
+
+  it("keeps the selected identity when its network prefix changes through preload", () => {
+    const store = useSessionStore();
+    store.addAccount({
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+    });
+    store.updateAuthority({ accountId: ALICE_ACCOUNT_ID });
+    const nextPrefix = 753;
+    const expected = accountAddressBridge.deriveAccountAddress({
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      networkPrefix: nextPrefix,
+      signingAlgorithm: "ed25519",
+    }).accountId;
+
+    expect(store.syncChainNetworkPrefix(nextPrefix)).toBe(true);
+
+    expect(store.activeAccount?.accountId).toBe(expected);
+    expect(store.authority.accountId).toBe(expected);
+    expect(store.accounts).toHaveLength(1);
+  });
+
+  it("does not insert an empty account when preload cannot derive its identity", () => {
+    const store = useSessionStore();
+    vi.spyOn(window.iroha, "deriveAccountAddress").mockImplementation(() => {
+      throw new Error("Native address admission failed.");
+    });
+
+    expect(() =>
+      store.addAccount({
+        accountId: ALICE_ACCOUNT_ID,
+        publicKeyHex: ALICE_PUBLIC_KEY,
+      }),
+    ).toThrow("Native address admission failed.");
+
+    expect(store.accounts).toEqual([]);
+    expect(store.activeAccountId).toBeNull();
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it("does not overwrite an active account with an absent or invalid canonical identity", () => {
+    const store = useSessionStore();
+    store.addAccount({
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+    });
+    const original = { ...store.activeAccount };
+
+    for (const accountId of ["", "alice@wonderland", "not-an-account"]) {
+      expect(() =>
+        store.updateActiveAccount({ accountId, publicKeyHex: "" }),
+      ).toThrow("A canonical account identity is required.");
+      expect(store.activeAccount).toEqual(original);
+      expect(store.accounts).toHaveLength(1);
+    }
+  });
+
+  it("rejects an empty derived identity before adding it", () => {
+    const store = useSessionStore();
+    vi.spyOn(window.iroha, "deriveAccountAddress").mockReturnValue({
+      accountId: "",
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+    });
+
+    expect(() => store.addAccount({ publicKeyHex: ALICE_PUBLIC_KEY })).toThrow(
+      "The account identity is not canonical for this network.",
+    );
+    expect(store.accounts).toEqual([]);
+    expect(store.activeAccountId).toBeNull();
+  });
+
+  it("hydrates only the exact v1 schema and NetworkId-bearing connection", async () => {
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        schema: SESSION_STORAGE_SCHEMA,
+        connection: TAIRA_CHAIN_PRESET.connection,
+        authority: {
+          accountId: ALICE_ACCOUNT_ID,
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: true,
+        },
+        accounts: [
+          {
+            displayName: "Alice",
+            domain: "default",
+            accountId: ALICE_ACCOUNT_ID,
+            publicKeyHex: ALICE_PUBLIC_KEY,
+            signingAlgorithm: "ed25519",
+            hasStoredSecret: true,
+            localOnly: false,
+          },
+        ],
+        activeAccountId: ALICE_ACCOUNT_ID,
+      }),
+    );
+
+    const store = useSessionStore();
+    await store.hydrate();
+
     expect(store.connection).toEqual(TAIRA_CHAIN_PRESET.connection);
+    expect(store.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(store.authority.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(store.secretsHydrated).toBe(false);
+    expect(store.hasAccount).toBe(false);
+  });
+
+  it("hydrates local session state without waiting for the secure vault", async () => {
+    const isSecureVaultAvailable = vi.fn(
+      () => new Promise<boolean>(() => undefined),
+    );
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable,
+    };
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        schema: SESSION_STORAGE_SCHEMA,
+        connection: TAIRA_CHAIN_PRESET.connection,
+        authority: {
+          accountId: ALICE_ACCOUNT_ID,
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: true,
+        },
+        accounts: [
+          {
+            displayName: "Alice",
+            domain: "default",
+            accountId: ALICE_ACCOUNT_ID,
+            publicKeyHex: ALICE_PUBLIC_KEY,
+            signingAlgorithm: "ed25519",
+            hasStoredSecret: true,
+            localOnly: false,
+          },
+        ],
+        activeAccountId: ALICE_ACCOUNT_ID,
+      }),
+    );
+
+    const store = useSessionStore();
+    await store.hydrate();
+
+    expect(store.hydrated).toBe(true);
+    expect(store.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(store.hasAccount).toBe(false);
+    expect(isSecureVaultAvailable).not.toHaveBeenCalled();
+  });
+
+  it("rejects secret-bearing session payloads instead of migrating them", async () => {
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        schema: SESSION_STORAGE_SCHEMA,
+        connection: TAIRA_CHAIN_PRESET.connection,
+        authority: {
+          accountId: "",
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: false,
+        },
+        accounts: [
+          {
+            displayName: "Alice",
+            domain: "default",
+            accountId: ALICE_ACCOUNT_ID,
+            publicKeyHex: ALICE_PUBLIC_KEY,
+            signingAlgorithm: "ed25519",
+            privateKeyHex: "11".repeat(32),
+            hasStoredSecret: true,
+            localOnly: false,
+          },
+        ],
+        activeAccountId: ALICE_ACCOUNT_ID,
+      }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const store = useSessionStore();
+    await store.hydrate();
+
+    expect(store.accounts).toEqual([]);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("discards unsupported session schemas instead of migrating them", async () => {
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        connection: TAIRA_CHAIN_PRESET.connection,
+        account: { accountId: ALICE_ACCOUNT_ID },
+      }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const store = useSessionStore();
+    await store.hydrate();
+
+    expect(store.connection).toEqual(DEFAULT_CHAIN_PRESET.connection);
+    expect(store.accounts).toEqual([]);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("rejects current-schema identities that need coercion or remapping", async () => {
+    const current = {
+      schema: SESSION_STORAGE_SCHEMA,
+      connection: TAIRA_CHAIN_PRESET.connection,
+      authority: {
+        accountId: "",
+        signingAlgorithm: "ed25519",
+        hasStoredSecret: false,
+      },
+      accounts: [
+        {
+          displayName: "Alice",
+          domain: "default",
+          accountId: ALICE_ACCOUNT_ID,
+          publicKeyHex: ALICE_PUBLIC_KEY,
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: true,
+          localOnly: false,
+        },
+      ],
+      activeAccountId: ALICE_ACCOUNT_ID,
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    for (const payload of [
+      {
+        ...current,
+        accounts: [{ ...current.accounts[0], accountId: BOB_ACCOUNT_ID }],
+      },
+      {
+        ...current,
+        accounts: [
+          {
+            ...current.accounts[0],
+            publicKeyHex: ALICE_PUBLIC_KEY.toLowerCase(),
+          },
+        ],
+      },
+      {
+        ...current,
+        accounts: [{ ...current.accounts[0], hasStoredSecret: 1 }],
+      },
+      { ...current, activeAccountId: BOB_ACCOUNT_ID },
+    ]) {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+      setActivePinia(createPinia());
+      const store = useSessionStore();
+      await store.hydrate();
+      expect(store.accounts).toEqual([]);
+      expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    }
+    warn.mockRestore();
+  });
+
+  it("selecting a preset endpoint applies its exact chain identity", () => {
+    const store = useSessionStore();
 
     store.updateConnection({
       toriiUrl: MINAMOTO_CHAIN_PRESET.connection.toriiUrl,
-      chainId: "checked-chain",
-      networkPrefix: 42,
     });
-    expect(store.connection.toriiUrl).toBe(
-      MINAMOTO_CHAIN_PRESET.connection.toriiUrl,
-    );
-    expect(store.connection.chainId).toBe("checked-chain");
-    expect(store.connection.networkPrefix).toBe(42);
 
-    store.updateConnection({
-      toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
-    });
-    expect(store.connection).toEqual(TAIRA_CHAIN_PRESET.connection);
+    expect(store.connection).toEqual(MINAMOTO_CHAIN_PRESET.connection);
   });
 
-  it("rejects invalid runtime connection updates without mutating state", () => {
+  it("refreshes secret flags from the secure vault", async () => {
     const store = useSessionStore();
-    const before = { ...store.connection };
-
-    expect(() =>
-      store.updateConnection({
-        toriiUrl: "ftp://not-torii.example",
-        chainId: "custom-chain",
-        networkPrefix: 42,
-      }),
-    ).toThrow("http:// or https://");
-    expect(store.connection).toEqual(before);
-
-    expect(() =>
-      store.updateConnection({
-        toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
-        chainId: 7,
-      } as never),
-    ).toThrow("canonical chain ID");
-    expect(() =>
-      store.updateConnection({ networkPrefix: "369" } as never),
-    ).toThrow("integer network prefix");
-    expect(() =>
-      store.updateConnection({
-        legacyEndpoint: "https://legacy.example",
-      } as never),
-    ).toThrow("unsupported field or shape");
-    expect(store.connection).toEqual(before);
-  });
-
-  it("rejects coercive and exotic runtime account updates", () => {
-    const store = useSessionStore();
-    const base = {
+    store.addAccount({
       displayName: "Alice",
       domain: "default",
       accountId: ALICE_ACCOUNT_ID,
-      publicKeyHex: ALICE_PUBLIC_KEY_HEX,
-      hasStoredSecret: true,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      hasStoredSecret: false,
       localOnly: false,
+    });
+    store.updateAuthority({ accountId: ALICE_ACCOUNT_ID });
+    const listAccountSecretFlags = vi.fn(async () => ({
+      [ALICE_ACCOUNT_ID]: true,
+    }));
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable: vi.fn(async () => true),
+      listAccountSecretFlags,
     };
 
-    expect(() =>
-      store.addAccount({ ...base, hasStoredSecret: "true" } as never),
-    ).toThrow("secret flag must be a boolean");
-    expect(() =>
-      store.addAccount({ ...base, displayName: 42 } as never),
-    ).toThrow("display name must be text");
-    expect(() =>
-      store.addAccount({ ...base, legacyAddress: ALICE_ACCOUNT_ID } as never),
-    ).toThrow("unsupported field or shape");
+    await store.syncStoredSecrets();
 
-    const accessor = { ...base } as Record<string, unknown>;
-    Object.defineProperty(accessor, "displayName", {
-      enumerable: true,
-      get: () => "Mallory",
+    expect(listAccountSecretFlags).toHaveBeenCalledTimes(1);
+    expect(listAccountSecretFlags).toHaveBeenCalledWith({
+      accountIds: [ALICE_ACCOUNT_ID],
     });
-    expect(() => store.addAccount(accessor)).toThrow("defined data fields");
-    expect(store.accounts).toEqual([]);
+    expect(store.activeAccount?.hasStoredSecret).toBe(true);
+    expect(store.authority.hasStoredSecret).toBe(true);
+    expect(store.secretsHydrated).toBe(true);
+    expect(store.hasAccount).toBe(true);
+    expect(snapshot().connection.networkId).toBe(
+      DEFAULT_CHAIN_PRESET.connection.networkId,
+    );
   });
 
-  it("rejects invalid runtime authority flags", () => {
+  it("deduplicates concurrent vault synchronization", async () => {
     const store = useSessionStore();
+    store.addAccount({
+      displayName: "Alice",
+      domain: "default",
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      hasStoredSecret: false,
+      localOnly: false,
+    });
+    let resolveFlags: ((flags: Record<string, boolean>) => void) | undefined;
+    const listAccountSecretFlags = vi.fn(
+      () =>
+        new Promise<Record<string, boolean>>((resolve) => {
+          resolveFlags = resolve;
+        }),
+    );
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable: vi.fn(async () => true),
+      listAccountSecretFlags,
+    };
 
-    expect(() =>
-      store.updateAuthority({ hasStoredSecret: 1 } as never),
-    ).toThrow("secret flag must be a boolean");
-    expect(store.authority.hasStoredSecret).toBe(false);
+    const first = store.syncStoredSecrets();
+    const second = store.syncStoredSecrets();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(listAccountSecretFlags).toHaveBeenCalledTimes(1);
+    resolveFlags?.({ [ALICE_ACCOUNT_ID]: true });
+    await Promise.all([first, second]);
+    expect(store.activeAccount?.hasStoredSecret).toBe(true);
   });
 });

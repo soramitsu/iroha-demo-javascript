@@ -17,9 +17,14 @@ const decodeFromConstraints = vi.fn();
 const decodeFromCanvas = vi.fn(() => ({
   getText: () => "screen-payload",
 }));
+const constructReader = vi.fn();
 
 vi.mock("@zxing/browser", () => {
   class MockReader {
+    constructor() {
+      constructReader();
+    }
+
     decodeFromImageUrl = decodeFromImageUrl;
     decodeFromConstraints = decodeFromConstraints;
     decodeFromCanvas = decodeFromCanvas;
@@ -32,6 +37,7 @@ describe("useQrScanner hook", () => {
     decodeFromImageUrl.mockClear();
     decodeFromConstraints.mockClear();
     decodeFromCanvas.mockClear();
+    constructReader.mockClear();
     decodeFromConstraints.mockImplementation(
       async (_device: unknown, _video: unknown, cb: any) => {
         cb({ getText: () => "cam-payload" }, undefined);
@@ -61,11 +67,13 @@ describe("useQrScanner hook", () => {
 
     const scanner = scannerRef.value;
     if (!scanner) throw new Error("scanner not initialised");
+    expect(constructReader).not.toHaveBeenCalled();
 
     const file = new File(["data"], "qr.png", { type: "image/png" });
     const event = { target: { files: [file], value: "" } } as unknown as Event;
     await scanner.decodeFile(event);
     expect(onDecoded).toHaveBeenCalledWith("img-payload");
+    expect(constructReader).toHaveBeenCalledTimes(1);
 
     await scanner.start();
     expect(onDecoded).toHaveBeenCalledWith("cam-payload");
@@ -81,6 +89,40 @@ describe("useQrScanner hook", () => {
       expect.any(HTMLVideoElement),
       expect.any(Function),
     );
+    expect(constructReader).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares one lazy reader across concurrent scan requests", async () => {
+    const scannerRef = ref<ReturnType<typeof useQrScanner> | null>(null);
+
+    mount(
+      defineComponent({
+        setup() {
+          const scanner = useQrScanner(vi.fn());
+          scannerRef.value = scanner;
+          return () => null;
+        },
+      }),
+    );
+
+    const scanner = scannerRef.value;
+    if (!scanner) throw new Error("scanner not initialised");
+
+    const createEvent = (name: string) =>
+      ({
+        target: {
+          files: [new File([name], name, { type: "image/png" })],
+          value: "",
+        },
+      }) as unknown as Event;
+
+    await Promise.all([
+      scanner.decodeFile(createEvent("first.png")),
+      scanner.decodeFile(createEvent("second.png")),
+    ]);
+
+    expect(constructReader).toHaveBeenCalledTimes(1);
+    expect(decodeFromImageUrl).toHaveBeenCalledTimes(2);
   });
 
   it.each([

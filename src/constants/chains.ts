@@ -9,9 +9,15 @@ export type ChainPreset = {
 };
 
 export const SORA_XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
-export const MINAMOTO_CHAIN_ID = "00000000-0000-0000-0000-000000000000";
-export const TAIRA_CHAIN_ID = "fc56984b-2be7-431d-840e-21514d1883f0";
-export const TAIRA_NETWORK_PREFIX = 369;
+import {
+  TAIRA_CHAIN_ID,
+  TAIRA_NETWORK_PREFIX,
+  MINAMOTO_CHAIN_ID,
+  TAIRA_TORII_URL,
+  MINAMOTO_TORII_URL,
+  MINAMOTO_NETWORK_PREFIX,
+} from "../utils/firstReleaseNetworkIdentity";
+export { TAIRA_CHAIN_ID, TAIRA_NETWORK_PREFIX, MINAMOTO_CHAIN_ID };
 export const MINAMOTO_EXPLORER_URL = "https://minamoto-explorer.sora.org";
 export const TAIRA_EXPLORER_URL = "https://taira-explorer.sora.org";
 
@@ -21,8 +27,9 @@ export const TAIRA_CHAIN_PRESET: ChainPreset = {
   description: "Public TAIRA testnet profile.",
   explorerUrl: TAIRA_EXPLORER_URL,
   connection: {
-    toriiUrl: "https://taira.sora.org",
+    toriiUrl: TAIRA_TORII_URL,
     chainId: TAIRA_CHAIN_ID,
+    networkId: "",
     assetDefinitionId: "",
     networkPrefix: TAIRA_NETWORK_PREFIX,
   },
@@ -34,10 +41,11 @@ export const MINAMOTO_CHAIN_PRESET: ChainPreset = {
   description: "SORA Nexus mainnet profile.",
   explorerUrl: MINAMOTO_EXPLORER_URL,
   connection: {
-    toriiUrl: "https://minamoto.sora.org",
+    toriiUrl: MINAMOTO_TORII_URL,
     chainId: MINAMOTO_CHAIN_ID,
+    networkId: "",
     assetDefinitionId: SORA_XOR_ASSET_DEFINITION_ID,
-    networkPrefix: 753,
+    networkPrefix: MINAMOTO_NETWORK_PREFIX,
   },
 };
 
@@ -45,6 +53,13 @@ export const CHAIN_PRESETS: ChainPreset[] = [
   TAIRA_CHAIN_PRESET,
   MINAMOTO_CHAIN_PRESET,
 ];
+
+export const CHAIN_PRESET_I18N_KEYS = [
+  "TAIRA Testnet",
+  "Public TAIRA testnet profile.",
+  "MINAMOTO Mainnet",
+  "SORA Nexus mainnet profile.",
+] as const;
 
 const envString = (key: string): string | null => {
   const value = import.meta.env[key];
@@ -73,6 +88,9 @@ export const DEFAULT_CHAIN_PRESET: ChainPreset = {
       envString("VITE_DEFAULT_TORII_URL") ?? defaultPreset.connection.toriiUrl,
     chainId:
       envString("VITE_DEFAULT_CHAIN_ID") ?? defaultPreset.connection.chainId,
+    networkId:
+      envString("VITE_DEFAULT_NETWORK_ID") ??
+      defaultPreset.connection.networkId,
     assetDefinitionId:
       envString("VITE_DEFAULT_ASSET_DEFINITION_ID") ??
       defaultPreset.connection.assetDefinitionId,

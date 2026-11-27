@@ -1,177 +1,187 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  confirmGovernanceAction,
+  deriveAccountFromRecoveryPhrase,
+  deriveAccountAddress,
+  normalizeAccountId,
   fetchAccountAssets,
-  getChainMetadata,
-  getGovernanceCurrentValidationFeePolicy,
-  getGovernanceProposalDetail,
-  listGovernanceProposals,
-  prepareGovernanceCitizenRegistration,
-  prepareGovernanceProposal,
-  transferAsset,
+  getSoraCloudHfLeaseStatus,
+  pingTorii,
+  resolveAccountAlias,
+  storeAccountFromRecoveryPhrase,
+  prepareAssetTransfer,
+  confirmAssetTransfer,
+  cancelAssetTransfer,
 } from "@/services/iroha";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
-const HASH = `0x${"ab".repeat(32)}`;
-const ACCOUNT = "alice@wonderland";
+const ACCOUNT_ID = "testuﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV";
+const DESTINATION_ACCOUNT_ID =
+  "testuﾛ1NﾐヱﾇCﾍUovﾏﾊｺｸﾛJbｵVtﾍykRﾗﾊhﾄﾏKqTjUｺwﾒrym3GS93U";
 
-describe("Iroha service bridge", () => {
+describe("current Iroha service bridge", () => {
   afterEach(() => {
     delete (window as { iroha?: unknown }).iroha;
   });
 
   it("fails clearly when preload is unavailable", () => {
-    expect(() => getChainMetadata("http://localhost:8080")).toThrow(
+    expect(() => pingTorii("http://localhost:8080")).toThrow(
       "Iroha bridge is unavailable",
     );
   });
 
-  it("forwards generic reads and writes without changing their payload", async () => {
-    const getChainMetadataMock = vi.fn().mockResolvedValue({
-      chainId: "chain-alpha",
-      networkPrefix: 42,
-    });
+  it("forwards exact reads and NetworkId-bound writes", async () => {
     const fetchAccountAssetsMock = vi.fn().mockResolvedValue({
       items: [],
-      total: 0,
+      nextCursor: null,
     });
-    const transferAssetMock = vi.fn().mockResolvedValue({
-      hash: HASH.slice(2),
-      status: "Committed",
+    const prepareAssetTransferMock = vi.fn().mockResolvedValue({
+      hash: "ab".repeat(32),
+      finality: { status: "finalized" },
     });
     (window as any).iroha = {
-      getChainMetadata: getChainMetadataMock,
       fetchAccountAssets: fetchAccountAssetsMock,
-      transferAsset: transferAssetMock,
+      prepareAssetTransfer: prepareAssetTransferMock,
+      confirmAssetTransfer: vi.fn().mockResolvedValue({
+        kind: "pending",
+        transactionHash: "ab".repeat(32),
+      }),
+      cancelAssetTransfer: vi.fn(),
     };
-
     const assetsInput = {
       toriiUrl: "http://localhost:8080",
-      accountId: ACCOUNT,
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
+      accountId: ACCOUNT_ID,
       limit: 25,
+      cursor: "asset-cursor",
     };
     const transferInput = {
       toriiUrl: "http://localhost:8080",
-      chainId: "chain-alpha",
+      chainId: TAIRA_CHAIN_ID,
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: ACCOUNT,
-      destinationAccountId: "bob@wonderland",
-      assetDefinitionId: "xor#wonderland",
+      accountId: ACCOUNT_ID,
+      destinationAccountId: DESTINATION_ACCOUNT_ID,
+      assetDefinitionId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
       quantity: "1",
     };
 
-    await getChainMetadata("http://localhost:8080");
     await fetchAccountAssets(assetsInput);
-    await transferAsset(transferInput);
-
-    expect(getChainMetadataMock).toHaveBeenCalledWith({
-      toriiUrl: "http://localhost:8080",
-    });
-    expect(fetchAccountAssetsMock).toHaveBeenCalledWith(assetsInput);
-    expect(transferAssetMock).toHaveBeenCalledWith(transferInput);
-  });
-
-  it("forwards the exact typed proposal reads", async () => {
-    const mocks = {
-      listGovernanceProposals: vi.fn().mockResolvedValue({
-        items: [],
-        nextCursor: null,
-        limit: 50,
-      }),
-      getGovernanceProposalDetail: vi.fn().mockResolvedValue({
-        summary: { proposalId: HASH },
-      }),
-      getGovernanceCurrentValidationFeePolicy: vi
-        .fn()
-        .mockRejectedValue(new Error("local proof verifier unavailable")),
-    };
-    (window as any).iroha = mocks;
-
-    const listInput = {
-      toriiUrl: "http://localhost:8080",
-      limit: 50,
-      cursor: null,
-    };
-    const detailInput = {
-      toriiUrl: "http://localhost:8080",
-      networkPrefix: 369,
-      proposalId: HASH,
-    };
-    const policyInput = {
-      toriiUrl: "http://localhost:8080",
-      chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
-      networkPrefix: 369,
-    };
-
-    await listGovernanceProposals(listInput);
-    await getGovernanceProposalDetail(detailInput);
-    await expect(
-      getGovernanceCurrentValidationFeePolicy(policyInput),
-    ).rejects.toThrow("local proof verifier unavailable");
-
-    expect(mocks.listGovernanceProposals).toHaveBeenCalledWith(listInput);
-    expect(mocks.getGovernanceProposalDetail).toHaveBeenCalledWith(detailInput);
-    expect(mocks.getGovernanceCurrentValidationFeePolicy).toHaveBeenCalledWith(
-      policyInput,
-    );
-  });
-
-  it("forwards only current proposal and citizenship preparation", async () => {
-    const prepared = {
-      reviewId: "review",
-      operation: "propose",
-      title: "Review",
-      proposalId: HASH,
-      decodedInstruction: {},
-      fee: {
-        payer: "authority",
-        components: [],
-        nextBlockHeight: "2",
+    await prepareAssetTransfer(transferInput);
+    const confirmInput = {
+      reviewToken: "review",
+      expectedContext: {
+        toriiUrl: transferInput.toriiUrl,
+        chainId: transferInput.chainId,
+        networkId: transferInput.networkId,
+        networkPrefix: transferInput.networkPrefix,
+        accountId: transferInput.accountId,
       },
-      expiresAtMs: Date.now() + 60_000,
     };
-    const mocks = {
-      prepareGovernanceCitizenRegistration: vi.fn().mockResolvedValue(prepared),
-      prepareGovernanceProposal: vi.fn().mockResolvedValue(prepared),
-    };
-    (window as any).iroha = mocks;
-
-    const context = {
-      toriiUrl: "http://localhost:8080",
-      chainId: "chain-alpha",
-      networkPrefix: 369,
-      accountId: ACCOUNT,
-    };
-    const citizen = { ...context, amount: "10000" };
-    const proposal = {
-      ...context,
-      kind: "ValidationFeePolicy" as const,
-      payload: { policy: { policy_version: "2" } },
-    };
-
-    await prepareGovernanceCitizenRegistration(citizen);
-    await prepareGovernanceProposal(proposal);
-
-    expect(mocks.prepareGovernanceCitizenRegistration).toHaveBeenCalledWith(
-      citizen,
+    await confirmAssetTransfer(confirmInput);
+    cancelAssetTransfer({ reviewToken: "review" });
+    expect((window as any).iroha.confirmAssetTransfer).toHaveBeenCalledWith(
+      confirmInput,
     );
-    expect(mocks.prepareGovernanceProposal).toHaveBeenCalledWith(proposal);
+    expect((window as any).iroha.cancelAssetTransfer).toHaveBeenCalledWith({
+      reviewToken: "review",
+    });
+
+    expect(fetchAccountAssetsMock).toHaveBeenCalledWith(assetsInput);
+    expect(prepareAssetTransferMock).toHaveBeenCalledWith(transferInput);
   });
 
-  it("confirms only the opaque review identifier and current account", async () => {
-    const confirmGovernanceActionMock = vi.fn().mockResolvedValue({
-      hash: HASH.slice(2),
-      operation: "propose",
-      proposalId: HASH,
-      status: "finalized",
+  it("forwards the exact authenticated alias-resolution context", async () => {
+    const resolveAliasMock = vi.fn().mockResolvedValue({
+      alias: "bob",
+      accountId: DESTINATION_ACCOUNT_ID,
+      resolved: true,
     });
-    (window as any).iroha = {
-      confirmGovernanceAction: confirmGovernanceActionMock,
+    (window as any).iroha = { resolveAccountAlias: resolveAliasMock };
+    const input = {
+      toriiUrl: "http://localhost:8080",
+      alias: "bob",
+      networkId: TAIRA_NETWORK_ID,
+      networkPrefix: 369,
+      accountId: ACCOUNT_ID,
     };
-    const input = { reviewId: "opaque-review", accountId: ACCOUNT };
 
-    await confirmGovernanceAction(input);
+    await resolveAccountAlias(input);
 
-    expect(confirmGovernanceActionMock).toHaveBeenCalledWith(input);
+    expect(resolveAliasMock).toHaveBeenCalledWith(input);
+  });
+
+  it("forwards recovery setup through public-identity-only bridge methods", async () => {
+    const identity = {
+      accountId: ACCOUNT_ID,
+      publicKeyHex: "ab".repeat(32),
+      signingAlgorithm: "ed25519",
+    };
+    const derive = vi.fn().mockReturnValue(identity);
+    const store = vi.fn().mockResolvedValue(identity);
+    (window as any).iroha = {
+      deriveAccountFromRecoveryPhrase: derive,
+      storeAccountFromRecoveryPhrase: store,
+    };
+    const input = {
+      recoveryPhrase:
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      signingAlgorithm: "ed25519",
+      networkPrefix: 369,
+    };
+
+    expect(deriveAccountFromRecoveryPhrase(input)).toEqual(identity);
+    await expect(storeAccountFromRecoveryPhrase(input)).resolves.toEqual(
+      identity,
+    );
+
+    expect(derive).toHaveBeenCalledWith(input);
+    expect(store).toHaveBeenCalledWith(input);
+    expect(JSON.stringify(identity)).not.toContain("privateKey");
+  });
+
+  it("delegates canonical address work to the synchronous preload boundary", () => {
+    const identity = {
+      accountId: ACCOUNT_ID,
+      publicKeyHex: "ab".repeat(32),
+      signingAlgorithm: "ed25519",
+    };
+    const derive = vi.fn().mockReturnValue(identity);
+    const normalize = vi.fn().mockReturnValue(ACCOUNT_ID);
+    (window as any).iroha = {
+      deriveAccountAddress: derive,
+      normalizeAccountId: normalize,
+    };
+    const deriveInput = {
+      publicKeyHex: identity.publicKeyHex,
+      signingAlgorithm: identity.signingAlgorithm,
+      networkPrefix: 369,
+    };
+    const normalizeInput = { accountId: ACCOUNT_ID, networkPrefix: 369 };
+
+    expect(deriveAccountAddress(deriveInput)).toEqual(identity);
+    expect(normalizeAccountId(normalizeInput)).toBe(ACCOUNT_ID);
+    expect(derive).toHaveBeenCalledWith(deriveInput);
+    expect(normalize).toHaveBeenCalledWith(normalizeInput);
+  });
+
+  it("forwards the exact SoraCloud lease status selector", async () => {
+    const getStatus = vi.fn().mockResolvedValue({ source: {}, pool: null });
+    (window as any).iroha = { getSoraCloudHfLeaseStatus: getStatus };
+    const input = {
+      toriiUrl: "http://localhost:8080",
+      networkId: TAIRA_NETWORK_ID,
+      networkPrefix: 369,
+      accountId: ACCOUNT_ID,
+      repoId: "openai/gpt-oss",
+      revision: "0123456789abcdef0123456789abcdef01234567",
+      storageClass: "warm" as const,
+      leaseTermMs: 604_800_000,
+    };
+
+    await getSoraCloudHfLeaseStatus(input);
+
+    expect(getStatus).toHaveBeenCalledWith(input);
   });
 });

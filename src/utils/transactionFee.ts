@@ -11,92 +11,101 @@ type Translate = (
   params?: Record<string, string | number>,
 ) => string;
 
-export type TransactionFeeComponentKind = "nexus" | "pipeline_gas";
+/** Current bridge representation of one finalized Nexus fee receipt. */
+export type TransactionFeeLike = {
+  amount: string;
+  assetId: string;
+};
 
-/**
- * The only transaction-fee DTO exposed to the renderer.
- *
- * Amounts are the signed quote's charge limits, not post-commit debits. Torii's
- * current pipeline and explorer transaction projections do not expose a
- * committed-fee contract, so they must never be adapted into this shape.
- */
-export interface TransactionFeeQuoteView {
-  payer: "authority" | "sponsor";
-  components: Array<{
-    kind: TransactionFeeComponentKind;
-    assetDefinitionId: string;
-    maxAmount: string;
-  }>;
-  nextBlockHeight: string;
-}
+const trim = (value: unknown) => String(value ?? "").trim();
+const CANONICAL_FEE_AMOUNT = /^(0|[1-9][0-9]*)(?:\.[0-9]+)?$/u;
 
-const formatFeeAsset = (assetDefinitionId: string): string => {
+export const transactionFeeHintForEndpoint = (
+  toriiUrl: unknown,
+): TransactionFeeLike | null => {
+  void toriiUrl;
+  return null;
+};
+
+const toCurrentFee = (value: unknown): TransactionFeeLike | null => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
   if (
-    areAssetDefinitionIdsEquivalent(
-      assetDefinitionId,
-      SORA_XOR_ASSET_DEFINITION_ID,
-    )
+    Object.keys(record).length !== 2 ||
+    !Object.prototype.hasOwnProperty.call(record, "amount") ||
+    !Object.prototype.hasOwnProperty.call(record, "assetId") ||
+    typeof record.amount !== "string" ||
+    !CANONICAL_FEE_AMOUNT.test(record.amount) ||
+    typeof record.assetId !== "string" ||
+    record.assetId.length === 0 ||
+    record.assetId.trim() !== record.assetId
+  ) {
+    return null;
+  }
+  return { amount: record.amount, assetId: record.assetId };
+};
+
+export const readTransactionFee = (
+  value: unknown,
+): TransactionFeeLike | null => {
+  const direct = toCurrentFee(value);
+  if (direct) return direct;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  return toCurrentFee(record.fee);
+};
+
+const formatFeeAsset = (fee: TransactionFeeLike, t: Translate): string => {
+  if (
+    areAssetDefinitionIdsEquivalent(fee.assetId, SORA_XOR_ASSET_DEFINITION_ID)
   ) {
     return "XOR";
   }
-  const symbol = deriveAssetSymbol(assetDefinitionId, "");
+  const symbol = deriveAssetSymbol(fee.assetId, "");
   return (
-    symbol || formatAssetDefinitionLabel(assetDefinitionId, assetDefinitionId)
+    symbol || formatAssetDefinitionLabel(fee.assetId, fee.assetId) || t("asset")
   );
 };
 
-const formatFeeComponents = (
-  quote: TransactionFeeQuoteView,
-  t: Translate,
-): string =>
-  quote.components
-    .map((component) =>
-      t("{amount} {asset} ({kind})", {
-        amount: component.maxAmount,
-        asset: formatFeeAsset(component.assetDefinitionId),
-        kind:
-          component.kind === "pipeline_gas" ? t("Pipeline gas") : t("Nexus"),
-      }),
-    )
-    .join(" + ");
-
 export const formatTransactionFeeInline = (
-  quote: TransactionFeeQuoteView | null | undefined,
+  value: unknown,
   t: Translate,
 ): string => {
-  if (!quote) {
-    return t("Fee quote unavailable");
-  }
-  if (quote.components.length === 0) {
-    return t("Quoted maximum: none");
-  }
-  return t("Quoted maximum: {components}", {
-    components: formatFeeComponents(quote, t),
-  });
+  const fee = readTransactionFee(value);
+  return fee
+    ? t("{amount} {asset}", {
+        amount: String(fee.amount),
+        asset: formatFeeAsset(fee, t),
+      })
+    : t("Charged on-chain");
 };
 
 export const formatTransactionFee = (
-  quote: TransactionFeeQuoteView | null | undefined,
+  value: unknown,
   t: Translate,
+  fallbackFee?: unknown,
 ): string => {
-  if (!quote) {
-    return t("Network fee quote unavailable.");
+  const fee = readTransactionFee(value) ?? readTransactionFee(fallbackFee);
+  if (!fee) {
+    return t("Network fee: charged on-chain (amount unavailable).");
   }
-  if (quote.components.length === 0) {
-    return t("Quoted maximum network fee: none.");
-  }
-  return t("Quoted maximum network fee: {components} (paid by {payer}).", {
-    components: formatFeeComponents(quote, t),
-    payer: quote.payer === "authority" ? t("wallet") : t("sponsor"),
+  return t("Network fee: {amount} {asset}.", {
+    amount: String(fee.amount),
+    asset: formatFeeAsset(fee, t),
   });
 };
 
 export const appendTransactionFee = (
   message: string,
-  quote: TransactionFeeQuoteView | null | undefined,
+  transactionResult: unknown,
   t: Translate,
+  fallbackFee?: unknown,
 ): string => {
-  const base = message.trim();
-  const fee = formatTransactionFee(quote, t);
+  const base = trim(message);
+  const fee = formatTransactionFee(transactionResult, t, fallbackFee);
   return base ? `${base} ${fee}` : fee;
 };

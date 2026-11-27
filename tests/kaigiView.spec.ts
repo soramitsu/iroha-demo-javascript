@@ -3,29 +3,44 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import KaigiView from "@/views/KaigiView.vue";
 import { useEndpointStore } from "@/stores/endpoint";
-import { KAIGI_STORAGE_KEY } from "@/stores/kaigi";
+import { KAIGI_STORAGE_KEY, KAIGI_STORAGE_SCHEMA } from "@/stores/kaigi";
 import { useSessionStore } from "@/stores/session";
+import { buildEndpointIdentityScope } from "@/utils/endpointScope";
 import {
   buildKaigiSignalEnvelope,
   stringifyKaigiSignalEnvelope,
 } from "@/utils/kaigi";
 import {
   buildKaigiInvite,
+  buildKaigiInviteDeepLink,
   buildKaigiInviteHashRoute,
 } from "@/utils/kaigiInvite";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
-const KAIGI_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
 const KAIGI_INVITE_SECRET = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u";
-const KAIGI_HOST_PRIVATE_KEY = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA";
-const KAIGI_HOST_PUBLIC_KEY = "B6N8vBQgk8i3VdwbEOhstCY3StFqqFPtC9_AsrhtHHw";
+const HOST_PUBLIC_KEY = Buffer.alloc(32, 1).toString("base64url");
+const HOST_PRIVATE_KEY = Buffer.alloc(32, 2).toString("base64url");
 const createKaigiMeetingMock = vi.fn();
 const getKaigiCallMock = vi.fn();
 const joinKaigiMeetingMock = vi.fn();
 const pollKaigiMeetingSignalsMock = vi.fn();
-const watchKaigiCallEventsMock = vi.fn();
-const stopWatchingKaigiCallEventsMock = vi.fn();
 const generateKaigiSignalKeyPairMock = vi.fn();
 const endKaigiMeetingMock = vi.fn();
+const isSecureVaultAvailableMock = vi.fn();
+const storeKaigiHostSessionSecretMock = vi.fn();
+const getKaigiHostSessionSecretMock = vi.fn();
+const deleteKaigiHostSessionSecretMock = vi.fn();
+const kaigiVaultSecrets = new Map<
+  string,
+  {
+    inviteSecretBase64Url: string;
+    hostKaigiKeys: {
+      publicKeyBase64Url: string;
+      privateKeyBase64Url: string;
+    };
+  }
+>();
 const finalizedTransaction = (hashCharacter: string) => {
   const hash = hashCharacter.repeat(64);
   return {
@@ -56,18 +71,22 @@ const originalVideoHeightDescriptor = Object.getOwnPropertyDescriptor(
   "videoHeight",
 );
 
-vi.mock("@/services/iroha", () => ({
+vi.mock("@/services/iroha", async () => ({
+  ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,
   createKaigiMeeting: (input: unknown) => createKaigiMeetingMock(input),
   getKaigiCall: (input: unknown) => getKaigiCallMock(input),
   joinKaigiMeeting: (input: unknown) => joinKaigiMeetingMock(input),
-  watchKaigiCallEvents: (input: unknown, onEvent: unknown) =>
-    watchKaigiCallEventsMock(input, onEvent),
-  stopWatchingKaigiCallEvents: (subscriptionId: unknown) =>
-    stopWatchingKaigiCallEventsMock(subscriptionId),
   pollKaigiMeetingSignals: (input: unknown) =>
     pollKaigiMeetingSignalsMock(input),
   generateKaigiSignalKeyPair: () => generateKaigiSignalKeyPairMock(),
   endKaigiMeeting: (input: unknown) => endKaigiMeetingMock(input),
+  isSecureVaultAvailable: () => isSecureVaultAvailableMock(),
+  storeKaigiHostSessionSecret: (input: unknown) =>
+    storeKaigiHostSessionSecretMock(input),
+  getKaigiHostSessionSecret: (input: unknown) =>
+    getKaigiHostSessionSecretMock(input),
+  deleteKaigiHostSessionSecret: (input: unknown) =>
+    deleteKaigiHostSessionSecretMock(input),
 }));
 
 class FakeMediaTrack {
@@ -110,6 +129,35 @@ class FakeMediaStream {
   }
 }
 
+type FakeSender = {
+  track: FakeMediaTrack | null;
+  replaceTrack: ReturnType<typeof vi.fn>;
+};
+
+class FakeTransceiver {
+  mid: string | null = null;
+  currentDirection: RTCRtpTransceiverDirection | null = null;
+  direction: RTCRtpTransceiverDirection;
+  sender: FakeSender;
+  receiver: { track: { kind: "audio" | "video" } };
+
+  constructor(
+    kind: "audio" | "video",
+    track: FakeMediaTrack | null,
+    direction: RTCRtpTransceiverDirection = "sendrecv",
+  ) {
+    this.direction = direction;
+    const sender: FakeSender = {
+      track,
+      replaceTrack: vi.fn(async (next: FakeMediaTrack | null) => {
+        sender.track = next;
+      }),
+    };
+    this.sender = sender;
+    this.receiver = { track: { kind } };
+  }
+}
+
 class FakePeerConnection {
   static instances: FakePeerConnection[] = [];
   static emitStreamlessTrackEvents = false;
@@ -126,7 +174,7 @@ class FakePeerConnection {
   onsignalingstatechange: (() => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
   ontrack: ((event: RTCTrackEvent) => void) | null = null;
-  private senders: Array<{ replaceTrack: ReturnType<typeof vi.fn> }> = [];
+  readonly transceivers: FakeTransceiver[] = [];
   private listeners = new Map<string, Set<() => void>>();
 
   constructor() {
@@ -134,15 +182,30 @@ class FakePeerConnection {
   }
 
   addTrack(track: FakeMediaTrack, stream: FakeMediaStream) {
-    void track;
     void stream;
-    const sender = { replaceTrack: vi.fn() };
-    this.senders.push(sender);
-    return sender;
+    const transceiver = new FakeTransceiver(track.kind, track);
+    this.transceivers.push(transceiver);
+    return transceiver.sender;
+  }
+
+  addTransceiver(kind: "audio" | "video", init?: RTCRtpTransceiverInit) {
+    const transceiver = new FakeTransceiver(kind, null, init?.direction);
+    this.transceivers.push(transceiver);
+    return transceiver;
+  }
+
+  getTransceivers() {
+    return [...this.transceivers];
   }
 
   getSenders() {
-    return this.senders;
+    return this.transceivers.map((transceiver) => transceiver.sender);
+  }
+
+  videoTransceiver() {
+    return this.transceivers.find(
+      (transceiver) => transceiver.receiver.track.kind === "video",
+    );
   }
 
   async createOffer(): Promise<RTCSessionDescriptionInit> {
@@ -236,16 +299,17 @@ const getButtonByText = (wrapper: ReturnType<typeof mount>, text: string) => {
   return button;
 };
 
-const getTeleportedButtonByText = (text: string) => {
-  const matches = Array.from(document.body.querySelectorAll("button")).filter(
-    (button) => button.textContent?.includes(text),
-  );
-  const button = matches[matches.length - 1];
-  if (!button) {
-    throw new Error(`Teleported button not found: ${text}`);
-  }
-  return button;
-};
+const getButtonByLabel = (wrapper: ReturnType<typeof mount>, label: string) =>
+  wrapper.get(`button[aria-label="${label}"]`);
+
+const isAdvancedOpen = (wrapper: ReturnType<typeof mount>) =>
+  (wrapper.get(".kaigi-advanced").element as HTMLDetailsElement).open;
+
+const outgoingPacketValue = (wrapper: ReturnType<typeof mount>) =>
+  (
+    wrapper.get('textarea[name="kaigiOutgoingPacket"]')
+      .element as HTMLTextAreaElement
+  ).value;
 
 const buildInviteHash = () => {
   const invite = buildKaigiInvite(
@@ -279,10 +343,13 @@ describe("KaigiView", () => {
     getKaigiCallMock.mockReset();
     joinKaigiMeetingMock.mockReset();
     pollKaigiMeetingSignalsMock.mockReset();
-    watchKaigiCallEventsMock.mockReset();
-    stopWatchingKaigiCallEventsMock.mockReset();
     generateKaigiSignalKeyPairMock.mockReset();
     endKaigiMeetingMock.mockReset();
+    isSecureVaultAvailableMock.mockReset();
+    storeKaigiHostSessionSecretMock.mockReset();
+    getKaigiHostSessionSecretMock.mockReset();
+    deleteKaigiHostSessionSecretMock.mockReset();
+    kaigiVaultSecrets.clear();
     getUserMediaMock.mockReset();
     enumerateDevicesMock.mockReset();
     writeTextMock.mockReset();
@@ -293,32 +360,56 @@ describe("KaigiView", () => {
     localStorage.clear();
 
     generateKaigiSignalKeyPairMock.mockReturnValue({
-      publicKeyBase64Url: KAIGI_HOST_PUBLIC_KEY,
-      privateKeyBase64Url: KAIGI_HOST_PRIVATE_KEY,
+      publicKeyBase64Url: HOST_PUBLIC_KEY,
+      privateKeyBase64Url: HOST_PRIVATE_KEY,
     });
+    isSecureVaultAvailableMock.mockResolvedValue(true);
+    storeKaigiHostSessionSecretMock.mockImplementation(
+      async (input: {
+        secretId: string;
+        material: {
+          inviteSecretBase64Url: string;
+          hostKaigiKeys: {
+            publicKeyBase64Url: string;
+            privateKeyBase64Url: string;
+          };
+        };
+      }) => {
+        kaigiVaultSecrets.set(input.secretId, structuredClone(input.material));
+      },
+    );
+    getKaigiHostSessionSecretMock.mockImplementation(
+      async ({ secretId }: { secretId: string }) =>
+        structuredClone(kaigiVaultSecrets.get(secretId) ?? null),
+    );
+    deleteKaigiHostSessionSecretMock.mockImplementation(
+      async ({ secretId }: { secretId: string }) => {
+        kaigiVaultSecrets.delete(secretId);
+      },
+    );
     createKaigiMeetingMock.mockResolvedValue(finalizedTransaction("a"));
     getKaigiCallMock.mockResolvedValue({
       callId: "kaigi.universal:kaigi-testroom",
       meetingCode: "testroom",
       title: "Demo Call",
-      hostAccountId: "testuHost",
+      hostAccountId: "alice@wonderland",
       hostDisplayName: "Alice",
       hostParticipantId: "alice",
-      hostKaigiPublicKeyBase64Url: KAIGI_HOST_PUBLIC_KEY,
+      hostKaigiPublicKeyBase64Url: HOST_PUBLIC_KEY,
       scheduledStartMs: Date.now() + 60_000,
       expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
       createdAtMs: Date.now(),
       live: true,
       ended: false,
       privacyMode: "transparent",
+      peerIdentityReveal: "RevealAfterJoin",
       offerDescription: {
         type: "offer",
         sdp: "offer-sdp",
       },
     });
     joinKaigiMeetingMock.mockResolvedValue(finalizedTransaction("b"));
-    pollKaigiMeetingSignalsMock.mockResolvedValue([]);
-    watchKaigiCallEventsMock.mockResolvedValue("watch-1");
+    pollKaigiMeetingSignalsMock.mockResolvedValue({ items: [] });
     endKaigiMeetingMock.mockResolvedValue(finalizedTransaction("c"));
 
     vi.stubGlobal("MediaStream", FakeMediaStream);
@@ -422,29 +513,37 @@ describe("KaigiView", () => {
     session.$patch({
       connection: {
         toriiUrl: "http://localhost:8080",
-        chainId: "chain",
-        assetDefinitionId: KAIGI_ASSET_DEFINITION_ID,
+        chainId: TAIRA_CHAIN_ID,
+        networkId: TAIRA_NETWORK_ID,
+        assetDefinitionId: "",
         networkPrefix: 369,
       },
       accounts: [
         {
           displayName: "Alice",
           domain: "wonderland",
-          accountId: "testuAlice",
-          i105AccountId: "testuAlice",
+          accountId: "alice@wonderland",
           publicKeyHex: "ab".repeat(32),
           localOnly: Boolean(options?.localOnly),
         },
       ],
-      activeAccountId: "testuAlice",
+      activeAccountId: "alice@wonderland",
     });
     useEndpointStore().$patch({
       state: "ready",
       inspection: {
         schema: "iroha.wallet.endpoint-inspection.v1",
         toriiUrl: "http://localhost:8080",
-        expected: { chainId: "chain", networkPrefix: 369 },
-        observed: { chainId: "chain", networkPrefix: 369 },
+        expected: {
+          chainId: TAIRA_CHAIN_ID,
+          networkId: TAIRA_NETWORK_ID,
+          networkPrefix: 369,
+        },
+        observed: {
+          chainId: TAIRA_CHAIN_ID,
+          networkId: TAIRA_NETWORK_ID,
+          networkPrefix: 369,
+        },
         identityStatus:
           options?.writeAllowed === false ? "unverified" : "matched",
         accessMode:
@@ -455,8 +554,12 @@ describe("KaigiView", () => {
             ? []
             : [
                 {
-                  source: "chain-metadata",
-                  identity: { chainId: "chain", networkPrefix: 369 },
+                  source: "account-capabilities-v1",
+                  identity: {
+                    chainId: TAIRA_CHAIN_ID,
+                    networkId: TAIRA_NETWORK_ID,
+                    networkPrefix: 369,
+                  },
                   observedAtMs: 1,
                 },
               ],
@@ -495,45 +598,42 @@ describe("KaigiView", () => {
     return activeWrapper;
   };
 
-  it("does not expose manual signaling to live wallets", () => {
-    const wrapper = mountView();
-
-    expect(wrapper.find(".kaigi-advanced").exists()).toBe(false);
-    expect(wrapper.text()).not.toContain("Show raw packets");
-    expect(wrapper.text()).not.toContain("Create manual offer packet");
-    const privacyOptions = wrapper
-      .findAll("select option")
-      .map((option) => option.attributes("value"));
-    expect(privacyOptions).not.toContain("private");
-    expect(privacyOptions).not.toContain("transparent");
-    expect(wrapper.text()).not.toContain("Meeting privacy");
-  });
-
-  it("keeps manual signaling available only to local-only wallets", () => {
-    const wrapper = mountView({ localOnly: true });
-    const advancedDetails = wrapper.get(".kaigi-advanced")
-      .element as HTMLDetailsElement;
-
-    expect(advancedDetails.open).toBe(false);
-    expect(wrapper.text()).toContain("Advanced signaling");
-    expect(wrapper.text()).toContain("Show raw packets");
-    expect(wrapper.text()).not.toContain("Private invite");
-  });
-
-  it("keeps the empty call stage out of the pre-call setup", () => {
-    const wrapper = mountView();
-    const layout = wrapper.get(".kaigi-layout").element;
-    const firstSection = layout.firstElementChild;
-
-    expect(firstSection?.classList.contains("kaigi-overview-card")).toBe(true);
-    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
-  });
-
-  it("creates a live meeting link and copies the invite", async () => {
-    const wrapper = mountView();
-
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+  const startMeeting = async (wrapper: ReturnType<typeof mount>) => {
+    await getButtonByText(wrapper, "New meeting").trigger("click");
     await flushPromises();
+  };
+
+  const openReplacementInvite = async () => {
+    window.history.replaceState(
+      null,
+      "",
+      `#${buildKaigiInviteHashRoute(
+        buildKaigiInvite(
+          "kaigi.universal:kaigi-replacement",
+          KAIGI_INVITE_SECRET,
+        ),
+      )}`,
+    );
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await flushPromises();
+  };
+
+  it("opens on a simple lobby with manual connection collapsed", () => {
+    const wrapper = mountView();
+
+    expect(wrapper.find(".kaigi-precall").exists()).toBe(true);
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Meet with anyone");
+    expect(wrapper.text()).toContain("Join with an invite link");
+    expect(isAdvancedOpen(wrapper)).toBe(false);
+    expect(wrapper.text()).toContain("Connect manually");
+    expect(getUserMediaMock).not.toHaveBeenCalled();
+  });
+
+  it("starts a live meeting in one click and shares the invite link", async () => {
+    const wrapper = mountView();
+
+    await startMeeting(wrapper);
 
     expect(getUserMediaMock).toHaveBeenCalledWith({
       audio: true,
@@ -546,12 +646,12 @@ describe("KaigiView", () => {
     expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
     expect(createKaigiMeetingMock.mock.calls[0]?.[0]).toMatchObject({
       toriiUrl: "http://localhost:8080",
-      chainId: "chain",
-      hostAccountId: "testuAlice",
+      chainId: TAIRA_CHAIN_ID,
+      networkId: TAIRA_NETWORK_ID,
+      hostAccountId: "alice@wonderland",
       hostDisplayName: "Alice",
       hostParticipantId: "alice",
-      hostKaigiPublicKeyBase64Url: KAIGI_HOST_PUBLIC_KEY,
-      privacyMode: "transparent",
+      hostKaigiPublicKeyBase64Url: HOST_PUBLIC_KEY,
       meetingCode: expect.any(String),
       inviteSecretBase64Url: expect.any(String),
       offerDescription: {
@@ -560,49 +660,85 @@ describe("KaigiView", () => {
       },
     });
     expect(createKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
-      "privateKeyHex",
-    );
-    expect(createKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
-      "peerIdentityReveal",
-    );
-    expect(createKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
       "assetDefinitionId",
+    );
+    expect(createKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
+      "privateKeyHex",
     );
     expect(
       String(createKaigiMeetingMock.mock.calls[0]?.[0]?.callId ?? ""),
     ).toMatch(/^kaigi\.universal:kaigi-[a-z0-9-]+$/);
-    expect(wrapper.text()).toContain("Meeting link ready");
-    expect(wrapper.text()).toContain("Automatic join");
-    expect(localStorage.length).toBe(0);
+
+    // Straight into the call: no checklist dialog, the invite is on stage.
+    expect(document.body.querySelector(".ui-dialog[open]")).toBeFalsy();
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    expect(wrapper.find(".kaigi-precall").exists()).toBe(false);
+    expect(wrapper.get(".kaigi-invite-card").text()).toContain(
+      "Your meeting is ready",
+    );
+    expect(wrapper.get(".kaigi-stage-status").text()).toBe("Waiting");
+    await getButtonByText(wrapper, "Settings").trigger("click");
+    expect(wrapper.get(".kaigi-stage-settings").text()).toContain(
+      "Meeting creation finalized in block 17",
+    );
+    const inviteLink = (
+      wrapper.get('input[name="kaigiInviteLink"]').element as HTMLInputElement
+    ).value;
+    expect(inviteLink).toMatch(
+      /^iroha:\/\/kaigi\/join\?call=.*&secret=[A-Za-z0-9_-]+$/,
+    );
 
     await getButtonByText(wrapper, "Copy invite link").trigger("click");
+    await flushPromises();
 
-    expect(writeTextMock).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /^iroha:\/\/kaigi\/join\?call=.*&secret=[A-Za-z0-9_-]+$/,
-      ),
-    );
+    expect(writeTextMock).toHaveBeenCalledWith(inviteLink);
+    expect(wrapper.get(".kaigi-copy-link").text()).toContain("Link copied");
   });
 
-  it("blocks unsupported live meeting creation without exposing a manual downgrade", async () => {
+  it("uses the meeting options for the title and a scheduled start", async () => {
+    const wrapper = mountView();
+
+    await wrapper
+      .get('input[name="kaigiMeetingTitle"]')
+      .setValue("Design review");
+    await wrapper.get('.kaigi-options input[type="checkbox"]').setValue(true);
+    await wrapper
+      .get('input[name="kaigiScheduledStart"]')
+      .setValue("2030-01-02T09:30");
+    await startMeeting(wrapper);
+
+    expect(createKaigiMeetingMock.mock.calls[0]?.[0]).toMatchObject({
+      title: "Design review",
+      scheduledStartMs: Date.parse("2030-01-02T09:30"),
+    });
+    expect(wrapper.get(".kaigi-stage-title").text()).toContain("Design review");
+  });
+
+  it("disables one-click meetings on unsupported endpoints and offers a manual connection", async () => {
     const wrapper = mountView({ kaigiSupported: false });
     await flushPromises();
 
     expect(wrapper.text()).toContain(
-      "This endpoint does not advertise the Kaigi meeting write operations.",
+      "Meeting links are unavailable on this network",
     );
+    expect(
+      getButtonByText(wrapper, "New meeting").attributes("disabled"),
+    ).toBeDefined();
 
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await wrapper.get(".kaigi-availability").get("button").trigger("click");
+    await flushPromises();
+    expect(isAdvancedOpen(wrapper)).toBe(true);
+
+    await getButtonByText(wrapper, "Create manual offer packet").trigger(
+      "click",
+    );
     await flushPromises();
 
     expect(createKaigiMeetingMock).not.toHaveBeenCalled();
+    expect(wrapper.find(".kaigi-invite-card").exists()).toBe(false);
+    expect(outgoingPacketValue(wrapper)).toContain("offer-sdp");
     expect(wrapper.text()).toContain(
-      "This endpoint does not advertise the Kaigi meeting write operations.",
-    );
-    expect(wrapper.find(".kaigi-link-box").exists()).toBe(false);
-    expect(wrapper.find(".kaigi-advanced").exists()).toBe(false);
-    expect(wrapper.find('textarea[name="kaigiOutgoingPacket"]').exists()).toBe(
-      false,
+      "Manual offer packet ready below. Send it to the other person.",
     );
   });
 
@@ -632,11 +768,12 @@ describe("KaigiView", () => {
     const wrapper = mountView();
     await flushPromises();
 
+    await getButtonByLabel(wrapper, "Settings").trigger("click");
     expect(wrapper.text()).toContain("FaceTime HD Camera");
     expect(wrapper.text()).toContain("Built-in Microphone");
 
     const [cameraSelect, microphoneSelect] = wrapper
-      .find(".kaigi-device-grid")
+      .get(".kaigi-device-grid")
       .findAll("select");
     if (!cameraSelect || !microphoneSelect) {
       throw new Error("Kaigi device selectors were not rendered.");
@@ -657,11 +794,8 @@ describe("KaigiView", () => {
         frameRate: { ideal: 24, max: 30 },
       },
     });
-    expect(wrapper.text()).toContain("Preview live");
-    expect(wrapper.find(".kaigi-media-setup").text()).toContain(
-      "Using FaceTime HD Camera.",
-    );
-    expect(wrapper.find(".kaigi-status-copy").text()).toBe(
+    expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(true);
+    expect(wrapper.get(".kaigi-status-copy").text()).toBe(
       "Local media is ready.",
     );
   });
@@ -675,13 +809,13 @@ describe("KaigiView", () => {
     await getButtonByText(wrapper, "Turn on camera and mic").trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("Permission needed");
-    expect(wrapper.text()).toContain(
+    expect(wrapper.get(".kaigi-media-notice").text()).toContain(
       "Allow Camera and Microphone for this app in System Settings, then retry.",
     );
-    expect(wrapper.text()).toContain(
-      "Camera or microphone permission was denied. If no prompt appears, grant Camera and Microphone for this app in System Settings, then restart the app and retry.",
+    expect(wrapper.get(".kaigi-error").text()).toContain(
+      "Camera or microphone permission was denied.",
     );
+    expect(getButtonByText(wrapper, "Try again").exists()).toBe(true);
   });
 
   it("warns when a camera opens but the preview never receives frames", async () => {
@@ -711,7 +845,6 @@ describe("KaigiView", () => {
       vi.useRealTimers();
     }
 
-    expect(wrapper.text()).toContain("No video frames");
     expect(wrapper.text()).toContain(
       "No working camera produced video. Close apps using the camera, then find a working camera again.",
     );
@@ -782,53 +915,102 @@ describe("KaigiView", () => {
         deviceId: { exact: "camera-facetime" },
       },
     });
-    const cameraSelect = wrapper.find(".kaigi-device-grid").find("select");
+    await getButtonByLabel(wrapper, "Settings").trigger("click");
+    const cameraSelect = wrapper.get(".kaigi-device-grid").get("select");
     expect((cameraSelect.element as HTMLSelectElement).value).toBe(
       "camera-facetime",
     );
-    expect(wrapper.text()).toContain("Preview live");
+    expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(true);
   });
 
-  it("shows a host checklist dialog after creating a meeting link", async () => {
-    const wrapper = mountView();
-
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
-    await flushPromises();
-
-    expect(document.body.querySelector(".ui-dialog[open]")).toBeTruthy();
-    expect(document.body.textContent).toContain("Host checklist");
-    expect(document.body.textContent).toContain("Keep this host window open");
-    expect(wrapper.find(".kaigi-advanced").exists()).toBe(false);
-    expect(document.body.textContent).not.toContain("Show Advanced signaling");
-
-    getTeleportedButtonByText("I will keep this window open").click();
-    await flushPromises();
-
-    expect(document.body.querySelector(".ui-dialog[open]")).toBeFalsy();
-  });
-
-  it("focuses the host prompt primary action and restores focus on Escape", async () => {
-    const wrapper = mountView();
-    const createButton = getButtonByText(wrapper, "Create meeting link");
-
-    (createButton.element as HTMLButtonElement).focus();
-    expect(document.activeElement).toBe(createButton.element);
-
-    await createButton.trigger("click");
-    await flushPromises();
-
-    const primaryAction = getTeleportedButtonByText(
-      "I will keep this window open",
+  it("joins with audio only when the device has no camera", async () => {
+    enumerateDevicesMock.mockResolvedValue([
+      {
+        kind: "audioinput",
+        deviceId: "mic-built-in",
+        label: "Built-in Microphone",
+      },
+    ]);
+    getUserMediaMock.mockResolvedValue(
+      new FakeMediaStream([new FakeMediaTrack("audio", "local-audio")]),
     );
-    expect(document.activeElement).toBe(primaryAction);
-
-    document.body
-      .querySelector(".ui-dialog[open]")
-      ?.dispatchEvent(new Event("cancel", { cancelable: true }));
+    const wrapper = mountView();
     await flushPromises();
 
-    expect(document.body.querySelector(".ui-dialog[open]")).toBeFalsy();
-    expect(document.activeElement).toBe(createButton.element);
+    await startMeeting(wrapper);
+
+    expect(getUserMediaMock).toHaveBeenCalledWith({
+      audio: true,
+      video: false,
+    });
+    expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
+    expect(FakePeerConnection.instances[0]?.videoTransceiver()).toMatchObject({
+      direction: "sendrecv",
+      sender: { track: null },
+    });
+    expect(getButtonByText(wrapper, "Start video").exists()).toBe(true);
+  });
+
+  it("releases the camera when video stops and reattaches it without renegotiating", async () => {
+    const localAudio = new FakeMediaTrack("audio", "local-audio");
+    const localVideo = new FakeMediaTrack("video", "local-video");
+    getUserMediaMock.mockResolvedValueOnce(
+      new FakeMediaStream([localAudio, localVideo]),
+    );
+    const wrapper = mountView();
+    await startMeeting(wrapper);
+
+    const peer = FakePeerConnection.instances[0];
+    const videoSender = peer?.videoTransceiver()?.sender;
+    expect(videoSender?.track).toBe(localVideo);
+
+    await getButtonByText(wrapper, "Stop video").trigger("click");
+    await flushPromises();
+
+    expect(localVideo.stopped).toBe(true);
+    expect(localAudio.stopped).toBe(false);
+    expect(videoSender?.replaceTrack).toHaveBeenLastCalledWith(null);
+    expect(getButtonByText(wrapper, "Start video").exists()).toBe(true);
+
+    const nextVideo = new FakeMediaTrack("video", "local-video-2");
+    getUserMediaMock.mockResolvedValueOnce(new FakeMediaStream([nextVideo]));
+    await getButtonByText(wrapper, "Start video").trigger("click");
+    await flushPromises();
+
+    expect(getUserMediaMock).toHaveBeenLastCalledWith({
+      audio: false,
+      video: {
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        frameRate: { ideal: 24, max: 30 },
+      },
+    });
+    expect(videoSender?.replaceTrack).toHaveBeenLastCalledWith(nextVideo);
+    expect(FakePeerConnection.instances).toHaveLength(1);
+    expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the microphone open while muted so unmuting is instant", async () => {
+    const localAudio = new FakeMediaTrack("audio", "local-audio");
+    getUserMediaMock.mockResolvedValueOnce(
+      new FakeMediaStream([
+        localAudio,
+        new FakeMediaTrack("video", "local-video"),
+      ]),
+    );
+    const wrapper = mountView();
+
+    await getButtonByLabel(wrapper, "Mute").trigger("click");
+    await startMeeting(wrapper);
+
+    expect(getUserMediaMock.mock.calls[0]?.[0]).toMatchObject({ audio: true });
+    expect(localAudio.enabled).toBe(false);
+    expect(localAudio.stopped).toBe(false);
+
+    await getButtonByText(wrapper, "Unmute").trigger("click");
+
+    expect(localAudio.enabled).toBe(true);
+    expect(getButtonByText(wrapper, "Mute").exists()).toBe(true);
   });
 
   it("never creates a share link when live registration fails", async () => {
@@ -837,15 +1019,18 @@ describe("KaigiView", () => {
     );
     const wrapper = mountView();
 
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
-    await flushPromises();
+    await startMeeting(wrapper);
 
-    expect(wrapper.text()).toContain("proof helper unavailable");
-    expect(wrapper.find(".kaigi-link-box").exists()).toBe(false);
-    expect(wrapper.find(".kaigi-advanced").exists()).toBe(false);
-    expect(wrapper.find('textarea[name="kaigiOutgoingPacket"]').exists()).toBe(
-      false,
+    expect(wrapper.text()).toContain(
+      "The meeting could not be created, so there is no invite link to share.",
     );
+    expect(wrapper.get(".kaigi-error").text()).toContain(
+      "proof helper unavailable",
+    );
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.find(".kaigi-invite-card").exists()).toBe(false);
+    expect(isAdvancedOpen(wrapper)).toBe(true);
+    expect(outgoingPacketValue(wrapper)).toContain("offer-sdp");
   });
 
   it("rejects legacy invite tokens instead of loading embedded session data", async () => {
@@ -854,11 +1039,45 @@ describe("KaigiView", () => {
     await flushPromises();
 
     expect(getKaigiCallMock).not.toHaveBeenCalled();
-    expect(wrapper.text()).not.toContain("Meeting summary");
+    expect(wrapper.text()).not.toContain("Ready to join?");
     expect(wrapper.text()).not.toContain("legacy-sdp-bearing-token");
   });
 
-  it("loads an invite from the hash route and joins through the live path", async () => {
+  it.each([
+    ["private", "RevealAfterJoin"],
+    ["transparent", "Hidden"],
+  ])(
+    "rejects the retired %s/%s meeting profile",
+    async (privacyMode, peerIdentityReveal) => {
+      getKaigiCallMock.mockResolvedValue({
+        callId: "kaigi.universal:kaigi-testroom",
+        meetingCode: "testroom",
+        hostAccountId: "alice@wonderland",
+        hostDisplayName: "Alice",
+        hostParticipantId: "alice",
+        hostKaigiPublicKeyBase64Url: HOST_PUBLIC_KEY,
+        scheduledStartMs: Date.now() + 60_000,
+        expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
+        createdAtMs: Date.now(),
+        live: true,
+        ended: false,
+        privacyMode,
+        peerIdentityReveal,
+        offerDescription: { type: "offer", sdp: "offer-sdp" },
+      });
+      window.location.hash = buildInviteHash();
+
+      const wrapper = mountView();
+      await flushPromises();
+
+      expect(wrapper.text()).not.toContain("Ready to join?");
+      expect(wrapper.text()).toContain(
+        "Kaigi invite must use the transparent RevealAfterJoin meeting profile.",
+      );
+    },
+  );
+
+  it("opens an invite link on a ready-to-join screen and joins through the live path", async () => {
     window.location.hash = buildInviteHash();
     const wrapper = mountView();
     await flushPromises();
@@ -867,22 +1086,24 @@ describe("KaigiView", () => {
       toriiUrl: "http://localhost:8080",
       callId: "kaigi.universal:kaigi-testroom",
       inviteSecretBase64Url: KAIGI_INVITE_SECRET,
-      networkPrefix: 369,
     });
-    expect(wrapper.text()).toContain("Meeting summary");
-    expect(wrapper.text()).toContain("Demo Call");
-    expect(wrapper.text()).toContain("Alice");
+    expect(wrapper.text()).toContain("Ready to join?");
+    expect(wrapper.get(".kaigi-green-room-title").text()).toBe("Demo Call");
+    expect(wrapper.text()).toContain("Hosted by Alice");
     expect(wrapper.text()).toContain("Host wallet");
-    expect(wrapper.text()).toContain("testuHost");
+    // The camera preview starts on its own, like a meeting lobby.
+    expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(true);
 
-    await getButtonByText(wrapper, "Join meeting").trigger("click");
+    await getButtonByText(wrapper, "Join now").trigger("click");
     await flushPromises();
 
     expect(joinKaigiMeetingMock).toHaveBeenCalledTimes(1);
     expect(joinKaigiMeetingMock.mock.calls[0]?.[0]).toMatchObject({
       toriiUrl: "http://localhost:8080",
-      chainId: "chain",
-      participantAccountId: "testuAlice",
+      chainId: TAIRA_CHAIN_ID,
+      networkId: TAIRA_NETWORK_ID,
+      participantAccountId: "alice@wonderland",
       inviteSecretBase64Url: KAIGI_INVITE_SECRET,
       answerDescription: {
         type: "answer",
@@ -892,33 +1113,452 @@ describe("KaigiView", () => {
     expect(joinKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
       "assetDefinitionId",
     );
+    expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    expect(wrapper.find(".kaigi-signal-card").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Connecting to Alice…");
+    expect(getButtonByText(wrapper, "Leave").exists()).toBe(true);
+    await getButtonByText(wrapper, "Settings").trigger("click");
     expect(wrapper.text()).toContain(
       "Your encrypted answer was posted on-chain for the host to apply automatically.",
     );
-    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
-    expect(wrapper.find(".kaigi-signal-card").exists()).toBe(false);
   });
 
-  it("blocks a live invite when endpoint identity is read-only without a manual downgrade", async () => {
+  it("opens a pasted invite link without an extra click", async () => {
+    const wrapper = mountView();
+    const input = wrapper.get('input[name="kaigiInvite"]');
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        getData: () =>
+          `  ${buildKaigiInviteDeepLink(
+            buildKaigiInvite(
+              "kaigi.universal:kaigi-testroom",
+              KAIGI_INVITE_SECRET,
+            ),
+          )}\n`,
+      },
+    });
+
+    input.element.dispatchEvent(pasteEvent);
+    await flushPromises();
+
+    expect(getKaigiCallMock).toHaveBeenCalledWith({
+      toriiUrl: "http://localhost:8080",
+      callId: "kaigi.universal:kaigi-testroom",
+      inviteSecretBase64Url: KAIGI_INVITE_SECRET,
+    });
+    expect(wrapper.text()).toContain("Ready to join?");
+  });
+
+  it("keeps the newest invite when an earlier lookup returns late", async () => {
+    const originalMeeting = await getKaigiCallMock();
+    const replacementCallId = "kaigi.universal:kaigi-replacement";
+    let resolveOldInvite!: (meeting: unknown) => void;
+    getKaigiCallMock.mockImplementation(({ callId }: { callId: string }) => {
+      if (callId === replacementCallId) {
+        return Promise.resolve({
+          ...originalMeeting,
+          callId,
+          title: "Replacement meeting",
+        });
+      }
+      return new Promise((resolve) => {
+        resolveOldInvite = resolve;
+      });
+    });
+    window.history.replaceState(null, "", buildInviteHash());
+    const wrapper = mountView();
+    await flushPromises();
+    window.history.replaceState(
+      null,
+      "",
+      `#${buildKaigiInviteHashRoute(
+        buildKaigiInvite(replacementCallId, KAIGI_INVITE_SECRET),
+      )}`,
+    );
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+    await flushPromises();
+    expect(wrapper.get(".kaigi-green-room-title").text()).toBe(
+      "Replacement meeting",
+    );
+    resolveOldInvite(originalMeeting);
+    await flushPromises();
+    expect(wrapper.get(".kaigi-green-room-title").text()).toBe(
+      "Replacement meeting",
+    );
+    expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns to the lobby and turns the camera off when the guest cancels", async () => {
+    const localVideo = new FakeMediaTrack("video", "local-video");
+    getUserMediaMock.mockResolvedValueOnce(
+      new FakeMediaStream([
+        new FakeMediaTrack("audio", "local-audio"),
+        localVideo,
+      ]),
+    );
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+
+    await getButtonByText(wrapper, "Cancel").trigger("click");
+    await flushPromises();
+
+    expect(localVideo.stopped).toBe(true);
+    expect(wrapper.text()).toContain("Meet with anyone");
+    expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["cancel", "unmount", "context"] as const)(
+    "stops late preview tracks after %s without reviving the camera",
+    async (action) => {
+      let resolveMedia!: (stream: FakeMediaStream) => void;
+      getUserMediaMock.mockReturnValueOnce(
+        new Promise<FakeMediaStream>((resolve) => {
+          resolveMedia = resolve;
+        }),
+      );
+      const audio = new FakeMediaTrack("audio", "late-audio");
+      const video = new FakeMediaTrack("video", "late-video");
+      window.location.hash = buildInviteHash();
+      const wrapper = mountView();
+      await flushPromises();
+      expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+
+      if (action === "cancel") {
+        await getButtonByText(wrapper, "Cancel").trigger("click");
+      } else if (action === "unmount") {
+        wrapper.unmount();
+        activeWrapper = null;
+      } else {
+        useSessionStore().connection.toriiUrl = "http://localhost:8081";
+        await flushPromises();
+      }
+      resolveMedia(new FakeMediaStream([audio, video]));
+      await flushPromises();
+
+      expect(audio.stopped).toBe(true);
+      expect(video.stopped).toBe(true);
+      expect(FakePeerConnection.instances).toHaveLength(0);
+      expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
+      if (action !== "unmount") {
+        expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(
+          false,
+        );
+        expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+        expect(wrapper.find(".kaigi-error").exists()).toBe(false);
+        expect(wrapper.text()).toContain("Meet with anyone");
+      }
+    },
+  );
+
+  it("keeps a replacement preview running when the canceled camera request finishes", async () => {
+    let resolveOldMedia!: (stream: FakeMediaStream) => void;
+    getUserMediaMock.mockReturnValueOnce(
+      new Promise<FakeMediaStream>((resolve) => {
+        resolveOldMedia = resolve;
+      }),
+    );
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+    await getButtonByText(wrapper, "Cancel").trigger("click");
+    const currentVideo = new FakeMediaTrack("video", "current-preview");
+    getUserMediaMock.mockResolvedValueOnce(
+      new FakeMediaStream([
+        new FakeMediaTrack("audio", "current-audio"),
+        currentVideo,
+      ]),
+    );
+    await getButtonByText(wrapper, "Turn on camera and mic").trigger("click");
+    await flushPromises();
+    const staleVideo = new FakeMediaTrack("video", "canceled-preview");
+    resolveOldMedia(new FakeMediaStream([staleVideo]));
+    await flushPromises();
+    expect(staleVideo.stopped).toBe(true);
+    expect(currentVideo.stopped).toBe(false);
+    expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(true);
+    expect(wrapper.get(".kaigi-status-copy").text()).toBe(
+      "Local media is ready.",
+    );
+  });
+
+  it("does not submit a meeting after its media request outlives the wallet context", async () => {
+    let resolveMedia!: (stream: FakeMediaStream) => void;
+    getUserMediaMock.mockReturnValueOnce(
+      new Promise<FakeMediaStream>((resolve) => {
+        resolveMedia = resolve;
+      }),
+    );
+    const wrapper = mountView();
+    await startMeeting(wrapper);
+    expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+    useSessionStore().connection.toriiUrl = "http://localhost:8081";
+    await flushPromises();
+    const track = new FakeMediaTrack("audio", "canceled-start");
+    resolveMedia(new FakeMediaStream([track]));
+    await flushPromises();
+    expect(track.stopped).toBe(true);
+    expect(createKaigiMeetingMock).not.toHaveBeenCalled();
+    expect(FakePeerConnection.instances).toHaveLength(0);
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Starting meeting…");
+  });
+
+  it("ignores a finalized create response after the wallet context changes", async () => {
+    let resolveCreate!: (
+      value: ReturnType<typeof finalizedTransaction>,
+    ) => void;
+    createKaigiMeetingMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    const wrapper = mountView();
+    await startMeeting(wrapper);
+    expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
+    useSessionStore().connection.toriiUrl = "http://localhost:8081";
+    await flushPromises();
+    resolveCreate(finalizedTransaction("a"));
+    await flushPromises();
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.find(".kaigi-invite-card").exists()).toBe(false);
+    expect(storeKaigiHostSessionSecretMock).not.toHaveBeenCalled();
+    expect(pollKaigiMeetingSignalsMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves a submitted meeting creation when another invite is opened", async () => {
+    let resolveCreate!: (
+      value: ReturnType<typeof finalizedTransaction>,
+    ) => void;
+    createKaigiMeetingMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+    );
+    const wrapper = mountView();
+    await startMeeting(wrapper);
+    const peer = FakePeerConnection.instances[0];
+    const created = createKaigiMeetingMock.mock.calls[0][0];
+    await openReplacementInvite();
+    expect(getKaigiCallMock).not.toHaveBeenCalled();
+    expect(peer.connectionState).not.toBe("closed");
+    expect(wrapper.get(".kaigi-stage-status").text()).toBe("Starting meeting…");
+
+    resolveCreate(finalizedTransaction("a"));
+    await flushPromises();
+    expect(storeKaigiHostSessionSecretMock).toHaveBeenCalledOnce();
+    expect(
+      (wrapper.get('input[name="kaigiInviteLink"]').element as HTMLInputElement)
+        .value,
+    ).toBe(
+      buildKaigiInviteDeepLink(
+        buildKaigiInvite(created.callId, created.inviteSecretBase64Url),
+      ),
+    );
+    expect(peer.connectionState).not.toBe("closed");
+    expect(endKaigiMeetingMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves a submitted join when another invite is opened", async () => {
+    let resolveJoin!: (value: ReturnType<typeof finalizedTransaction>) => void;
+    joinKaigiMeetingMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveJoin = resolve;
+      }),
+    );
+    window.history.replaceState(null, "", buildInviteHash());
+    const wrapper = mountView();
+    await flushPromises();
+    await getButtonByText(wrapper, "Join now").trigger("click");
+    await flushPromises();
+    expect(joinKaigiMeetingMock).toHaveBeenCalledOnce();
+    const inviteReads = getKaigiCallMock.mock.calls.length;
+    const peer = FakePeerConnection.instances[0];
+    await openReplacementInvite();
+    expect(getKaigiCallMock).toHaveBeenCalledTimes(inviteReads);
+    expect(peer.connectionState).not.toBe("closed");
+    expect(wrapper.get(".kaigi-stage-title strong").text()).toBe("Demo Call");
+
+    resolveJoin(finalizedTransaction("b"));
+    await flushPromises();
+    expect(joinKaigiMeetingMock).toHaveBeenCalledOnce();
+    expect(peer.connectionState).not.toBe("closed");
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    await getButtonByText(wrapper, "Settings").trigger("click");
+    expect(wrapper.get(".kaigi-stage-settings").text()).toContain(
+      "Meeting join finalized in block 17",
+    );
+  });
+
+  it("keeps a connected host and its media when another invite is opened", async () => {
+    const wrapper = mountView();
+    await startMeeting(wrapper);
+    const peer = FakePeerConnection.instances[0];
+    await peer.setRemoteDescription({ type: "answer", sdp: "remote-answer" });
+    await flushPromises();
+    const localTracks = peer.getSenders().map((sender) => sender.track);
+    await openReplacementInvite();
+    expect(getKaigiCallMock).not.toHaveBeenCalled();
+    expect(peer.connectionState).toBe("connected");
+    expect(localTracks.every((track) => track && !track.stopped)).toBe(true);
+    expect(deleteKaigiHostSessionSecretMock).not.toHaveBeenCalled();
+    expect(endKaigiMeetingMock).not.toHaveBeenCalled();
+
+    await getButtonByText(wrapper, "End meeting").trigger("click");
+    await flushPromises();
+    expect(endKaigiMeetingMock).toHaveBeenCalledOnce();
+    await openReplacementInvite();
+    expect(getKaigiCallMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: "kaigi.universal:kaigi-replacement",
+      }),
+    );
+    expect(wrapper.text()).toContain("Ready to join?");
+  });
+
+  it("keeps a new meeting disabled until delayed hangup cleanup finishes", async () => {
+    const wrapper = mountView();
+    await startMeeting(wrapper);
+    let resolveDelete!: () => void;
+    deleteKaigiHostSessionSecretMock.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveDelete = resolve;
+      }),
+    );
+    await getButtonByText(wrapper, "End meeting").trigger("click");
+    await flushPromises();
+    expect(deleteKaigiHostSessionSecretMock).toHaveBeenCalledTimes(1);
+    expect(
+      getButtonByText(wrapper, "New meeting").attributes("disabled"),
+    ).toBeDefined();
+    await openReplacementInvite();
+    expect(getKaigiCallMock).not.toHaveBeenCalled();
+    await startMeeting(wrapper);
+    expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
+    resolveDelete();
+    await flushPromises();
+    expect(endKaigiMeetingMock).toHaveBeenCalledTimes(1);
+    expect(
+      getButtonByText(wrapper, "New meeting").attributes("disabled"),
+    ).toBeUndefined();
+    await startMeeting(wrapper);
+    expect(createKaigiMeetingMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('p[role="status"]').text()).toContain(
+      "Meeting link ready.",
+    );
+  });
+
+  it("ignores a finalized join response after leaving the wallet context", async () => {
+    let resolveJoin!: (value: ReturnType<typeof finalizedTransaction>) => void;
+    joinKaigiMeetingMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveJoin = resolve;
+      }),
+    );
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+    await getButtonByText(wrapper, "Join now").trigger("click");
+    await flushPromises();
+    expect(joinKaigiMeetingMock).toHaveBeenCalledTimes(1);
+    useSessionStore().connection.toriiUrl = "http://localhost:8081";
+    await flushPromises();
+    resolveJoin(finalizedTransaction("b"));
+    await flushPromises();
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Meet with anyone");
+    expect(wrapper.text()).not.toContain("Joined the meeting.");
+  });
+
+  it("updates an open invite when it expires and disables joining", async () => {
+    vi.useFakeTimers();
+    const meeting = await getKaigiCallMock();
+    getKaigiCallMock.mockResolvedValue({
+      ...meeting,
+      expiresAtMs: Date.now() + 2_000,
+    });
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+    expect(
+      getButtonByText(wrapper, "Join now").attributes("disabled"),
+    ).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await flushPromises();
+    expect(wrapper.text()).toContain("This meeting invite has expired.");
+    expect(
+      getButtonByText(wrapper, "Join now").attributes("disabled"),
+    ).toBeDefined();
+    expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
+  });
+
+  it("rechecks invite expiry at join time even before the next clock tick", async () => {
+    vi.useFakeTimers();
+    const meeting = await getKaigiCallMock();
+    const expiresAtMs = Date.now() + 2_000;
+    getKaigiCallMock.mockResolvedValue({ ...meeting, expiresAtMs });
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+    expect(
+      getButtonByText(wrapper, "Join now").attributes("disabled"),
+    ).toBeUndefined();
+    vi.setSystemTime(expiresAtMs + 1);
+    await getButtonByText(wrapper, "Join now").trigger("click");
+    await flushPromises();
+    expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
+    expect(FakePeerConnection.instances).toHaveLength(0);
+    expect(wrapper.text()).toContain("This meeting invite has expired.");
+  });
+
+  it("does not submit a join if the invite expires while the answer is being prepared", async () => {
+    vi.useFakeTimers();
+    const meeting = await getKaigiCallMock();
+    const expiresAtMs = Date.now() + 2_000;
+    getKaigiCallMock.mockResolvedValue({ ...meeting, expiresAtMs });
+    let resolveAnswer!: (answer: RTCSessionDescriptionInit) => void;
+    vi.spyOn(FakePeerConnection.prototype, "createAnswer").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveAnswer = resolve;
+      }),
+    );
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+    await getButtonByText(wrapper, "Join now").trigger("click");
+    await flushPromises();
+    vi.setSystemTime(expiresAtMs + 1);
+    resolveAnswer({ type: "answer", sdp: "late-answer" });
+    await flushPromises();
+    expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("This meeting invite has expired.");
+  });
+
+  it("keeps live-invite joining manual while endpoint identity is read-only", async () => {
     window.location.hash = buildInviteHash();
     const wrapper = mountView({ writeAllowed: false });
     await flushPromises();
 
+    expect(wrapper.text()).toContain("Network not verified");
     expect(wrapper.text()).toContain("Endpoint identity is not verified.");
-    expect(wrapper.text()).toContain("Unavailable");
+    expect(
+      getButtonByText(wrapper, "Join now").attributes("disabled"),
+    ).toBeDefined();
 
-    await getButtonByText(wrapper, "Join meeting").trigger("click");
+    await getButtonByText(wrapper, "Join now").trigger("click");
+    await flushPromises();
+    expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
+
+    await wrapper.get(".kaigi-availability").get("button").trigger("click");
     await flushPromises();
 
-    expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("Endpoint identity is not verified.");
-    expect(wrapper.find(".kaigi-advanced").exists()).toBe(false);
-    expect(wrapper.find('textarea[name="kaigiOutgoingPacket"]').exists()).toBe(
-      false,
-    );
+    expect(isAdvancedOpen(wrapper)).toBe(true);
+    expect(outgoingPacketValue(wrapper)).toBe("");
   });
 
-  it("fails a live join closed without retaining or exposing a manual answer", async () => {
+  it("falls back to a manual answer when automatic join fails", async () => {
     window.location.hash = buildInviteHash();
     joinKaigiMeetingMock.mockRejectedValueOnce(
       new Error("join proof rejected"),
@@ -926,16 +1566,32 @@ describe("KaigiView", () => {
     const wrapper = mountView();
     await flushPromises();
 
-    await getButtonByText(wrapper, "Join meeting").trigger("click");
+    await getButtonByText(wrapper, "Join now").trigger("click");
     await flushPromises();
 
-    expect(wrapper.text()).toContain("join proof rejected");
-    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
-    expect(wrapper.find(".kaigi-overview-card").exists()).toBe(true);
-    expect(wrapper.find(".kaigi-advanced").exists()).toBe(false);
-    expect(wrapper.find('textarea[name="kaigiOutgoingPacket"]').exists()).toBe(
-      false,
+    expect(wrapper.text()).toContain(
+      "Answer packet ready. Automatic join failed, so send the manual answer packet to the host.",
     );
+    expect(wrapper.get(".kaigi-error").text()).toContain(
+      "Automatic join failed: join proof rejected",
+    );
+    const peer = FakePeerConnection.instances.at(-1);
+    peer?.ontrack?.({
+      streams: [
+        new FakeMediaStream([
+          new FakeMediaTrack("audio", "remote-offer-audio"),
+        ]),
+      ],
+      track: new FakeMediaTrack("audio", "remote-offer-audio"),
+    } as unknown as RTCTrackEvent);
+    await flushPromises();
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.find(".kaigi-precall").exists()).toBe(true);
+    expect(isAdvancedOpen(wrapper)).toBe(true);
+    expect(outgoingPacketValue(wrapper)).not.toBe("");
+    expect(
+      getButtonByText(wrapper, "Copy packet").attributes("disabled"),
+    ).toBeUndefined();
   });
 
   it("falls back to the manual answer path for local-only wallets", async () => {
@@ -943,65 +1599,87 @@ describe("KaigiView", () => {
     const wrapper = mountView({ localOnly: true });
     await flushPromises();
 
-    expect(wrapper.text()).toContain("Manual fallback");
+    expect(wrapper.text()).toContain("Meeting links need a live wallet");
+    expect(
+      getButtonByText(wrapper, "Join now").attributes("disabled"),
+    ).toBeDefined();
 
-    await getButtonByText(wrapper, "Join meeting").trigger("click");
+    await wrapper.get(".kaigi-availability").get("button").trigger("click");
     await flushPromises();
 
     expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain(
-      "Create a manual answer packet in Advanced signaling instead.",
-    );
     expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
-    expect(wrapper.find(".kaigi-overview-card").exists()).toBe(true);
-    expect(
-      (wrapper.get(".kaigi-advanced").element as HTMLDetailsElement).open,
-    ).toBe(true);
-    expect(
-      (
-        wrapper.get('textarea[name="kaigiOutgoingPacket"]')
-          .element as HTMLTextAreaElement
-      ).value,
-    ).toBe("");
+    expect(isAdvancedOpen(wrapper)).toBe(true);
+    expect(outgoingPacketValue(wrapper)).toBe("");
+
     await getButtonByText(wrapper, "Create manual answer packet").trigger(
       "click",
     );
     await flushPromises();
-    expect(
-      (
-        wrapper.get('textarea[name="kaigiOutgoingPacket"]')
-          .element as HTMLTextAreaElement
-      ).value,
-    ).toContain("answer-sdp");
+
+    expect(outgoingPacketValue(wrapper)).toContain("answer-sdp");
     expect(
       getButtonByText(wrapper, "Copy packet").attributes("disabled"),
     ).toBeUndefined();
   });
 
+  it("answers a pasted offer packet from the lobby", async () => {
+    const wrapper = mountView({ localOnly: true });
+    await flushPromises();
+    await wrapper.get(".kaigi-availability").get("button").trigger("click");
+    await wrapper.get('textarea[name="kaigiIncomingPacket"]').setValue(
+      stringifyKaigiSignalEnvelope(
+        buildKaigiSignalEnvelope({
+          kind: "offer",
+          roomId: "kaigi.universal:kaigi-manualroom",
+          participantId: "carol",
+          participantName: "Carol",
+          createdAtMs: Date.now(),
+          description: { type: "offer", sdp: "manual-offer-sdp" },
+        }),
+      ),
+    );
+
+    await getButtonByText(wrapper, "Create manual answer packet").trigger(
+      "click",
+    );
+    await flushPromises();
+
+    expect(FakePeerConnection.instances.at(-1)?.remoteDescription).toEqual({
+      type: "offer",
+      sdp: "manual-offer-sdp",
+    });
+    expect(outgoingPacketValue(wrapper)).toContain(
+      "kaigi.universal:kaigi-manualroom",
+    );
+    expect(wrapper.find(".kaigi-error").exists()).toBe(false);
+  });
+
   it("auto-applies a polled participant answer after host meeting creation", async () => {
     pollKaigiMeetingSignalsMock.mockImplementation(
-      async (input: { callId: string }) => [
-        {
-          entrypointHash: "0xanswer",
-          callId: input.callId,
-          participantId: "bob",
-          participantName: "Bob",
-          createdAtMs: 1_700_000_010_000,
-          answerDescription: {
-            type: "answer",
-            sdp: "remote-answer-sdp",
+      async (input: { callId: string }) => ({
+        items: [
+          {
+            entrypointHash: "0xanswer",
+            callId: input.callId,
+            participantId: "bob",
+            participantName: "Bob",
+            createdAtMs: 1_700_000_010_000,
+            answerDescription: {
+              type: "answer",
+              sdp: "remote-answer-sdp",
+            },
           },
-        },
-      ],
+        ],
+        nextCursor: "signal-cursor-1",
+      }),
     );
 
     const wrapper = mountView();
 
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
-    await flushPromises();
+    await startMeeting(wrapper);
 
     expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
-    expect(watchKaigiCallEventsMock).not.toHaveBeenCalled();
     expect(FakePeerConnection.instances[0]?.remoteDescription).toEqual({
       type: "answer",
       sdp: "remote-answer-sdp",
@@ -1009,93 +1687,67 @@ describe("KaigiView", () => {
     expect(wrapper.text()).toContain(
       "Participant answer detected and applied automatically.",
     );
-    expect(wrapper.text()).toContain("Bob");
-  });
+    expect(wrapper.find(".kaigi-invite-card").exists()).toBe(false);
+    expect(wrapper.get(".kaigi-remote-label").text()).toBe("Bob");
+    expect(wrapper.get(".kaigi-stage-status").text()).toBe("Connected");
+    expect(wrapper.get(".kaigi-self-view").classes()).toContain("is-pip");
 
-  it("retains a live host meeting when the on-chain end fails", async () => {
-    pollKaigiMeetingSignalsMock.mockImplementation(
-      async (input: { callId: string }) => [
-        {
-          entrypointHash: "0xanswer-end",
-          callId: input.callId,
-          participantId: "bob",
-          participantName: "Bob",
-          createdAtMs: 1_700_000_010_000,
-          answerDescription: {
-            type: "answer",
-            sdp: "remote-answer-sdp",
-          },
-        },
-      ],
+    await getButtonByText(wrapper, "End meeting").trigger("click");
+    await flushPromises();
+
+    expect(endKaigiMeetingMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chainId: TAIRA_CHAIN_ID,
+        networkId: TAIRA_NETWORK_ID,
+        hostAccountId: "alice@wonderland",
+      }),
     );
-    endKaigiMeetingMock.mockRejectedValueOnce(new Error("end rejected"));
-    const wrapper = mountView();
-
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
-    await flushPromises();
-    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
-
-    await getButtonByText(wrapper, "Hang up").trigger("click");
-    await flushPromises();
-
-    expect(endKaigiMeetingMock).toHaveBeenCalledTimes(1);
     expect(endKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
       "assetDefinitionId",
     );
-    expect(wrapper.text()).toContain("end rejected");
-    expect(wrapper.text()).not.toContain("Meeting ended locally.");
-    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
-
-    await getButtonByText(wrapper, "Hang up").trigger("click");
-    await flushPromises();
-
-    expect(endKaigiMeetingMock).toHaveBeenCalledTimes(2);
-    expect(wrapper.text()).toContain("Meeting ended.");
     expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Meeting ended.");
+    expect(wrapper.text()).toContain("Meeting end finalized in block 17");
   });
 
-  it("checks for signals again when the Kaigi call stream reports a roster update", async () => {
+  it("checks for signals again on the bounded polling interval", async () => {
+    vi.useFakeTimers();
     let signalPollCount = 0;
     pollKaigiMeetingSignalsMock.mockImplementation(
       async (input: { callId: string }) => {
         signalPollCount += 1;
         if (signalPollCount === 1) {
-          return [];
+          return { items: [], nextCursor: "signal-cursor-1" };
         }
-        return [
-          {
-            entrypointHash: "0xanswer-2",
-            callId: input.callId,
-            participantId: "bob",
-            participantName: "Bob",
-            createdAtMs: 1_700_000_020_000,
-            answerDescription: {
-              type: "answer",
-              sdp: "stream-answer-sdp",
+        return {
+          items: [
+            {
+              entrypointHash: "0xanswer-2",
+              callId: input.callId,
+              participantId: "bob",
+              participantName: "Bob",
+              createdAtMs: 1_700_000_020_000,
+              answerDescription: {
+                type: "answer",
+                sdp: "stream-answer-sdp",
+              },
             },
-          },
-        ];
+          ],
+        };
       },
     );
-    watchKaigiCallEventsMock.mockImplementation(
-      async (
-        input: { callId: string },
-        onEvent: (event: { kind: string; callId: string }) => Promise<void>,
-      ) => {
-        await onEvent({
-          kind: "roster_updated",
-          callId: input.callId,
-        });
-        return "watch-2";
-      },
-    );
-
     const wrapper = mountView();
 
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await startMeeting(wrapper);
+
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
     await flushPromises();
 
     expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(2);
+    expect(pollKaigiMeetingSignalsMock.mock.calls[1]?.[0]).toMatchObject({
+      cursor: "signal-cursor-1",
+    });
     expect(FakePeerConnection.instances[0]?.remoteDescription).toEqual({
       type: "answer",
       sdp: "stream-answer-sdp",
@@ -1109,8 +1761,7 @@ describe("KaigiView", () => {
     vi.useFakeTimers();
     const wrapper = mountView();
 
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
-    await flushPromises();
+    await startMeeting(wrapper);
     expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(5_000);
@@ -1124,63 +1775,70 @@ describe("KaigiView", () => {
         {
           displayName: "Bob",
           domain: "wonderland",
-          accountId: "testuBob",
-          i105AccountId: "sorauBob",
+          accountId: "bob@wonderland",
           publicKeyHex: "ef".repeat(32),
           localOnly: false,
         },
       ],
-      activeAccountId: "testuBob",
+      activeAccountId: "bob@wonderland",
     });
     await flushPromises();
 
     await vi.advanceTimersByTimeAsync(15_000);
     await flushPromises();
     expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(2);
-    expect(stopWatchingKaigiCallEventsMock).toHaveBeenCalledWith({
-      subscriptionId: "watch-1",
-    });
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
   });
 
-  it("reconnects a closed Kaigi event stream with bounded backoff", async () => {
+  it("retries bounded polling after a temporary signal read failure", async () => {
     vi.useFakeTimers();
+    pollKaigiMeetingSignalsMock
+      .mockRejectedValueOnce(new Error("temporary signal read failure"))
+      .mockResolvedValue({ items: [] });
     const wrapper = mountView();
 
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
-    await flushPromises();
-    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
+    await startMeeting(wrapper);
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("Connection error");
+    expect(wrapper.text()).not.toContain("temporary signal read failure");
 
-    const firstWatchInput = watchKaigiCallEventsMock.mock.calls[0]?.[0] as {
-      callId: string;
-    };
-    const firstWatchCallback = watchKaigiCallEventsMock.mock
-      .calls[0]?.[1] as (event: {
-      kind: "stream_closed";
-      callId: string;
-    }) => Promise<void>;
-    await firstWatchCallback({
-      kind: "stream_closed",
-      callId: firstWatchInput.callId,
-    });
-
-    await vi.advanceTimersByTimeAsync(999);
-    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(5_000);
     await flushPromises();
-    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(2);
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).not.toContain("Connection error");
   });
 
-  it("deletes insecure persisted host secrets instead of resuming them", async () => {
+  it("restores the latest live host meeting from persisted state", async () => {
+    const nowMs = Date.now();
+    const secretId = "ab".repeat(16);
+    kaigiVaultSecrets.set(secretId, {
+      inviteSecretBase64Url: KAIGI_INVITE_SECRET,
+      hostKaigiKeys: {
+        publicKeyBase64Url: HOST_PUBLIC_KEY,
+        privateKeyBase64Url: HOST_PRIVATE_KEY,
+      },
+    });
     localStorage.setItem(
       KAIGI_STORAGE_KEY,
       JSON.stringify({
+        schema: KAIGI_STORAGE_SCHEMA,
         hostSessions: [
           {
-            inviteSecretBase64Url: KAIGI_INVITE_SECRET,
-            hostKaigiKeys: {
-              publicKeyBase64Url: KAIGI_HOST_PUBLIC_KEY,
-              privateKeyBase64Url: KAIGI_HOST_PRIVATE_KEY,
-            },
+            endpointScope: buildEndpointIdentityScope({
+              toriiUrl: "http://localhost:8080",
+              observedNetworkId: TAIRA_NETWORK_ID,
+              observedNetworkPrefix: 369,
+            }),
+            accountId: "alice@wonderland",
+            callId: "kaigi.universal:kaigi-testroom",
+            meetingCode: "testroom",
+            secretId,
+            hostKaigiPublicKeyBase64Url: HOST_PUBLIC_KEY,
+            createdAtMs: nowMs,
+            scheduledStartMs: nowMs + 60_000,
+            expiresAtMs: nowMs + 24 * 60 * 60 * 1000,
+            title: null,
+            live: true,
           },
         ],
       }),
@@ -1189,76 +1847,117 @@ describe("KaigiView", () => {
     const wrapper = mountView();
     await flushPromises();
 
-    expect(getKaigiCallMock).not.toHaveBeenCalled();
-    expect(localStorage.getItem(KAIGI_STORAGE_KEY)).toBeNull();
-    expect(wrapper.text()).not.toContain("Resumed active meeting link.");
+    expect(getKaigiCallMock).toHaveBeenCalledWith({
+      toriiUrl: "http://localhost:8080",
+      callId: "kaigi.universal:kaigi-testroom",
+      inviteSecretBase64Url: KAIGI_INVITE_SECRET,
+    });
+    expect(wrapper.text()).toContain("Resumed active meeting link.");
+    expect(wrapper.get(".kaigi-invite-card").text()).toContain(
+      "Your meeting is ready",
+    );
+    expect(wrapper.get(".kaigi-stage-title").text()).toContain("Demo Call");
+  });
+
+  it("drops a persisted host meeting that can no longer be restored", async () => {
+    const nowMs = Date.now();
+    const secretId = "cd".repeat(16);
+    kaigiVaultSecrets.set(secretId, {
+      inviteSecretBase64Url: KAIGI_INVITE_SECRET,
+      hostKaigiKeys: {
+        publicKeyBase64Url: HOST_PUBLIC_KEY,
+        privateKeyBase64Url: HOST_PRIVATE_KEY,
+      },
+    });
+    localStorage.setItem(
+      KAIGI_STORAGE_KEY,
+      JSON.stringify({
+        schema: KAIGI_STORAGE_SCHEMA,
+        hostSessions: [
+          {
+            endpointScope: buildEndpointIdentityScope({
+              toriiUrl: "http://localhost:8080",
+              observedNetworkId: TAIRA_NETWORK_ID,
+              observedNetworkPrefix: 369,
+            }),
+            accountId: "alice@wonderland",
+            callId: "kaigi.universal:kaigi-testroom",
+            meetingCode: "testroom",
+            secretId,
+            hostKaigiPublicKeyBase64Url: HOST_PUBLIC_KEY,
+            createdAtMs: nowMs,
+            scheduledStartMs: nowMs + 60_000,
+            expiresAtMs: nowMs + 24 * 60 * 60 * 1000,
+            title: null,
+            live: true,
+          },
+        ],
+      }),
+    );
+    vi.spyOn(
+      FakePeerConnection.prototype,
+      "setLocalDescription",
+    ).mockRejectedValueOnce(new Error("stale offer"));
+
+    const wrapper = mountView();
+    await flushPromises();
+
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(false);
+    expect(wrapper.text()).toContain("Meet with anyone");
+    expect(pollKaigiMeetingSignalsMock).not.toHaveBeenCalled();
+    expect(deleteKaigiHostSessionSecretMock).toHaveBeenCalled();
   });
 
   it("renders remote media when the browser emits streamless track events", async () => {
     FakePeerConnection.emitStreamlessTrackEvents = true;
     pollKaigiMeetingSignalsMock.mockImplementation(
-      async (input: { callId: string }) => [
-        {
-          entrypointHash: "0xanswer",
-          callId: input.callId,
-          participantId: "bob",
-          participantName: "Bob",
-          createdAtMs: 1_700_000_010_000,
-          answerDescription: {
-            type: "answer",
-            sdp: "remote-answer-sdp",
+      async (input: { callId: string }) => ({
+        items: [
+          {
+            entrypointHash: "0xanswer",
+            callId: input.callId,
+            participantId: "bob",
+            participantName: "Bob",
+            createdAtMs: 1_700_000_010_000,
+            answerDescription: {
+              type: "answer",
+              sdp: "remote-answer-sdp",
+            },
           },
-        },
-      ],
+        ],
+      }),
     );
 
     const wrapper = mountView();
 
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
-    await flushPromises();
+    await startMeeting(wrapper);
 
-    expect(wrapper.text()).not.toContain(
-      "No remote media yet. The other user will appear here after the answer is applied and media starts flowing.",
-    );
     expect(FakePeerConnection.instances[0]?.connectionState).toBe("connected");
+    expect(wrapper.find(".kaigi-remote-video.is-visible").exists()).toBe(true);
+    expect(wrapper.find(".kaigi-remote-placeholder").exists()).toBe(false);
   });
 
-  it("allows only a local-only host to apply a pasted manual answer", async () => {
-    const wrapper = mountView({ localOnly: true });
-
-    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+  it("connects as soon as a manual answer packet is pasted", async () => {
+    const wrapper = mountView({ kaigiSupported: false });
     await flushPromises();
+    await wrapper.get(".kaigi-availability").get("button").trigger("click");
     await getButtonByText(wrapper, "Create manual offer packet").trigger(
       "click",
     );
     await flushPromises();
 
-    const outgoing = (
-      wrapper.get('textarea[name="kaigiOutgoingPacket"]')
-        .element as HTMLTextAreaElement
-    ).value;
-    const roomId = String(
-      (JSON.parse(outgoing) as { roomId?: unknown }).roomId ?? "",
-    );
-    expect(JSON.parse(outgoing)).not.toHaveProperty("walletIdentity");
+    const roomId = JSON.parse(outgoingPacketValue(wrapper)).roomId as string;
     readTextMock.mockResolvedValueOnce(buildAnswerPacket(roomId));
 
     await getButtonByText(wrapper, "Paste from clipboard").trigger("click");
     await flushPromises();
 
-    expect(document.body.querySelector(".ui-dialog[open]")).toBeTruthy();
-    expect(document.body.textContent).toContain("Participant answer ready");
-    expect(document.body.textContent).toContain(
-      "The guest answer packet is ready. Apply it now so audio and video can start.",
-    );
-
-    getTeleportedButtonByText("Apply answer packet").click();
-    await flushPromises();
-
+    expect(document.body.querySelector(".ui-dialog[open]")).toBeFalsy();
     expect(FakePeerConnection.instances[0]?.remoteDescription).toEqual({
       type: "answer",
       sdp: "manual-answer-sdp",
     });
-    expect(document.body.querySelector(".ui-dialog[open]")).toBeFalsy();
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    expect(wrapper.get(".kaigi-remote-label").text()).toBe("Bob");
   });
 });

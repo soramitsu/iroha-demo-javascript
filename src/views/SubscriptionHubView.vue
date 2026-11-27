@@ -156,7 +156,7 @@
           <select v-model="form.planId">
             <option value="">{{ t("Select plan") }}</option>
             <option
-              v-for="plan in subscriptions.plans"
+              v-for="plan in visiblePlans"
               :key="plan.plan_id"
               :value="plan.plan_id"
             >
@@ -177,7 +177,12 @@
         </label>
         <p class="transaction-fee-note subscription-span-2">
           <span>{{ t("Fee") }}</span>
-          <strong>{{ formatTransactionFee(null, t) }}</strong>
+          <strong>{{
+            formatTransactionFee(
+              transactionFeeHintForEndpoint(session.connection.toriiUrl),
+              t,
+            )
+          }}</strong>
         </p>
         <button
           type="submit"
@@ -214,32 +219,44 @@
 
       <div class="subscription-plan-list">
         <p class="meta-label">{{ t("Available plans") }}</p>
-        <div
-          v-if="subscriptions.plans.length"
-          class="subscription-stack compact"
-        >
-          <article
-            v-for="plan in subscriptions.plans"
-            :key="plan.plan_id"
-            class="subscription-card compact"
+        <template v-if="subscriptions.plans.length">
+          <div
+            id="subscription-plan-card-list"
+            class="subscription-stack compact"
           >
-            <div class="subscription-card-main">
-              <div class="subscription-header">
-                <div class="subscription-headline">
-                  <h3>{{ planLabel(plan) }}</h3>
-                  <p class="helper mono">{{ plan.plan_id }}</p>
+            <article
+              v-for="plan in visiblePlans"
+              :key="plan.plan_id"
+              class="subscription-card compact"
+            >
+              <div class="subscription-card-main">
+                <div class="subscription-header">
+                  <div class="subscription-headline">
+                    <h3>{{ planLabel(plan) }}</h3>
+                    <p class="helper mono">{{ plan.plan_id }}</p>
+                  </div>
+                </div>
+                <div class="subscription-meta">
+                  <span>{{
+                    t("Provider: {value}", { value: planProvider(plan) })
+                  }}</span>
+                  <span>{{ planPricingLabel(plan) }}</span>
+                  <span>{{ planCadenceLabel(plan) }}</span>
                 </div>
               </div>
-              <div class="subscription-meta">
-                <span>{{
-                  t("Provider: {value}", { value: planProvider(plan) })
-                }}</span>
-                <span>{{ planPricingLabel(plan) }}</span>
-                <span>{{ planCadenceLabel(plan) }}</span>
-              </div>
-            </div>
-          </article>
-        </div>
+            </article>
+          </div>
+          <div v-if="hasMorePlans" class="subscription-list-actions">
+            <AppButton
+              variant="secondary"
+              data-testid="load-more-subscription-plans"
+              aria-controls="subscription-plan-card-list"
+              @click="showMorePlans"
+            >
+              {{ t("Load more") }}
+            </AppButton>
+          </div>
+        </template>
         <p
           v-else-if="!subscriptions.plansError"
           class="helper subscription-empty"
@@ -268,130 +285,147 @@
       <p v-if="subscriptions.recordsError" class="message warning">
         {{ subscriptions.recordsError }}
       </p>
-      <div v-else-if="sortedRecords.length" class="subscription-stack">
-        <article
-          v-for="record in sortedRecords"
-          :key="record.subscription_id"
-          class="subscription-card"
-        >
-          <div class="subscription-card-main">
-            <div class="subscription-header">
-              <div class="subscription-headline">
-                <h3>{{ recordTitle(record) }}</h3>
-                <p class="helper">
-                  {{ recordPricingLabel(record) }}
-                  ·
-                  {{ recordCadenceLabel(record) }}
-                </p>
+      <template v-else-if="sortedRecords.length">
+        <div id="subscription-record-card-list" class="subscription-stack">
+          <article
+            v-for="record in visibleRecords"
+            :key="record.subscription_id"
+            class="subscription-card"
+          >
+            <div class="subscription-card-main">
+              <div class="subscription-header">
+                <div class="subscription-headline">
+                  <h3>{{ recordTitle(record) }}</h3>
+                  <p class="helper">
+                    {{ recordPricingLabel(record) }}
+                    ·
+                    {{ recordCadenceLabel(record) }}
+                  </p>
+                </div>
+                <span class="pill" :class="statusTone(record)">{{
+                  statusLabel(record)
+                }}</span>
               </div>
-              <span class="pill" :class="statusTone(record)">{{
-                statusLabel(record)
-              }}</span>
-            </div>
-            <div class="subscription-meta">
-              <span>{{
-                t("Next: {date}", {
-                  date: formatDateMs(recordNextCharge(record)),
-                })
-              }}</span>
-              <span>{{
-                t("Period end: {date}", {
-                  date: formatDateMs(subscriptionPeriodEndMs(record)),
-                })
-              }}</span>
-              <span v-if="subscriptionCancelAtPeriodEnd(record)">
-                {{ t("Canceling at period end") }}
-              </span>
-            </div>
-            <div
-              v-if="subscriptionLatestInvoice(record)"
-              class="subscription-meta"
-            >
-              <span>{{ invoiceLabel(record) }}</span>
-            </div>
-            <details class="technical-details compact">
-              <summary>{{ t("Subscription details") }}</summary>
-              <div class="grid-2">
-                <div class="kv">
-                  <span class="kv-label">{{ t("Subscription NFT ID") }}</span>
-                  <span class="kv-value mono">{{
-                    record.subscription_id
-                  }}</span>
-                </div>
-                <div class="kv">
-                  <span class="kv-label">{{ t("Plan ID") }}</span>
-                  <span class="kv-value mono">{{
-                    subscriptionPlanIdFromItem(record) || t("—")
-                  }}</span>
-                </div>
-                <div class="kv">
-                  <span class="kv-label">{{ t("Provider") }}</span>
-                  <span class="kv-value mono">{{
-                    subscriptionProviderFromItem(record) || t("—")
-                  }}</span>
-                </div>
-                <div class="kv">
-                  <span class="kv-label">{{ t("Billing trigger") }}</span>
-                  <span class="kv-value mono">{{
-                    billingTriggerId(record) || t("—")
-                  }}</span>
-                </div>
+              <div class="subscription-meta">
+                <span>{{
+                  t("Next: {date}", {
+                    date: formatDateMs(recordNextCharge(record)),
+                  })
+                }}</span>
+                <span>{{
+                  t("Period end: {date}", {
+                    date: formatDateMs(subscriptionPeriodEndMs(record)),
+                  })
+                }}</span>
+                <span v-if="subscriptionCancelAtPeriodEnd(record)">
+                  {{ t("Canceling at period end") }}
+                </span>
               </div>
-            </details>
-          </div>
-          <p class="transaction-fee-note">
-            <span>{{ t("Fee") }}</span>
-            <strong>{{ formatTransactionFee(null, t) }}</strong>
-          </p>
-          <div class="subscription-actions">
-            <button
-              class="secondary"
-              :disabled="
-                !subscriptionOperationSupported(
-                  pauseOperationForRecord(record),
-                ) ||
-                !recordBelongsToCurrentContext(record) ||
-                recordHasPendingReconciliation(record) ||
-                Boolean(actionBusy) ||
-                !canPauseOrResume(record)
-              "
-              @click="togglePause(record)"
-            >
-              {{ pauseLabel(record) }}
-            </button>
-            <button
-              class="secondary"
-              :disabled="
-                !subscriptionOperationSupported(
-                  cancelOperationForRecord(record),
-                ) ||
-                !recordBelongsToCurrentContext(record) ||
-                recordHasPendingReconciliation(record) ||
-                Boolean(actionBusy) ||
-                !canCancelOrKeep(record)
-              "
-              @click="toggleCancel(record)"
-            >
-              {{ cancelLabel(record) }}
-            </button>
-            <button
-              class="ghost"
-              :disabled="
-                !subscriptionOperationSupported(
-                  SUBSCRIPTION_WRITE_OPERATIONS.charge,
-                ) ||
-                !recordBelongsToCurrentContext(record) ||
-                recordHasPendingReconciliation(record) ||
-                Boolean(actionBusy) ||
-                !canChargeNow(record)
-              "
-              @click="chargeNow(record)"
-            >
-              {{ t("Charge now") }}
-            </button>
-          </div>
-        </article>
-      </div>
+              <div
+                v-if="subscriptionLatestInvoice(record)"
+                class="subscription-meta"
+              >
+                <span>{{ invoiceLabel(record) }}</span>
+              </div>
+              <details class="technical-details compact">
+                <summary>{{ t("Subscription details") }}</summary>
+                <div class="grid-2">
+                  <div class="kv">
+                    <span class="kv-label">{{ t("Subscription NFT ID") }}</span>
+                    <span class="kv-value mono">{{
+                      record.subscription_id
+                    }}</span>
+                  </div>
+                  <div class="kv">
+                    <span class="kv-label">{{ t("Plan ID") }}</span>
+                    <span class="kv-value mono">{{
+                      subscriptionPlanIdFromItem(record) || t("—")
+                    }}</span>
+                  </div>
+                  <div class="kv">
+                    <span class="kv-label">{{ t("Provider") }}</span>
+                    <span class="kv-value mono">{{
+                      subscriptionProviderFromItem(record) || t("—")
+                    }}</span>
+                  </div>
+                  <div class="kv">
+                    <span class="kv-label">{{ t("Billing trigger") }}</span>
+                    <span class="kv-value mono">{{
+                      billingTriggerId(record) || t("—")
+                    }}</span>
+                  </div>
+                </div>
+              </details>
+            </div>
+            <p class="transaction-fee-note">
+              <span>{{ t("Fee") }}</span>
+              <strong>{{
+                formatTransactionFee(
+                  transactionFeeHintForEndpoint(session.connection.toriiUrl),
+                  t,
+                )
+              }}</strong>
+            </p>
+            <div class="subscription-actions">
+              <button
+                class="secondary"
+                :disabled="
+                  !subscriptionOperationSupported(
+                    pauseOperationForRecord(record),
+                  ) ||
+                  !recordBelongsToCurrentContext(record) ||
+                  recordHasPendingReconciliation(record) ||
+                  Boolean(actionBusy) ||
+                  !canPauseOrResume(record)
+                "
+                @click="togglePause(record)"
+              >
+                {{ pauseLabel(record) }}
+              </button>
+              <button
+                class="secondary"
+                :disabled="
+                  !subscriptionOperationSupported(
+                    cancelOperationForRecord(record),
+                  ) ||
+                  !recordBelongsToCurrentContext(record) ||
+                  recordHasPendingReconciliation(record) ||
+                  Boolean(actionBusy) ||
+                  !canCancelOrKeep(record)
+                "
+                @click="toggleCancel(record)"
+              >
+                {{ cancelLabel(record) }}
+              </button>
+              <button
+                class="ghost"
+                :disabled="
+                  !subscriptionOperationSupported(
+                    SUBSCRIPTION_WRITE_OPERATIONS.charge,
+                  ) ||
+                  !recordBelongsToCurrentContext(record) ||
+                  recordHasPendingReconciliation(record) ||
+                  Boolean(actionBusy) ||
+                  !canChargeNow(record)
+                "
+                @click="chargeNow(record)"
+              >
+                {{ t("Charge now") }}
+              </button>
+            </div>
+          </article>
+        </div>
+        <div v-if="hasMoreRecords" class="subscription-list-actions">
+          <AppButton
+            variant="secondary"
+            data-testid="load-more-subscriptions"
+            aria-controls="subscription-record-card-list"
+            @click="showMoreRecords"
+          >
+            {{ t("Load more") }}
+          </AppButton>
+        </div>
+      </template>
       <EmptyState
         v-else-if="!subscriptions.recordsError"
         :title="t('No subscriptions yet')"
@@ -442,9 +476,11 @@ import {
   formatPlanCadence,
   formatPlanPricing,
   formatSubscriptionQuantity,
+  normalizeSubscriptionInvoiceStatus,
   planFromSubscriptionItem,
   planIdFromPlanItem,
   planPayloadFromPlanItem,
+  SUBSCRIPTION_I18N_KEYS,
   subscriptionCancelAtPeriodEnd,
   subscriptionLatestInvoice,
   subscriptionNextChargeMs,
@@ -457,6 +493,7 @@ import { deriveAssetSymbol } from "@/utils/assetId";
 import {
   appendTransactionFee,
   formatTransactionFee,
+  transactionFeeHintForEndpoint,
 } from "@/utils/transactionFee";
 
 const subscriptions = useSubscriptionStore();
@@ -474,6 +511,9 @@ const formError = ref("");
 const actionBusy = ref("");
 const actionMessage = ref("");
 const workspaceMode = ref<"current" | "add">("current");
+const PROGRESSIVE_LIST_SIZE = 24;
+const visibleRecordCount = ref(PROGRESSIVE_LIST_SIZE);
+const visiblePlanCount = ref(PROGRESSIVE_LIST_SIZE);
 let actionGeneration = 0;
 
 const SUBSCRIPTION_WRITE_OPERATIONS = {
@@ -527,8 +567,9 @@ const subscriptionWriteReason = (operation?: SubscriptionWriteOperation) => {
 
 const unitLabel = computed(() => {
   const asset = session.connection.assetDefinitionId || "";
-  if (!asset) return "units";
-  return deriveAssetSymbol(asset, "units");
+  const fallback = t(SUBSCRIPTION_I18N_KEYS.units);
+  if (!asset) return fallback;
+  return deriveAssetSymbol(asset, fallback);
 });
 
 const sortedRecords = computed(() =>
@@ -538,6 +579,30 @@ const sortedRecords = computed(() =>
     return left - right;
   }),
 );
+const visibleRecords = computed(() =>
+  sortedRecords.value.slice(0, visibleRecordCount.value),
+);
+const visiblePlans = computed(() =>
+  subscriptions.plans.slice(0, visiblePlanCount.value),
+);
+const hasMoreRecords = computed(
+  () => visibleRecords.value.length < sortedRecords.value.length,
+);
+const hasMorePlans = computed(
+  () => visiblePlans.value.length < subscriptions.plans.length,
+);
+const showMoreRecords = () => {
+  visibleRecordCount.value = Math.min(
+    visibleRecordCount.value + PROGRESSIVE_LIST_SIZE,
+    sortedRecords.value.length,
+  );
+};
+const showMorePlans = () => {
+  visiblePlanCount.value = Math.min(
+    visiblePlanCount.value + PROGRESSIVE_LIST_SIZE,
+    subscriptions.plans.length,
+  );
+};
 
 const activeCount = computed(
   () =>
@@ -600,10 +665,10 @@ const currentSubscriptionContext = () => {
     toriiUrl: session.connection.toriiUrl.trim(),
     accountId: activeAccountId.value.trim(),
     chainId: session.connection.chainId.trim(),
+    networkId: session.connection.networkId.trim(),
     networkPrefix: session.connection.networkPrefix,
-    observedChainId: inspection?.observed?.chainId?.trim() ?? "",
+    observedNetworkId: inspection?.observed?.networkId?.trim() ?? "",
     observedNetworkPrefix: inspection?.observed?.networkPrefix ?? null,
-    observedGenesisHash: inspection?.observed?.genesisHash ?? "",
     identityStatus: inspection?.identityStatus ?? "uninspected",
   };
 };
@@ -661,6 +726,10 @@ const refresh = async () => {
 watch(
   () => subscriptions.plans.map((plan) => plan.plan_id).join("|"),
   () => {
+    visiblePlanCount.value = Math.min(
+      Math.max(PROGRESSIVE_LIST_SIZE, visiblePlanCount.value),
+      Math.max(PROGRESSIVE_LIST_SIZE, subscriptions.plans.length),
+    );
     if (!form.planId && subscriptions.plans[0]) {
       form.planId = subscriptions.plans[0].plan_id;
     }
@@ -668,8 +737,21 @@ watch(
 );
 
 watch(
+  () => sortedRecords.value.map((record) => record.subscription_id).join("|"),
+  () => {
+    visibleRecordCount.value = Math.min(
+      Math.max(PROGRESSIVE_LIST_SIZE, visibleRecordCount.value),
+      Math.max(PROGRESSIVE_LIST_SIZE, sortedRecords.value.length),
+    );
+  },
+  { flush: "sync" },
+);
+
+watch(
   () => JSON.stringify(currentSubscriptionContext()),
   () => {
+    visibleRecordCount.value = PROGRESSIVE_LIST_SIZE;
+    visiblePlanCount.value = PROGRESSIVE_LIST_SIZE;
     actionGeneration += 1;
     actionBusy.value = "";
     actionMessage.value = "";
@@ -823,15 +905,11 @@ const invoiceLabel = (record: SubscriptionListItemView) => {
   const amount =
     formatSubscriptionQuantity(invoice.amount, formatSubscriptionAmount) ||
     t("—");
-  const rawStatus = invoice.status;
-  const status =
-    typeof rawStatus === "object" && rawStatus
-      ? String((rawStatus as Record<string, unknown>).status ?? "")
-      : String(rawStatus ?? "");
+  const status = normalizeSubscriptionInvoiceStatus(invoice.status);
   return t("Last invoice: {amount} {unit} ({status})", {
     amount,
     unit,
-    status: status || t("unknown"),
+    status: status === "unknown" ? t("unknown") : status,
   });
 };
 
@@ -953,8 +1031,9 @@ const subscribe = async () => {
         })} · ${t("Block {height}", {
           height: result.finality.blockHeight,
         })}`,
-        result.feeQuote,
+        result,
         t,
+        transactionFeeHintForEndpoint(context.toriiUrl),
       ),
       result,
     );
@@ -1033,8 +1112,9 @@ const runRecordAction = async (
         })} · ${t("Block {height}", {
           height: result.finality.blockHeight,
         })}`,
-        result.feeQuote,
+        result,
         t,
+        transactionFeeHintForEndpoint(context.toriiUrl),
       ),
       result,
     );
@@ -1078,8 +1158,9 @@ const reconcilePendingTransaction = async (
         `${message} · ${t("Block {height}", {
           height: result.finality.blockHeight,
         })}`,
-        result.feeQuote,
+        result,
         t,
+        transactionFeeHintForEndpoint(context.toriiUrl),
       ),
       result,
     );
@@ -1137,5 +1218,11 @@ const shortenIdentifier = (value: string) => {
   background: var(--frost-panel-inset);
   -webkit-backdrop-filter: var(--frost-filter-soft);
   backdrop-filter: var(--frost-filter-soft);
+}
+
+.subscription-list-actions {
+  display: flex;
+  justify-content: center;
+  margin-block-start: 16px;
 }
 </style>

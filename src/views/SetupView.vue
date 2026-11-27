@@ -21,8 +21,8 @@
           <input v-model="connectionForm.toriiUrl" readonly />
         </label>
         <label>
-          {{ t("Chain ID") }}
-          <input v-model="connectionForm.chainId" readonly />
+          {{ t("NetworkId") }}
+          <input v-model="connectionForm.networkId" readonly />
         </label>
         <label>
           {{ t("Asset Definition ID") }}
@@ -34,14 +34,27 @@
             v-model.number="connectionForm.networkPrefix"
             type="number"
             min="0"
-            max="16383"
+            max="65535"
             readonly
           />
         </label>
       </div>
+      <details class="setup-asset-literal">
+        <summary>{{ t("Edit raw asset ID") }}</summary>
+        <label>
+          {{ t("Raw asset ID") }}
+          <input
+            v-model="assetDefinitionDraft"
+            data-testid="raw-asset-id-input"
+          />
+        </label>
+      </details>
       <div class="actions">
         <button :disabled="pingLoading" @click="handlePing">
           {{ t("Check health") }}
+        </button>
+        <button class="secondary" @click="saveConnection">
+          {{ t("Save") }}
         </button>
       </div>
       <p v-if="pingMessage" class="helper">{{ pingMessage }}</p>
@@ -49,7 +62,7 @@
 
     <section class="card setup-identity-card">
       <header class="card-header">
-        <h2>{{ t("Key Material") }}</h2>
+        <h2>{{ t("Wallet identity") }}</h2>
       </header>
       <div class="form-grid">
         <label>
@@ -62,26 +75,14 @@
         </label>
         <label>
           {{ t("Signing algorithm") }}
-          <select
-            v-model="userForm.signingAlgorithm"
-            :disabled="signingAlgorithmsUnavailable"
-          >
-            <option
-              v-for="option in signingAlgorithmOptions"
-              :key="option.id"
-              :value="option.id"
-            >
-              {{ option.label }}
-            </option>
-          </select>
+          <input
+            :value="signingAlgorithmLabel(userForm.signingAlgorithm)"
+            readonly
+          />
         </label>
         <p v-if="signingAlgorithmCapabilityError" class="helper error">
           {{ signingAlgorithmCapabilityError }}
         </p>
-        <label>
-          {{ t("Private Key (hex)") }}
-          <textarea v-model="userForm.privateKeyHex" rows="2"></textarea>
-        </label>
         <label>
           {{ t("Public Key") }}
           <textarea
@@ -92,14 +93,7 @@
         </label>
         <label>
           {{ t("Canonical I105 Account ID") }}
-          <input
-            :value="
-              userForm.i105DefaultAccountId ||
-              userForm.i105AccountId ||
-              userForm.accountId
-            "
-            readonly
-          />
+          <input :value="userForm.accountId" readonly />
         </label>
       </div>
       <p class="helper">
@@ -114,21 +108,8 @@
       </p>
       <div class="actions">
         <button
-          :disabled="generating || signingAlgorithmsUnavailable"
-          @click="handleGenerate"
-        >
-          {{ t("Generate pair") }}
-        </button>
-        <button
           class="secondary"
-          :disabled="!userForm.privateKeyHex || signingAlgorithmsUnavailable"
-          @click="handleDerivePublic"
-        >
-          {{ t("Derive from private key") }}
-        </button>
-        <button
-          class="secondary"
-          :disabled="signingAlgorithmsUnavailable"
+          :disabled="!userForm.accountId || signingAlgorithmsUnavailable"
           @click="saveUser"
         >
           {{ t("Save identity") }}
@@ -160,10 +141,6 @@
           <input v-model="authorityForm.accountId" />
         </label>
         <label>
-          {{ t("Authority Private Key (hex)") }}
-          <textarea v-model="authorityForm.privateKeyHex" rows="2"></textarea>
-        </label>
-        <label>
           {{ t("Authority signing algorithm") }}
           <select
             v-model="authorityForm.signingAlgorithm"
@@ -183,16 +160,17 @@
         </p>
         <label>
           {{ t("Account Metadata (JSON)") }}
-          <textarea
-            v-model="metadataInput"
-            data-testid="registration-metadata-input"
-            rows="4"
-          ></textarea>
+          <textarea v-model="metadataInput" rows="4"></textarea>
         </label>
       </div>
       <p class="transaction-fee-note">
         <span>{{ t("Fee") }}</span>
-        <strong>{{ formatTransactionFee(null, t) }}</strong>
+        <strong>{{
+          formatTransactionFee(
+            transactionFeeHintForEndpoint(connectionForm.toriiUrl),
+            t,
+          )
+        }}</strong>
       </p>
       <div class="actions">
         <button :disabled="registering || !canRegister" @click="handleRegister">
@@ -218,21 +196,18 @@ import { useAppI18n } from "@/composables/useAppI18n";
 import { useSessionStore } from "@/stores/session";
 import {
   deriveAccountAddress,
-  derivePublicKey,
-  generateKeyPair,
-  getSigningAlgorithms,
-  isSecureVaultAvailable,
+  getWalletSigningAlgorithms,
+  listAccountSecretFlags,
   pingTorii,
   registerAccount,
-  storeAccountSecret,
 } from "@/services/iroha";
 import { CHAIN_PRESETS, DEFAULT_CHAIN_PRESET } from "@/constants/chains";
 import { formatAssetDefinitionLabel } from "@/utils/assetId";
 import { toUserFacingErrorMessage } from "@/utils/errorMessage";
-import { parseJsonWithoutDuplicateObjectKeys } from "@/utils/json";
 import {
   appendTransactionFee,
   formatTransactionFee,
+  transactionFeeHintForEndpoint,
 } from "@/utils/transactionFee";
 import { assertFinalizedSubmissionResult } from "@/utils/transactionFinality";
 import {
@@ -247,13 +222,11 @@ const { t } = useAppI18n();
 const DEFAULT_DOMAIN_LABEL = "default";
 
 const connectionForm = reactive({ ...session.connection });
-const signingAlgorithmOptions = ref([
-  {
-    id: DEFAULT_SIGNING_ALGORITHM,
-    label: signingAlgorithmLabel(DEFAULT_SIGNING_ALGORITHM),
-    isDefault: true,
-  },
-]);
+const signingAlgorithmOptions = ref<
+  Awaited<ReturnType<typeof getWalletSigningAlgorithms>>
+>([]);
+let signingAlgorithmRequest = 0;
+const assetDefinitionDraft = ref("");
 const activeNetworkPreset = computed(() =>
   CHAIN_PRESETS.find(
     (preset) =>
@@ -262,13 +235,15 @@ const activeNetworkPreset = computed(() =>
       preset.connection.networkPrefix === connectionForm.networkPrefix,
   ),
 );
-const activeNetworkLabel = computed(
-  () => activeNetworkPreset.value?.label ?? t("Custom endpoint"),
+const activeNetworkLabel = computed(() =>
+  activeNetworkPreset.value
+    ? t(activeNetworkPreset.value.label)
+    : t("Custom endpoint"),
 );
-const activeNetworkDescription = computed(
-  () =>
-    activeNetworkPreset.value?.description ??
-    t("Settings-managed network profile."),
+const activeNetworkDescription = computed(() =>
+  activeNetworkPreset.value
+    ? t(activeNetworkPreset.value.description)
+    : t("Settings-managed network profile."),
 );
 const displayAssetDefinitionId = computed(() =>
   formatAssetDefinitionLabel(
@@ -280,12 +255,10 @@ const emptyAccount = () => ({
   displayName: "",
   domain: DEFAULT_DOMAIN_LABEL,
   accountId: "",
-  i105AccountId: "",
-  i105DefaultAccountId: "",
   publicKeyHex: "",
   signingAlgorithm: DEFAULT_SIGNING_ALGORITHM,
-  privateKeyHex: "",
   hasStoredSecret: false,
+  localOnly: false,
 });
 const userForm = reactive({
   ...emptyAccount(),
@@ -295,29 +268,12 @@ const authorityForm = reactive(
   Object.assign(
     {
       accountId: "",
-      privateKeyHex: "",
       signingAlgorithm: DEFAULT_SIGNING_ALGORITHM,
       hasStoredSecret: false,
     },
     session.authority,
   ),
 );
-const publicUserProfileFromForm = () => ({
-  displayName: userForm.displayName,
-  domain: userForm.domain,
-  accountId: userForm.accountId,
-  i105AccountId: userForm.i105AccountId,
-  i105DefaultAccountId: userForm.i105DefaultAccountId,
-  publicKeyHex: userForm.publicKeyHex,
-  signingAlgorithm: userForm.signingAlgorithm,
-  hasStoredSecret: userForm.hasStoredSecret,
-  localOnly: session.activeAccount?.localOnly ?? false,
-});
-const publicAuthorityProfileFromForm = () => ({
-  accountId: authorityForm.accountId,
-  signingAlgorithm: authorityForm.signingAlgorithm,
-  hasStoredSecret: authorityForm.hasStoredSecret,
-});
 const metadataInput = ref(
   JSON.stringify(
     { nickname: session.activeAccount?.displayName || "" },
@@ -329,7 +285,6 @@ const metadataInput = ref(
 const pingState = ref<PingState>("idle");
 const pingMessage = ref("");
 const pingLoading = ref(false);
-const generating = ref(false);
 const registering = ref(false);
 const registerMessage = ref("");
 const showAdvancedRegistration = ref(false);
@@ -338,9 +293,7 @@ const signingAlgorithmsUnavailable = computed(
 );
 const signingAlgorithmCapabilityError = computed(() =>
   signingAlgorithmsUnavailable.value
-    ? t(
-        "This endpoint does not advertise any signing algorithms supported by this app.",
-      )
+    ? t("No supported wallet signing algorithm is available.")
     : "",
 );
 
@@ -351,41 +304,43 @@ const assertSigningAlgorithmAvailable = (algorithm: string) => {
   if (
     !signingAlgorithmOptions.value.some((option) => option.id === algorithm)
   ) {
-    throw new Error(
-      t("Select a signing algorithm supported by this endpoint."),
-    );
+    throw new Error(t("Select a signing algorithm supported by this wallet."));
   }
 };
 
-const normalizeSelectedSigningAlgorithms = () => {
-  const fallback =
-    signingAlgorithmOptions.value.find((option) => option.isDefault)?.id ??
-    signingAlgorithmOptions.value[0]?.id ??
-    "";
-  if (
-    !signingAlgorithmOptions.value.some(
-      (option) => option.id === userForm.signingAlgorithm,
-    )
-  ) {
-    userForm.signingAlgorithm = fallback;
-  }
-  if (
-    !signingAlgorithmOptions.value.some(
-      (option) => option.id === authorityForm.signingAlgorithm,
-    )
-  ) {
-    authorityForm.signingAlgorithm = fallback;
-  }
+const initializeEmptySigningAlgorithms = () => {
+  const advertisedDefault =
+    signingAlgorithmOptions.value.find((option) => option.isDefault)?.id ?? "";
+  // A capability change must never reinterpret an existing public key or account.
+  if (!userForm.publicKeyHex && !userForm.accountId)
+    userForm.signingAlgorithm = advertisedDefault;
+  if (!authorityForm.accountId)
+    authorityForm.signingAlgorithm = advertisedDefault;
 };
 
 const loadSigningAlgorithmOptions = async () => {
+  const request = ++signingAlgorithmRequest;
+  const context = {
+    toriiUrl: connectionForm.toriiUrl,
+    networkId: connectionForm.networkId,
+    networkPrefix: connectionForm.networkPrefix,
+  };
+  signingAlgorithmOptions.value = [];
   try {
-    const options = await getSigningAlgorithms(connectionForm.toriiUrl);
+    const options = await getWalletSigningAlgorithms(context);
+    if (
+      request !== signingAlgorithmRequest ||
+      context.toriiUrl !== connectionForm.toriiUrl ||
+      context.networkId !== connectionForm.networkId ||
+      context.networkPrefix !== connectionForm.networkPrefix
+    )
+      return;
     signingAlgorithmOptions.value = options;
   } catch (error) {
-    console.warn("Failed to load signing algorithm capabilities", error);
+    if (request !== signingAlgorithmRequest) return;
+    console.warn("Failed to load wallet signing algorithms", error);
   }
-  normalizeSelectedSigningAlgorithms();
+  initializeEmptySigningAlgorithms();
 };
 
 watch(
@@ -395,6 +350,7 @@ watch(
       ...DEFAULT_CHAIN_PRESET.connection,
       toriiUrl: value.toriiUrl || DEFAULT_CHAIN_PRESET.connection.toriiUrl,
       chainId: value.chainId || DEFAULT_CHAIN_PRESET.connection.chainId,
+      networkId: value.networkId || DEFAULT_CHAIN_PRESET.connection.networkId,
       networkPrefix:
         value.networkPrefix ?? DEFAULT_CHAIN_PRESET.connection.networkPrefix,
       assetDefinitionId:
@@ -402,16 +358,21 @@ watch(
         DEFAULT_CHAIN_PRESET.connection.assetDefinitionId,
     };
     Object.assign(connectionForm, nextConnection);
-    void loadSigningAlgorithmOptions();
+    assetDefinitionDraft.value = "";
   },
   { deep: true, immediate: true },
 );
 
 watch(
-  () => connectionForm.toriiUrl,
+  () => [
+    connectionForm.toriiUrl,
+    connectionForm.networkId,
+    connectionForm.networkPrefix,
+  ],
   () => {
     void loadSigningAlgorithmOptions();
   },
+  { immediate: true },
 );
 
 watch(
@@ -443,7 +404,6 @@ watch(
     if (!userForm.publicKeyHex || !userForm.domain) return;
     try {
       const summary = deriveAccountAddress({
-        domain: userForm.domain,
         publicKeyHex: userForm.publicKeyHex,
         networkPrefix: connectionForm.networkPrefix,
         signingAlgorithm: userForm.signingAlgorithm,
@@ -478,7 +438,7 @@ const authorityHasSavedSecret = computed(() =>
 const canRegister = computed(() =>
   Boolean(
     connectionForm.toriiUrl &&
-      connectionForm.chainId &&
+      connectionForm.networkId &&
       !signingAlgorithmsUnavailable.value &&
       userForm.accountId &&
       authorityForm.accountId &&
@@ -486,33 +446,23 @@ const canRegister = computed(() =>
   ),
 );
 
-const metadataSchema = z.record(z.unknown());
-const MAX_REGISTRATION_METADATA_BYTES = 16 * 1024;
+const metadataSchema = z.record(z.any()).catch(() => ({}));
 
-const parseRegistrationMetadata = () => {
-  const literal = metadataInput.value || "{}";
-  if (
-    new TextEncoder().encode(literal).byteLength >
-    MAX_REGISTRATION_METADATA_BYTES
-  ) {
-    throw new Error("Account metadata exceeds the supported size.");
-  }
-  return metadataSchema.parse(
-    parseJsonWithoutDuplicateObjectKeys(literal, "Account metadata"),
-  );
-};
-
-const buildConnectionFromForm = () => {
+const buildConnectionFromForm = (includeAssetDraft = false) => {
+  const nextAssetDefinitionId =
+    (includeAssetDraft ? assetDefinitionDraft.value.trim() : "") ||
+    connectionForm.assetDefinitionId ||
+    DEFAULT_CHAIN_PRESET.connection.assetDefinitionId;
   return {
     toriiUrl:
       connectionForm.toriiUrl || DEFAULT_CHAIN_PRESET.connection.toriiUrl,
     chainId: connectionForm.chainId || DEFAULT_CHAIN_PRESET.connection.chainId,
+    networkId:
+      connectionForm.networkId || DEFAULT_CHAIN_PRESET.connection.networkId,
     networkPrefix:
       connectionForm.networkPrefix ??
       DEFAULT_CHAIN_PRESET.connection.networkPrefix,
-    assetDefinitionId:
-      connectionForm.assetDefinitionId ||
-      DEFAULT_CHAIN_PRESET.connection.assetDefinitionId,
+    assetDefinitionId: nextAssetDefinitionId,
   };
 };
 
@@ -520,6 +470,14 @@ const syncConnectionFormToSession = () => {
   const nextConnection = buildConnectionFromForm();
   Object.assign(connectionForm, nextConnection);
   session.updateConnection(nextConnection);
+};
+
+const saveConnection = () => {
+  const nextConnection = buildConnectionFromForm(true);
+  Object.assign(connectionForm, nextConnection);
+  assetDefinitionDraft.value = "";
+  session.updateConnection(nextConnection);
+  session.persistState();
 };
 
 const saveUser = async () => {
@@ -530,24 +488,15 @@ const saveUser = async () => {
       error instanceof Error ? error.message : String(error);
     return;
   }
-  if (!userForm.accountId || !userForm.privateKeyHex.trim()) {
-    registerMessage.value = t("Enter an identity private key first.");
-    return;
-  }
-  const vaultAvailable = await isSecureVaultAvailable().catch(() => false);
-  if (!vaultAvailable) {
-    registerMessage.value = t(
-      "Secure OS-backed key storage is unavailable on this device.",
-    );
+  if (!userForm.accountId || !userForm.publicKeyHex) {
+    registerMessage.value = t("Generate a keypair first.");
     return;
   }
   try {
-    await storeAccountSecret({
-      accountId: userForm.accountId,
-      networkPrefix: connectionForm.networkPrefix,
-      privateKeyHex: userForm.privateKeyHex,
-      signingAlgorithm: userForm.signingAlgorithm,
+    const secretFlags = await listAccountSecretFlags({
+      accountIds: [userForm.accountId],
     });
+    userForm.hasStoredSecret = secretFlags[userForm.accountId] === true;
   } catch (error) {
     registerMessage.value = toUserFacingErrorMessage(
       error,
@@ -555,12 +504,25 @@ const saveUser = async () => {
     );
     return;
   }
-  userForm.privateKeyHex = "";
-  userForm.hasStoredSecret = true;
-  syncConnectionFormToSession();
-  session.updateActiveAccount(publicUserProfileFromForm());
+  if (!userForm.hasStoredSecret) {
+    registerMessage.value = t(
+      "Secure OS-backed key storage is unavailable on this device.",
+    );
+    return;
+  }
+  session.updateActiveAccount({
+    displayName: userForm.displayName,
+    domain: userForm.domain,
+    accountId: userForm.accountId,
+    publicKeyHex: userForm.publicKeyHex,
+    signingAlgorithm: userForm.signingAlgorithm,
+    hasStoredSecret: userForm.hasStoredSecret,
+    localOnly: userForm.localOnly,
+  });
   session.persistState();
-  registerMessage.value = t("Identity saved to secure storage.");
+  registerMessage.value = t("Account {accountId} saved locally.", {
+    accountId: userForm.accountId,
+  });
 };
 
 const saveAuthority = async () => {
@@ -571,24 +533,16 @@ const saveAuthority = async () => {
       error instanceof Error ? error.message : String(error);
     return;
   }
-  if (!authorityForm.accountId.trim() || !authorityForm.privateKeyHex.trim()) {
-    registerMessage.value = t("Enter an authority private key first.");
-    return;
-  }
-  const vaultAvailable = await isSecureVaultAvailable().catch(() => false);
-  if (!vaultAvailable) {
-    registerMessage.value = t(
-      "Secure OS-backed key storage is unavailable on this device.",
-    );
+  const accountId = authorityForm.accountId.trim();
+  if (!accountId) {
+    registerMessage.value = t("Failed to save the authority account.");
     return;
   }
   try {
-    await storeAccountSecret({
-      accountId: authorityForm.accountId,
-      networkPrefix: connectionForm.networkPrefix,
-      privateKeyHex: authorityForm.privateKeyHex,
-      signingAlgorithm: authorityForm.signingAlgorithm,
+    const secretFlags = await listAccountSecretFlags({
+      accountIds: [accountId],
     });
+    authorityForm.hasStoredSecret = secretFlags[accountId] === true;
   } catch (error) {
     registerMessage.value = toUserFacingErrorMessage(
       error,
@@ -596,9 +550,17 @@ const saveAuthority = async () => {
     );
     return;
   }
-  authorityForm.privateKeyHex = "";
-  authorityForm.hasStoredSecret = true;
-  session.updateAuthority(publicAuthorityProfileFromForm());
+  if (!authorityForm.hasStoredSecret) {
+    registerMessage.value = t(
+      "Secure OS-backed key storage is unavailable on this device.",
+    );
+    return;
+  }
+  session.updateAuthority({
+    accountId,
+    signingAlgorithm: authorityForm.signingAlgorithm,
+    hasStoredSecret: authorityForm.hasStoredSecret,
+  });
   session.persistState();
   registerMessage.value = t("Authority saved to secure storage.");
 };
@@ -623,87 +585,44 @@ const handlePing = async () => {
   }
 };
 
-const handleGenerate = async () => {
-  generating.value = true;
-  try {
-    assertSigningAlgorithmAvailable(userForm.signingAlgorithm);
-    const pair = await generateKeyPair({
-      signingAlgorithm: userForm.signingAlgorithm,
-    });
-    userForm.privateKeyHex = pair.privateKeyHex;
-    userForm.publicKeyHex = pair.publicKeyHex;
-    userForm.signingAlgorithm = pair.signingAlgorithm;
-    if (!userForm.domain) {
-      userForm.domain = DEFAULT_DOMAIN_LABEL;
-    }
-    const summary = deriveAccountAddress({
-      domain: userForm.domain,
-      publicKeyHex: pair.publicKeyHex,
-      networkPrefix: connectionForm.networkPrefix,
-      signingAlgorithm: pair.signingAlgorithm,
-    });
-    Object.assign(userForm, summary);
-    await saveUser();
-  } catch (error) {
-    registerMessage.value = toUserFacingErrorMessage(
-      error,
-      t("Failed to create the on-chain account."),
-    );
-  } finally {
-    generating.value = false;
-  }
-};
-
-const handleDerivePublic = () => {
-  if (!userForm.privateKeyHex) return;
-  try {
-    assertSigningAlgorithmAvailable(userForm.signingAlgorithm);
-    const derived = derivePublicKey({
-      privateKeyHex: userForm.privateKeyHex,
-      signingAlgorithm: userForm.signingAlgorithm,
-    });
-    userForm.publicKeyHex = derived.publicKeyHex;
-    userForm.signingAlgorithm = derived.signingAlgorithm;
-    const summary = deriveAccountAddress({
-      domain: userForm.domain || DEFAULT_DOMAIN_LABEL,
-      publicKeyHex: derived.publicKeyHex,
-      networkPrefix: connectionForm.networkPrefix,
-      signingAlgorithm: derived.signingAlgorithm,
-    });
-    Object.assign(userForm, summary);
-  } catch (error) {
-    registerMessage.value = toUserFacingErrorMessage(
-      error,
-      t("Failed to create the on-chain account."),
-    );
-  }
-};
-
 const handleRegister = async () => {
   if (!canRegister.value) return;
   registering.value = true;
   registerMessage.value = "";
   try {
-    const metadata = parseRegistrationMetadata();
+    const metadata = metadataSchema.parse(
+      JSON.parse(metadataInput.value || "{}"),
+    );
     const result = await registerAccount({
       toriiUrl: connectionForm.toriiUrl,
       chainId: connectionForm.chainId,
+      networkId: connectionForm.networkId,
       networkPrefix: connectionForm.networkPrefix,
       accountId: userForm.accountId,
+      domainId: userForm.domain,
       metadata,
       authorityAccountId: authorityForm.accountId,
     });
     assertFinalizedSubmissionResult(result);
     syncConnectionFormToSession();
-    session.updateActiveAccount(publicUserProfileFromForm());
+    session.updateActiveAccount({
+      displayName: userForm.displayName,
+      domain: userForm.domain,
+      accountId: userForm.accountId,
+      publicKeyHex: userForm.publicKeyHex,
+      signingAlgorithm: userForm.signingAlgorithm,
+      hasStoredSecret: userForm.hasStoredSecret,
+      localOnly: userForm.localOnly,
+    });
     session.persistState();
     registerMessage.value = appendTransactionFee(
       t("Account registration finalized in block {block}: {hash}", {
         block: result.finality.blockHeight,
         hash: result.hash,
       }),
-      result.feeQuote,
+      result,
       t,
+      transactionFeeHintForEndpoint(connectionForm.toriiUrl),
     );
   } catch (error) {
     registerMessage.value = toUserFacingErrorMessage(
@@ -724,6 +643,14 @@ const handleRegister = async () => {
   background: var(--frost-panel-raised);
   -webkit-backdrop-filter: var(--frost-filter-panel);
   backdrop-filter: var(--frost-filter-panel);
+}
+
+.setup-asset-literal {
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-inset);
+  box-shadow: var(--shadow-inset);
 }
 
 .card-header {

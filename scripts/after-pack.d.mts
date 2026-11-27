@@ -20,6 +20,11 @@ export type ReleaseNativeStagingVerification = Readonly<{
 export function verifyReleaseNativeStaging(
   context: AfterPackContext,
   options?: Readonly<{
+    resolveProvenance?: (projectRoot: string) => Readonly<{
+      cargoProfile: "release";
+      sourceGitRevision: string;
+      sourceTreeClean: true;
+    }>;
     inspectNativeBinding?: (
       sdkRoot: string,
       platformKey: string,
@@ -32,17 +37,6 @@ export function verifyReleaseNativeStaging(
     ) => Readonly<{ shouldBuild: boolean; reason: string }>;
   }>,
 ): ReleaseNativeStagingVerification;
-
-export function verifyReleaseSdkSelection(
-  context: AfterPackContext,
-  options?: Readonly<{
-    environment?: NodeJS.ProcessEnv;
-    verifyInstalledSdk?: (
-      projectRoot: string,
-      irohaRoot: string,
-    ) => Readonly<{ source_commit: string }>;
-  }>,
-): Readonly<{ source_commit: string }>;
 
 export function verifyPackagedNativePairMatchesStaging(
   staging: ReleaseNativeStagingVerification,

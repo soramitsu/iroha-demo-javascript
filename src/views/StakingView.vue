@@ -10,313 +10,27 @@
       </AppButton>
     </RouteHeaderAction>
 
-    <section class="staking-command-card" aria-labelledby="staking-heading">
-      <header class="staking-command-header">
-        <div>
-          <p class="staking-kicker">{{ t("Nominated proof of stake") }}</p>
-          <h2 id="staking-heading">{{ t("Staking position") }}</h2>
-          <p class="helper">
-            {{
-              t(
-                "Nominate validators, manage unbonding, claim rewards, or register this wallet as a public-lane validator.",
-              )
-            }}
-          </p>
-        </div>
-      </header>
-
-      <div class="staking-stat-grid" :aria-label="t('Stake XOR')">
-        <div class="staking-stat">
-          <span>{{ t("Available to stake") }}</span>
-          <strong>{{ stakeTokenBalanceLabel }}</strong>
-        </div>
-        <div class="staking-stat">
-          <span>{{ t("Bonded across lane") }}</span>
-          <strong>{{ bondedStakeForAccountLabel }}</strong>
-        </div>
-        <div class="staking-stat">
-          <span>{{ t("Pending rewards / fees") }}</span>
-          <strong>{{ pendingRewardTotalLabel }}</strong>
-        </div>
-        <div class="staking-stat">
-          <span>{{ t("APY estimate") }}</span>
-          <strong>{{ rewardApyLabel }}</strong>
-        </div>
-      </div>
-
-      <div class="staking-messages" aria-live="polite">
+    <div class="staking-overview">
+      <section class="staking-command-card" aria-labelledby="staking-heading">
+        <h2 id="staking-heading" class="sr-only">{{ t("Stake XOR") }}</h2>
         <p
           v-if="!stakingWritesSupported"
-          class="message error"
+          class="message error staking-write-prerequisite"
           data-testid="staking-write-prerequisite"
         >
           {{ stakingWritePrerequisite }}
         </p>
-        <p v-if="statusMessage" class="helper staking-status-message">
-          {{ statusMessage }}
-        </p>
-        <p
-          v-if="assetBalanceError"
-          class="message error"
-          data-testid="staking-assets-error"
-          role="alert"
-        >
-          {{ assetBalanceError }}
-        </p>
-        <p
-          v-if="laneStakeError"
-          class="message error"
-          data-testid="staking-lane-stake-error"
-          role="alert"
-        >
-          {{ laneStakeError }}
-        </p>
-        <p v-if="errorMessage" class="message error" role="alert">
-          {{ errorMessage }}
-        </p>
-        <p v-if="actionMessage" class="message success">
-          {{ actionMessage }}
-        </p>
-      </div>
-    </section>
 
-    <section
-      class="staking-context-card"
-      aria-labelledby="lane-context-heading"
-    >
-      <div class="staking-context-control">
-        <label id="lane-context-heading" for="staking-group-select">
-          {{ t("Staking group") }}
-        </label>
-        <select
-          id="staking-group-select"
-          v-model="selectedDataspaceId"
-          :disabled="loadingBootstrap || !dataspaceOptions.length"
-          @change="handleDataspaceChange"
-        >
-          <option
-            v-for="option in dataspaceOptions"
-            :key="option.dataspaceId"
-            :value="option.dataspaceId"
-          >
-            {{
-              t("{label} · {lanes} lane(s) · {validators} validator(s)", {
-                label: option.label,
-                lanes: option.lanes.length,
-                validators: option.totalValidators,
-              })
-            }}
-          </option>
-        </select>
-      </div>
-      <div class="staking-context-facts">
-        <div class="kv">
-          <span class="kv-label">{{ t("Lane") }}</span>
-          <span class="kv-value">{{
-            laneContext ? `#${laneContext.laneId}` : t("—")
-          }}</span>
-        </div>
-        <div class="kv">
-          <span class="kv-label">{{ t("Active validators") }}</span>
-          <span class="kv-value">{{ activeValidatorCountLabel }}</span>
-        </div>
-        <div class="kv">
-          <span class="kv-label">{{ t("Stake Token Balance") }}</span>
-          <span class="kv-value">{{ stakeTokenBalanceLabel }}</span>
-        </div>
-        <div class="kv">
-          <span class="kv-label">{{ t("Unbond Delay") }}</span>
-          <span class="kv-value">
-            {{
-              policy?.unbondingDelayMs != null
-                ? formatDuration(policy.unbondingDelayMs)
-                : t("—")
-            }}
-          </span>
-        </div>
-      </div>
-    </section>
-
-    <section class="staking-workspace" aria-labelledby="validators-heading">
-      <div class="validator-market-card">
-        <header class="staking-section-heading">
-          <div>
-            <h2 id="validators-heading">{{ t("Validator nominations") }}</h2>
-            <p class="helper tight">
-              {{ t("Select a validator, then bond XOR to nominate it.") }}
-            </p>
-          </div>
-          <span class="staking-count" aria-hidden="true">{{
-            validatorCountLabel
-          }}</span>
-        </header>
-
-        <p
-          v-if="validatorsError"
-          class="message error"
-          data-testid="staking-validators-error"
-          role="alert"
-        >
-          {{ validatorsError }}
-        </p>
-        <div
-          v-if="validators.length"
-          class="validator-list"
-          role="listbox"
-          :aria-label="t('Validator nominations')"
-        >
-          <button
-            v-for="entry in validators"
-            :key="entry.validator"
-            type="button"
-            class="validator-row"
-            role="option"
-            :aria-selected="entry.validator === selectedValidator"
-            :class="{ selected: entry.validator === selectedValidator }"
-            :disabled="loadingLaneData"
-            @click="selectValidator(entry.validator)"
-          >
-            <span class="validator-row-main">
-              <strong class="mono">{{ entry.validator }}</strong>
-              <span class="validator-peer mono">
-                {{ entry.peer_id || t("Peer id unavailable") }}
-              </span>
-            </span>
-            <span class="validator-row-data">
-              <span class="status-pill" :class="validatorStatusClass(entry)">
-                {{ entry.status.type }}
-              </span>
-              <span>
-                <small>{{ t("Total stake") }}</small>
-                {{ entry.total_stake }} {{ stakeTokenSymbol }}
-              </span>
-              <span>
-                <small>{{ t("Commission") }}</small>
-                {{ formatValidatorCommission(entry) }}
-              </span>
-            </span>
-          </button>
-        </div>
-        <p
-          v-else-if="validatorsReadState === 'available'"
-          class="staking-empty"
-        >
-          {{ t("No validators found for this lane.") }}
-        </p>
-        <p v-else class="staking-empty">{{ t("Unavailable") }}</p>
-      </div>
-
-      <aside
-        class="staking-actions-card"
-        aria-labelledby="stake-actions-heading"
-      >
-        <header class="selected-validator-header">
-          <div>
-            <span class="kv-label">{{ t("Selected validator") }}</span>
-            <h2 id="stake-actions-heading" class="mono">
-              {{ selectedValidator || t("None") }}
-            </h2>
-          </div>
-          <span
-            v-if="selectedValidatorRecord"
-            class="status-pill"
-            :class="validatorStatusClass(selectedValidatorRecord)"
-          >
-            {{ selectedValidatorRecord.status.type }}
-          </span>
-        </header>
-
-        <dl v-if="selectedValidatorRecord" class="validator-inspector-facts">
-          <div>
-            <dt>{{ t("Lane share") }}</dt>
-            <dd>{{ validatorStakeShareLabel(selectedValidatorRecord) }}</dd>
-          </div>
-          <div>
-            <dt>{{ t("Self stake") }}</dt>
-            <dd>
-              {{ selectedValidatorRecord.self_stake }} {{ stakeTokenSymbol }}
-            </dd>
-          </div>
-          <div>
-            <dt>{{ t("Nominators") }}</dt>
-            <dd>
-              {{ validatorNominatorCount(selectedValidatorRecord.validator) }}
-            </dd>
-          </div>
-          <div>
-            <dt>{{ t("Last reward") }}</dt>
-            <dd>
-              {{ formatRewardEpoch(selectedValidatorRecord.last_reward_epoch) }}
-            </dd>
-          </div>
-        </dl>
-        <p
-          v-if="selectedStakeError"
-          class="message error"
-          data-testid="staking-selected-stake-error"
-          role="alert"
-        >
-          {{ selectedStakeError }}
-        </p>
-
-        <div
-          class="staking-action-tabs"
-          role="tablist"
-          :aria-label="t('Nominate and manage stake')"
-          @keydown="handleStakingTabKeydown"
-        >
-          <button
-            id="staking-tab-bond"
-            type="button"
-            role="tab"
-            :aria-selected="stakingActionMode === 'bond'"
-            :tabindex="stakingActionMode === 'bond' ? 0 : -1"
-            aria-controls="staking-panel-bond"
-            :class="{ active: stakingActionMode === 'bond' }"
-            @click="stakingActionMode = 'bond'"
-          >
-            {{ t("Bond XOR") }}
-          </button>
-          <button
-            id="staking-tab-unbond"
-            type="button"
-            role="tab"
-            :aria-selected="stakingActionMode === 'unbond'"
-            :tabindex="stakingActionMode === 'unbond' ? 0 : -1"
-            aria-controls="staking-panel-unbond"
-            :class="{ active: stakingActionMode === 'unbond' }"
-            @click="stakingActionMode = 'unbond'"
-          >
-            {{ t("Schedule Unbond") }}
-          </button>
-          <button
-            id="staking-tab-rewards"
-            type="button"
-            role="tab"
-            :aria-selected="stakingActionMode === 'rewards'"
-            :tabindex="stakingActionMode === 'rewards' ? 0 : -1"
-            aria-controls="staking-panel-rewards"
-            :class="{ active: stakingActionMode === 'rewards' }"
-            @click="stakingActionMode = 'rewards'"
-          >
-            {{ t("Claim Rewards") }}
-          </button>
-        </div>
-
-        <section
-          v-show="stakingActionMode === 'bond'"
-          id="staking-panel-bond"
-          class="staking-action-panel"
-          role="tabpanel"
-          aria-labelledby="staking-tab-bond"
-        >
+        <div id="staking-panel-bond" class="stake-form">
           <div class="amount-field-row">
-            <label>
-              {{ t("Bond amount (XOR)") }}
+            <label class="stake-amount-field">
+              {{ t("Amount (XOR)") }}
               <input
                 v-model.trim="bondAmount"
                 type="text"
                 inputmode="decimal"
+                autocomplete="off"
+                aria-describedby="staking-available-balance"
               />
             </label>
             <button
@@ -328,12 +42,27 @@
               {{ t("Max") }}
             </button>
           </div>
+          <p
+            id="staking-available-balance"
+            class="stake-available"
+            data-testid="staking-available-balance"
+          >
+            <span>{{ t("Available to stake") }}</span>
+            <strong>{{ stakeTokenBalanceLabel }}</strong>
+          </p>
           <div class="staking-action-footer">
             <p class="transaction-fee-note">
               <span>{{ t("Fee") }}</span>
-              <strong>{{ formatTransactionFee(null, t) }}</strong>
+              <strong>{{
+                formatTransactionFee(
+                  transactionFeeHintForEndpoint(session.connection.toriiUrl),
+                  t,
+                )
+              }}</strong>
             </p>
             <button
+              type="button"
+              class="stake-submit"
               data-ui-primary-action
               :disabled="
                 !stakingWritesSupported ||
@@ -343,149 +72,292 @@
               "
               @click="handleBond"
             >
-              {{ actionBusy === "bond" ? t("Submitting…") : t("Bond XOR") }}
+              {{ actionBusy === "bond" ? t("Submitting…") : t("Stake XOR") }}
             </button>
           </div>
-        </section>
+        </div>
 
-        <section
-          v-show="stakingActionMode === 'unbond'"
-          id="staking-panel-unbond"
-          class="staking-action-panel"
-          role="tabpanel"
-          aria-labelledby="staking-tab-unbond"
-        >
-          <div class="amount-field-row">
-            <label>
-              {{ t("Unbond amount (XOR)") }}
-              <input
-                v-model.trim="unbondAmount"
-                type="text"
-                inputmode="decimal"
-              />
-            </label>
+        <div class="stake-validator">
+          <p class="stake-validator-line">
+            <span
+              id="staking-validator-summary"
+              class="stake-validator-summary"
+              data-testid="staking-validator-summary"
+            >
+              <span class="stake-validator-label">{{ t("Validator") }}</span>
+              <strong
+                class="stake-validator-name mono"
+                :title="selectedValidator || undefined"
+                >{{ selectedValidatorLabel }}</strong
+              >
+              <span
+                v-if="selectedValidatorIsRecommended"
+                class="stake-validator-note"
+                >{{ t("(recommended)") }}</span
+              >
+              <span
+                v-else-if="
+                  selectedValidatorRecord &&
+                  selectedValidatorRecord.status.type !== 'Active'
+                "
+                class="status-pill mini"
+                :class="validatorStatusClass(selectedValidatorRecord)"
+                >{{ validatorStatusLabel(selectedValidatorRecord) }}</span
+              >
+            </span>
+            <span class="stake-validator-separator" aria-hidden="true">·</span>
             <button
-              class="ghost amount-max"
               type="button"
-              :disabled="!hasBondedStake"
-              @click="unbondAmount = selectedStakeShare?.bonded || ''"
+              class="stake-validator-change"
+              data-testid="staking-change-validator"
+              aria-controls="staking-validator-chooser"
+              aria-describedby="staking-validator-summary"
+              :aria-expanded="validatorChooserOpen ? 'true' : 'false'"
+              @click="validatorChooserOpen = !validatorChooserOpen"
             >
-              {{ t("Max") }}
+              {{ validatorChooserOpen ? t("Done") : t("Change") }}
             </button>
-          </div>
-          <p v-if="hasUnbondingPolicy" class="helper">
-            {{
-              t("Release is set from on-chain policy: {datetime}.", {
-                datetime: formatDateTime(releasePreviewMs),
-              })
-            }}
           </p>
-          <div class="staking-action-footer">
-            <p class="transaction-fee-note">
-              <span>{{ t("Fee") }}</span>
-              <strong>{{ formatTransactionFee(null, t) }}</strong>
-            </p>
-            <button
-              data-ui-primary-action
-              :disabled="
-                !stakingWritesSupported ||
-                !canSubmit ||
-                !hasUnbondingPolicy ||
-                !hasBondedStake ||
-                isActionBusy
-              "
-              @click="handleScheduleUnbond"
-            >
-              {{
-                actionBusy === "unbond"
-                  ? t("Submitting…")
-                  : t("Schedule Unbond")
-              }}
-            </button>
-          </div>
 
-          <div class="staking-position-card">
-            <div class="staking-position-grid">
-              <div class="kv">
-                <span class="kv-label">{{
-                  t("Bonded with selected validator")
-                }}</span>
-                <span class="kv-value">
-                  {{ selectedBondedStakeLabel }}
-                </span>
-              </div>
-              <div class="kv">
-                <span class="kv-label">{{ t("Pending Unbonds") }}</span>
-                <span class="kv-value">{{ pendingUnbondCountLabel }}</span>
-              </div>
-            </div>
-            <label v-if="pendingUnbonds.length" class="finalize-select">
-              {{ t("Finalize request") }}
-              <select v-model="selectedFinalizeRequestId">
-                <option
-                  v-for="request in pendingUnbonds"
-                  :key="request.request_id"
-                  :value="request.request_id"
+          <div
+            v-show="validatorChooserOpen"
+            id="staking-validator-chooser"
+            class="stake-validator-chooser"
+          >
+            <div class="staking-context-card">
+              <div class="staking-context-control">
+                <label for="staking-group-select">
+                  {{ t("Staking group") }}
+                </label>
+                <select
+                  id="staking-group-select"
+                  v-model="selectedDataspaceId"
+                  :disabled="loadingBootstrap || !dataspaceOptions.length"
+                  @change="handleDataspaceChange"
                 >
-                  {{ request.request_id }} · {{ request.amount }}
-                  {{ stakeTokenSymbol }} ·
-                  {{ formatDateTime(request.release_at_ms) }}
-                </option>
-              </select>
-            </label>
-            <div class="staking-action-footer finalize-footer">
-              <p
-                v-if="
-                  selectedStakeReadState === 'available' &&
-                  !pendingUnbonds.length
-                "
-                class="helper"
-              >
-                {{
-                  t("No pending unbond requests for the selected validator.")
-                }}
-              </p>
-              <button
-                :disabled="
-                  !stakingWritesSupported ||
-                  !canSubmit ||
-                  !pendingUnbonds.length ||
-                  !selectedFinalizeRequestId ||
-                  isActionBusy
-                "
-                @click="handleFinalizeUnbond"
-              >
-                {{
-                  actionBusy === "finalize"
-                    ? t("Submitting…")
-                    : t("Finalize Unbond")
-                }}
-              </button>
+                  <option
+                    v-for="option in dataspaceOptions"
+                    :key="option.dataspaceId"
+                    :value="option.dataspaceId"
+                  >
+                    {{
+                      t(
+                        "{label} · {lanes} lane(s) · {validators} validator(s)",
+                        {
+                          label: t("Dataspace {id}", {
+                            id: option.dataspaceId,
+                          }),
+                          lanes: option.lanes.length,
+                          validators: option.totalValidators,
+                        },
+                      )
+                    }}
+                  </option>
+                </select>
+              </div>
+              <div class="staking-context-facts">
+                <div class="kv">
+                  <span class="kv-label">{{ t("Lane") }}</span>
+                  <span class="kv-value">{{
+                    laneContext ? `#${laneContext.laneId}` : t("—")
+                  }}</span>
+                </div>
+                <div class="kv">
+                  <span class="kv-label">{{ t("Active validators") }}</span>
+                  <span class="kv-value">{{ activeValidatorCountLabel }}</span>
+                </div>
+              </div>
             </div>
-          </div>
-        </section>
 
-        <section
-          v-show="stakingActionMode === 'rewards'"
-          id="staking-panel-rewards"
-          class="staking-action-panel staking-rewards-card"
-          role="tabpanel"
-          aria-labelledby="staking-tab-rewards"
-        >
-          <div class="rewards-summary-grid">
-            <div class="kv">
-              <span class="kv-label">{{ t("Claimable amount") }}</span>
-              <span class="kv-value">{{ pendingRewardTotalLabel }}</span>
-            </div>
-            <div class="kv">
-              <span class="kv-label">{{ t("APY estimate") }}</span>
-              <span class="kv-value">{{ rewardApyLabel }}</span>
-            </div>
-            <div class="kv">
-              <span class="kv-label">{{ t("Observed reward epochs") }}</span>
-              <span class="kv-value">{{ rewardEpochSpanLabel }}</span>
-            </div>
+            <header class="staking-section-heading">
+              <h3 id="validators-heading">{{ t("Validators") }}</h3>
+              <span class="staking-count" aria-hidden="true">{{
+                validatorCountLabel
+              }}</span>
+            </header>
+            <template v-if="validators.length">
+              <div
+                id="staking-validator-list"
+                class="validator-list"
+                role="listbox"
+                aria-labelledby="validators-heading"
+              >
+                <button
+                  v-for="entry in visibleValidators"
+                  :key="entry.validator"
+                  type="button"
+                  class="validator-row"
+                  role="option"
+                  :aria-selected="entry.validator === selectedValidator"
+                  :class="{ selected: entry.validator === selectedValidator }"
+                  :disabled="loadingLaneData"
+                  @click="selectValidator(entry.validator)"
+                >
+                  <span class="validator-row-main">
+                    <strong class="mono">{{ entry.validator }}</strong>
+                    <span class="validator-peer mono">
+                      {{ entry.peer_id || t("Peer id unavailable") }}
+                    </span>
+                  </span>
+                  <span class="validator-row-data">
+                    <span
+                      class="status-pill"
+                      :class="validatorStatusClass(entry)"
+                    >
+                      {{ validatorStatusLabel(entry) }}
+                    </span>
+                    <span>
+                      <small>{{ t("Total stake") }}</small>
+                      {{ entry.total_stake }} {{ stakeTokenSymbol }}
+                    </span>
+                    <span>
+                      <small>{{ t("Commission") }}</small>
+                      {{ formatValidatorCommission(entry) }}
+                    </span>
+                  </span>
+                </button>
+              </div>
+              <div v-if="hasMoreValidators" class="staking-list-actions">
+                <AppButton
+                  variant="secondary"
+                  data-testid="load-more-validators"
+                  aria-controls="staking-validator-list"
+                  @click="showMoreValidators"
+                >
+                  {{ t("Load more") }}
+                </AppButton>
+              </div>
+            </template>
+            <p
+              v-else-if="validatorsReadState === 'available'"
+              class="staking-empty"
+            >
+              {{ t("No validators found for this lane.") }}
+            </p>
+            <p v-else class="staking-empty">{{ t("Unavailable") }}</p>
+
+            <template v-if="selectedValidatorRecord">
+              <h4 class="validator-inspector-heading">
+                {{ t("Selected validator") }}
+              </h4>
+              <dl
+                class="validator-inspector-facts"
+                data-testid="staking-selected-validator-facts"
+              >
+                <div>
+                  <dt>{{ t("Staked with this validator") }}</dt>
+                  <dd>{{ selectedBondedStakeLabel }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t("Lane share") }}</dt>
+                  <dd>
+                    {{ validatorStakeShareLabel(selectedValidatorRecord) }}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ t("Self stake") }}</dt>
+                  <dd>
+                    {{ selectedValidatorRecord.self_stake }}
+                    {{ stakeTokenSymbol }}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ t("Nominators") }}</dt>
+                  <dd>
+                    {{
+                      validatorNominatorCount(selectedValidatorRecord.validator)
+                    }}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{{ t("Last reward") }}</dt>
+                  <dd>
+                    {{
+                      formatRewardEpoch(
+                        selectedValidatorRecord.last_reward_epoch,
+                      )
+                    }}
+                  </dd>
+                </div>
+              </dl>
+            </template>
           </div>
+        </div>
+
+        <p class="helper stake-unstake-note">
+          {{
+            t(
+              "Unstaking is not available yet because the network has not published its unstaking rules.",
+            )
+          }}
+        </p>
+
+        <div class="staking-messages" aria-live="polite">
+          <p v-if="statusMessage" class="helper staking-status-message">
+            {{ statusMessage }}
+          </p>
+          <p
+            v-if="assetBalanceError"
+            class="message error"
+            data-testid="staking-assets-error"
+            role="alert"
+          >
+            {{ assetBalanceError }}
+          </p>
+          <p
+            v-if="validatorsError"
+            class="message error"
+            data-testid="staking-validators-error"
+            role="alert"
+          >
+            {{ validatorsError }}
+          </p>
+          <p v-if="errorMessage" class="message error" role="alert">
+            {{ errorMessage }}
+          </p>
+          <p v-if="actionMessage" class="message success">
+            {{ actionMessage }}
+          </p>
+        </div>
+      </section>
+
+      <section
+        class="staking-summary-card"
+        aria-labelledby="staking-summary-heading"
+      >
+        <h2 id="staking-summary-heading">{{ t("Your stake") }}</h2>
+        <dl class="staking-summary-list">
+          <div class="staking-stat">
+            <dt>{{ t("Staked") }}</dt>
+            <dd>{{ bondedStakeForAccountLabel }}</dd>
+          </div>
+          <div class="staking-stat">
+            <dt>{{ t("Rewards") }}</dt>
+            <dd>{{ pendingRewardTotalLabel }}</dd>
+          </div>
+          <div class="staking-stat">
+            <dt>{{ t("APY estimate") }}</dt>
+            <dd>{{ rewardApyLabel }}</dd>
+          </div>
+        </dl>
+        <p
+          v-if="laneStakeError"
+          class="message error"
+          data-testid="staking-lane-stake-error"
+          role="alert"
+        >
+          {{ laneStakeError }}
+        </p>
+        <p
+          v-if="selectedStakeError"
+          class="message error"
+          data-testid="staking-selected-stake-error"
+          role="alert"
+        >
+          {{ selectedStakeError }}
+        </p>
+
+        <div id="staking-panel-rewards" class="staking-rewards-card">
           <p
             v-if="rewardsError"
             class="message error"
@@ -494,42 +366,19 @@
           >
             {{ rewardsError }}
           </p>
-          <div
-            v-if="rewardsForAccount.length"
-            class="table-wrap rewards-table-wrap"
-          >
-            <table class="table">
-              <thead>
-                <tr>
-                  <th>{{ t("Asset") }}</th>
-                  <th>{{ t("Amount") }}</th>
-                  <th>{{ t("Last claimed") }}</th>
-                  <th>{{ t("Through Epoch") }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="reward in rewardsForAccount"
-                  :key="`${reward.asset}:${reward.pending_through_epoch}`"
-                >
-                  <td>{{ reward.asset }}</td>
-                  <td>{{ reward.amount }}</td>
-                  <td>{{ reward.last_claimed_epoch }}</td>
-                  <td>{{ reward.pending_through_epoch }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-else-if="rewardsReadState === 'available'" class="helper">
-            {{ t("No pending rewards for this lane/account.") }}
-          </p>
-          <p v-else class="helper">{{ t("Unavailable") }}</p>
           <div class="staking-action-footer">
             <p class="transaction-fee-note">
               <span>{{ t("Fee") }}</span>
-              <strong>{{ formatTransactionFee(null, t) }}</strong>
+              <strong>{{
+                formatTransactionFee(
+                  transactionFeeHintForEndpoint(session.connection.toriiUrl),
+                  t,
+                )
+              }}</strong>
             </p>
             <button
+              type="button"
+              class="secondary"
               data-ui-primary-action
               :disabled="
                 !stakingWritesSupported ||
@@ -544,9 +393,98 @@
               }}
             </button>
           </div>
+          <details class="technical-details compact staking-reward-details">
+            <summary>{{ t("Reward details") }}</summary>
+            <div class="staking-reward-details-body">
+              <div class="kv">
+                <span class="kv-label">{{ t("Observed reward epochs") }}</span>
+                <span class="kv-value">{{ rewardEpochSpanLabel }}</span>
+              </div>
+              <div
+                v-if="rewardsForAccount.length"
+                class="table-wrap rewards-table-wrap"
+              >
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th>{{ t("Asset") }}</th>
+                      <th>{{ t("Amount") }}</th>
+                      <th>{{ t("Last claimed") }}</th>
+                      <th>{{ t("Through Epoch") }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      v-for="reward in rewardsForAccount"
+                      :key="`${reward.asset}:${reward.pending_through_epoch}`"
+                    >
+                      <td>{{ reward.asset }}</td>
+                      <td>{{ reward.amount }}</td>
+                      <td>{{ reward.last_claimed_epoch }}</td>
+                      <td>{{ reward.pending_through_epoch }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p v-else-if="rewardsReadState === 'available'" class="helper">
+                {{ t("No pending rewards for this lane/account.") }}
+              </p>
+              <p v-else class="helper">{{ t("Unavailable") }}</p>
+            </div>
+          </details>
+        </div>
+
+        <section
+          v-if="pendingUnbonds.length"
+          id="staking-withdraw"
+          class="staking-withdraw"
+          data-testid="staking-withdraw"
+          aria-labelledby="staking-withdraw-heading"
+        >
+          <h3 id="staking-withdraw-heading">
+            {{ t("Withdraw unstaked XOR") }}
+          </h3>
+          <label class="finalize-select">
+            {{ t("Unstake request") }}
+            <select v-model="selectedFinalizeRequestId">
+              <option
+                v-for="request in pendingUnbonds"
+                :key="request.request_id"
+                :value="request.request_id"
+              >
+                {{ request.amount }} {{ stakeTokenSymbol }} ·
+                {{ formatDateTime(request.release_at_ms) }} ·
+                {{ request.request_id }}
+              </option>
+            </select>
+          </label>
+          <div class="staking-action-footer">
+            <p class="transaction-fee-note">
+              <span>{{ t("Fee") }}</span>
+              <strong>{{
+                formatTransactionFee(
+                  transactionFeeHintForEndpoint(session.connection.toriiUrl),
+                  t,
+                )
+              }}</strong>
+            </p>
+            <button
+              type="button"
+              :disabled="
+                !stakingWritesSupported ||
+                !canSubmit ||
+                !pendingUnbonds.length ||
+                !selectedFinalizeRequestId ||
+                isActionBusy
+              "
+              @click="handleFinalizeUnbond"
+            >
+              {{ actionBusy === "finalize" ? t("Submitting…") : t("Withdraw") }}
+            </button>
+          </div>
         </section>
-      </aside>
-    </section>
+      </section>
+    </div>
 
     <details class="staking-advanced technical-details">
       <summary>
@@ -563,7 +501,7 @@
             <p class="helper tight">
               {{
                 t(
-                  "Register this wallet as validator authority and bond self stake before joining consensus.",
+                  "Register this wallet as validator authority and stake its own XOR before joining consensus.",
                 )
               }}
             </p>
@@ -574,7 +512,7 @@
           >
             {{
               selfValidatorRecord
-                ? selfValidatorRecord.status.type
+                ? validatorStatusLabel(selfValidatorRecord)
                 : t("Not registered")
             }}
           </span>
@@ -689,7 +627,12 @@
         </div>
         <p class="transaction-fee-note">
           <span>{{ t("Fee") }}</span>
-          <strong>{{ formatTransactionFee(null, t) }}</strong>
+          <strong>{{
+            formatTransactionFee(
+              transactionFeeHintForEndpoint(session.connection.toriiUrl),
+              t,
+            )
+          }}</strong>
         </p>
       </section>
     </details>
@@ -697,10 +640,10 @@
 </template>
 
 <script setup lang="ts">
+import { readWalletHoldings } from "@/utils/walletHoldings";
 import { computed, ref, watch } from "vue";
 import { useAppI18n } from "@/composables/useAppI18n";
 import { AppButton, RouteHeaderAction } from "@/components/ui";
-import { MINAMOTO_CHAIN_PRESET } from "@/constants/chains";
 import {
   bondPublicLaneStake,
   claimPublicLaneRewards,
@@ -710,15 +653,11 @@ import {
   getNexusPublicLaneStake,
   getNexusPublicLaneValidators,
   getNexusLifecycle,
-  getNexusStakingPolicy,
   registerPublicLaneValidator,
-  getSumeragiStatus,
-  schedulePublicLaneUnbond,
 } from "@/services/iroha";
 import { useEndpointStore } from "@/stores/endpoint";
 import { useSessionStore } from "@/stores/session";
 import type {
-  NexusStakingPolicy,
   PublicLaneRewardsResponseView,
   PublicLaneStakeResponseView,
   PublicLaneValidatorRecordView,
@@ -727,8 +666,6 @@ import {
   chooseDefaultDataspaceId,
   compareDecimalStrings,
   collectDataspaceOptions,
-  computeUnbondReleaseAtMs,
-  createUnbondRequestId,
   calculateRewardApyEstimate,
   extractValidatorCommissionBps,
   hasClaimableRewards as hasClaimableRewardsInList,
@@ -741,11 +678,12 @@ import {
   sumStakeShares,
   type DataspaceOption,
 } from "@/utils/staking";
-import { resolveToriiXorAsset } from "@/utils/assetId";
+import { compactIdentifier, resolveToriiXorAsset } from "@/utils/assetId";
 import { toUserFacingErrorMessage } from "@/utils/errorMessage";
 import {
   appendTransactionFee,
   formatTransactionFee,
+  transactionFeeHintForEndpoint,
 } from "@/utils/transactionFee";
 import { assertFinalizedSubmissionResult } from "@/utils/transactionFinality";
 
@@ -756,9 +694,7 @@ const { localeStore, t } = useAppI18n();
 
 const loadingBootstrap = ref(false);
 const loadingLaneData = ref(false);
-const actionBusy = ref<
-  "bond" | "unbond" | "finalize" | "claim" | "register" | null
->(null);
+const actionBusy = ref<"bond" | "finalize" | "claim" | "register" | null>(null);
 const refreshGeneration = ref(0);
 const laneRequestGeneration = ref(0);
 const suppressValidatorReload = ref(false);
@@ -772,17 +708,17 @@ type ReadState = "idle" | "available" | "unavailable";
 const dataspaceOptions = ref<DataspaceOption[]>([]);
 const selectedDataspaceId = ref<string | null>(null);
 const validators = ref<PublicLaneValidatorRecordView[]>([]);
+const PROGRESSIVE_LIST_SIZE = 24;
+const visibleValidatorCount = ref(PROGRESSIVE_LIST_SIZE);
 const selectedValidator = ref("");
-const stakingActionMode = ref<"bond" | "unbond" | "rewards">("bond");
+const validatorChooserOpen = ref(false);
 const bondAmount = ref("");
-const unbondAmount = ref("");
 const epochDurationHours = ref("24");
 const operatorPeerId = ref("");
 const operatorEndpoint = ref("");
 const operatorCommissionBps = ref("");
 const operatorSelfStake = ref("");
 const selectedFinalizeRequestId = ref("");
-const policy = ref<NexusStakingPolicy | null>(null);
 const stakeTokenBalance = ref("0");
 const stakeTokenSymbol = ref("XOR");
 
@@ -807,52 +743,49 @@ const laneContext = computed(() =>
   resolveLaneForDataspace(dataspaceOptions.value, selectedDataspaceId.value),
 );
 const laneId = computed(() => laneContext.value?.laneId ?? null);
-const activeProfileIsVerifiedMinamoto = computed(() => {
-  const inspection = endpointStore.inspection;
-  const minamoto = MINAMOTO_CHAIN_PRESET.connection;
-  const normalizeEndpoint = (value: string) =>
-    value.trim().replace(/\/+$/, "").toLowerCase();
-  return Boolean(
-    inspection?.identityStatus === "matched" &&
-      normalizeEndpoint(inspection.toriiUrl) ===
-        normalizeEndpoint(session.connection.toriiUrl) &&
-      inspection.observed?.chainId.toLowerCase() ===
-        minamoto.chainId.toLowerCase() &&
-      inspection.observed?.networkPrefix === minamoto.networkPrefix &&
-      session.connection.chainId.toLowerCase() ===
-        minamoto.chainId.toLowerCase() &&
-      session.connection.networkPrefix === minamoto.networkPrefix,
-  );
-});
-
 const selfValidatorRecord = computed(() =>
   validators.value.find((entry) => entry.validator === stakerAccountId.value),
 );
 const selectedValidatorRecord = computed(() =>
   validators.value.find((entry) => entry.validator === selectedValidator.value),
 );
-
-const stakingActionModes = ["bond", "unbond", "rewards"] as const;
-const handleStakingTabKeydown = (event: KeyboardEvent) => {
-  const currentIndex = stakingActionModes.indexOf(stakingActionMode.value);
-  let nextIndex: number | null = null;
-  if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-    nextIndex = (currentIndex + 1) % stakingActionModes.length;
-  } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-    nextIndex =
-      (currentIndex - 1 + stakingActionModes.length) %
-      stakingActionModes.length;
-  } else if (event.key === "Home") {
-    nextIndex = 0;
-  } else if (event.key === "End") {
-    nextIndex = stakingActionModes.length - 1;
-  }
-  if (nextIndex === null) return;
-  event.preventDefault();
-  const nextMode = stakingActionModes[nextIndex];
-  stakingActionMode.value = nextMode;
-  document.getElementById(`staking-tab-${nextMode}`)?.focus();
+const visibleValidators = computed(() =>
+  validators.value.slice(0, visibleValidatorCount.value),
+);
+const hasMoreValidators = computed(
+  () => visibleValidators.value.length < validators.value.length,
+);
+const showMoreValidators = () => {
+  visibleValidatorCount.value = Math.min(
+    visibleValidatorCount.value + PROGRESSIVE_LIST_SIZE,
+    validators.value.length,
+  );
 };
+
+// The automatic pick (`pickDefaultValidator`) is only called recommended
+// when it is the lane's first active validator, never a fallback to an
+// inactive one.
+const recommendedValidator = computed(
+  () =>
+    validators.value.find((entry) => entry.status.type === "Active")
+      ?.validator ?? "",
+);
+const selectedValidatorIsRecommended = computed(
+  () =>
+    Boolean(selectedValidator.value) &&
+    selectedValidator.value === recommendedValidator.value,
+);
+const selectedValidatorLabel = computed(() => {
+  if (selectedValidator.value) {
+    return compactIdentifier(selectedValidator.value);
+  }
+  if (validatorsReadState.value === "available") {
+    return t("None");
+  }
+  return validatorsReadState.value === "unavailable"
+    ? t("Unavailable")
+    : t("—");
+});
 
 const selectedStakeShare = computed(() => {
   if (
@@ -892,9 +825,6 @@ const rewardsForAccount = computed(() => rewardsResponse.value?.items ?? []);
 const exactStakeAssetDefinitionIds = computed(() => [
   session.connection.assetDefinitionId,
   ...rewardsForAccount.value.map((reward) => reward.asset),
-  ...(activeProfileIsVerifiedMinamoto.value
-    ? [MINAMOTO_CHAIN_PRESET.connection.assetDefinitionId]
-    : []),
 ]);
 const pendingRewardTotal = computed(() =>
   sumRewardAmounts(rewardsForAccount.value),
@@ -946,7 +876,7 @@ const totalLaneStake = computed(() =>
 const hasActiveLaneContext = computed(() =>
   Boolean(
     session.connection.toriiUrl &&
-      session.connection.chainId &&
+      session.connection.networkId &&
       activeAccount.value?.accountId &&
       laneId.value !== null &&
       !loadingBootstrap.value &&
@@ -983,10 +913,6 @@ const stakingWritePrerequisite = computed(() => {
   );
 });
 
-const hasUnbondingPolicy = computed(
-  () => policy.value?.unbondingDelayMs != null,
-);
-
 const isActionBusy = computed(() => actionBusy.value !== null);
 
 const hasBondableBalance = computed(() => {
@@ -995,19 +921,6 @@ const hasBondableBalance = computed(() => {
   }
   try {
     return compareDecimalStrings(stakeTokenBalance.value, "0") > 0;
-  } catch (_error) {
-    return false;
-  }
-});
-
-const hasBondedStake = computed(() => {
-  if (selectedStakeReadState.value !== "available") {
-    return false;
-  }
-  try {
-    return (
-      compareDecimalStrings(selectedStakeShare.value?.bonded ?? "0", "0") > 0
-    );
   } catch (_error) {
     return false;
   }
@@ -1022,11 +935,6 @@ const canRegisterValidator = computed(() =>
       hasBondableBalance.value,
   ),
 );
-
-const releasePreviewMs = computed(() => {
-  if (policy.value?.unbondingDelayMs == null) return Date.now();
-  return computeUnbondReleaseAtMs(policy.value.unbondingDelayMs);
-});
 
 const formatDateTime = (value: number) =>
   new Intl.DateTimeFormat(localeStore.current, {
@@ -1087,30 +995,6 @@ const selectedBondedStakeLabel = computed(() =>
     : t("Unavailable"),
 );
 
-const pendingUnbondCountLabel = computed(() =>
-  selectedStakeReadState.value === "available"
-    ? String(pendingUnbonds.value.length)
-    : t("Unavailable"),
-);
-
-const formatDuration = (milliseconds: number) => {
-  if (milliseconds < 1000) return t("{value} ms", { value: milliseconds });
-  const seconds = Math.floor(milliseconds / 1000);
-  if (seconds < 60) return t("{value} sec", { value: seconds });
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = seconds % 60;
-  if (minutes < 60) {
-    return remainingSeconds
-      ? t("{min} min {sec} sec", { min: minutes, sec: remainingSeconds })
-      : t("{value} min", { value: minutes });
-  }
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-  return remainingMinutes
-    ? t("{hr} hr {min} min", { hr: hours, min: remainingMinutes })
-    : t("{value} hr", { value: hours });
-};
-
 const formatRewardEpoch = (epoch: number | null) =>
   epoch === null ? t("—") : String(epoch);
 
@@ -1128,6 +1012,27 @@ const validatorStatusClass = (validator: PublicLaneValidatorRecordView) => {
   if (validator.status.type === "Active") return "ok";
   if (["Slashed", "Jailed"].includes(validator.status.type)) return "error";
   return "";
+};
+
+const validatorStatusLabel = (validator: PublicLaneValidatorRecordView) => {
+  switch (validator.status.type) {
+    case "Active":
+      return t("Active");
+    case "PendingActivation":
+      return t("Pending activation");
+    case "Jailed":
+      return t("Jailed");
+    case "Exiting":
+      return t("Exiting");
+    case "Exited":
+      return t("Exited");
+    case "Slashed":
+      return t("Slashed");
+    default:
+      return t("Unknown validator status: {status}", {
+        status: validator.status.type || t("Unknown"),
+      });
+  }
 };
 
 const validatorNominatorCount = (validator: string) => {
@@ -1261,7 +1166,6 @@ const resetLaneState = () => {
 const resetBootstrapState = () => {
   dataspaceOptions.value = [];
   selectedDataspaceId.value = null;
-  policy.value = null;
   stakeTokenBalance.value = "0";
   stakeTokenSymbol.value = "XOR";
   assetBalanceReadState.value = "idle";
@@ -1273,7 +1177,6 @@ const resetBootstrapState = () => {
 
 const loadLaneData = async () => {
   const toriiUrl = session.connection.toriiUrl;
-  const networkPrefix = session.connection.networkPrefix;
   const accountId = stakerAccountId.value;
   const currentLaneId = laneId.value;
   if (!toriiUrl || !accountId || currentLaneId === null) {
@@ -1284,7 +1187,7 @@ const loadLaneData = async () => {
 
   const currentLaneContextKey = [
     toriiUrl,
-    session.connection.chainId,
+    session.connection.networkId,
     session.connection.networkPrefix,
     accountId,
     currentLaneId,
@@ -1306,7 +1209,6 @@ const loadLaneData = async () => {
       }),
       getNexusPublicLaneRewards({
         toriiUrl,
-        networkPrefix,
         laneId: currentLaneId,
         account: accountId,
       }),
@@ -1358,14 +1260,12 @@ const loadLaneData = async () => {
       nextValidator
         ? getNexusPublicLaneStake({
             toriiUrl,
-            networkPrefix,
             laneId: currentLaneId,
             validator: nextValidator,
           })
         : Promise.resolve(null),
       getNexusPublicLaneStake({
         toriiUrl,
-        networkPrefix,
         laneId: currentLaneId,
       }),
     ]);
@@ -1431,7 +1331,6 @@ const loadLaneData = async () => {
 
 const refresh = async () => {
   const toriiUrl = session.connection.toriiUrl;
-  const networkPrefix = session.connection.networkPrefix;
   const accountId = activeAccount.value?.accountId;
   if (!toriiUrl || !accountId) {
     refreshGeneration.value += 1;
@@ -1449,7 +1348,7 @@ const refresh = async () => {
   laneRequestGeneration.value += 1;
   const currentBootstrapContextKey = [
     toriiUrl,
-    session.connection.chainId,
+    session.connection.networkId,
     session.connection.networkPrefix,
     accountId,
     session.connection.assetDefinitionId,
@@ -1463,21 +1362,19 @@ const refresh = async () => {
   actionMessage.value = "";
 
   try {
-    const [
-      lifecycleResult,
-      sumeragiResult,
-      stakingPolicyResult,
-      accountAssetsResult,
-    ] = await Promise.allSettled([
+    const [lifecycleResult, accountAssetsResult] = await Promise.allSettled([
       getNexusLifecycle(toriiUrl),
-      getSumeragiStatus(toriiUrl),
-      getNexusStakingPolicy(toriiUrl),
-      fetchAccountAssets({
-        toriiUrl,
-        accountId,
-        networkPrefix,
-        limit: 200,
-      }),
+      readWalletHoldings(
+        (page) =>
+          fetchAccountAssets({
+            toriiUrl,
+            networkId: session.connection.networkId,
+            networkPrefix: session.connection.networkPrefix,
+            accountId,
+            ...page,
+          }),
+        () => requestGeneration === refreshGeneration.value,
+      ),
     ]);
     if (
       requestGeneration !== refreshGeneration.value ||
@@ -1489,7 +1386,7 @@ const refresh = async () => {
 
     if (accountAssetsResult.status === "fulfilled") {
       const detectedStakeAsset = resolveToriiXorAsset(
-        accountAssetsResult.value.items,
+        accountAssetsResult.value,
         exactStakeAssetDefinitionIds.value,
       );
       if (detectedStakeAsset) {
@@ -1509,11 +1406,6 @@ const refresh = async () => {
       );
     }
 
-    policy.value =
-      stakingPolicyResult.status === "fulfilled"
-        ? stakingPolicyResult.value
-        : null;
-
     if (lifecycleResult.status === "rejected") {
       throw lifecycleResult.reason;
     }
@@ -1530,24 +1422,12 @@ const refresh = async () => {
       return;
     }
 
-    const bootstrapWarnings: string[] = [];
-    if (sumeragiResult.status === "rejected") {
-      bootstrapWarnings.push(t("Consensus telemetry is unavailable."));
-    }
-    if (
-      stakingPolicyResult.status === "rejected" ||
-      stakingPolicyResult.value.unbondingDelayMs == null
-    ) {
-      bootstrapWarnings.push(
-        t("Unbond scheduling is unavailable because policy is not public."),
-      );
-    }
-    if (accountAssetsResult.status === "rejected") {
-      bootstrapWarnings.push(t("Wallet stake balance is unavailable."));
-    }
-    statusMessage.value = `${t("Loaded {count} dataspace option(s).", {
-      count: options.length,
-    })}${bootstrapWarnings.length ? ` ${bootstrapWarnings.join(" ")}` : ""}`;
+    // The unstaking limitation is stated once beside the Stake action, so a
+    // successful load needs no status line.
+    statusMessage.value =
+      accountAssetsResult.status === "rejected"
+        ? t("Wallet stake balance is unavailable.")
+        : "";
     await loadLaneData();
   } catch (error) {
     if (
@@ -1570,13 +1450,14 @@ const refresh = async () => {
 };
 
 const handleDataspaceChange = () => {
+  visibleValidatorCount.value = PROGRESSIVE_LIST_SIZE;
   selectedValidator.value = "";
   selectedFinalizeRequestId.value = "";
   loadLaneData();
 };
 
 const runAction = async (
-  mode: "bond" | "unbond" | "finalize" | "claim" | "register",
+  mode: "bond" | "finalize" | "claim" | "register",
   run: () => Promise<string>,
 ) => {
   if (!stakingWritesSupported.value) {
@@ -1607,12 +1488,12 @@ const handleBond = () =>
     }
     if (!hasBondableBalance.value) {
       throw new Error(
-        t("No {symbol} balance available to bond.", {
+        t("No {symbol} balance available to stake.", {
           symbol: stakeTokenSymbol.value,
         }),
       );
     }
-    const amount = toPositiveAmount(bondAmount.value, t("Bond amount"));
+    const amount = toPositiveAmount(bondAmount.value, t("Amount"));
     enforceAmountWithinLimit(
       amount,
       stakeTokenBalance.value,
@@ -1621,7 +1502,9 @@ const handleBond = () =>
     const result = await bondPublicLaneStake({
       toriiUrl: session.connection.toriiUrl,
       chainId: session.connection.chainId,
+      networkId: session.connection.networkId,
       networkPrefix: session.connection.networkPrefix,
+      laneId: laneId.value!,
       stakeAccountId: activeAccount.value.accountId,
       validator: selectedValidator.value,
       amount,
@@ -1629,12 +1512,13 @@ const handleBond = () =>
     assertFinalizedSubmissionResult(result);
     bondAmount.value = "";
     return appendTransactionFee(
-      t("Bond finalized in block {block}: {hash}", {
+      t("Stake finalized in block {block}: {hash}", {
         block: result.finality.blockHeight,
         hash: result.hash,
       }),
-      result.feeQuote,
+      result,
       t,
+      transactionFeeHintForEndpoint(session.connection.toriiUrl),
     );
   });
 
@@ -1663,6 +1547,7 @@ const handleRegisterValidator = () =>
     const result = await registerPublicLaneValidator({
       toriiUrl: session.connection.toriiUrl,
       chainId: session.connection.chainId,
+      networkId: session.connection.networkId,
       networkPrefix: session.connection.networkPrefix,
       laneId: laneId.value,
       validatorAccountId: activeAccount.value.accountId,
@@ -1679,57 +1564,9 @@ const handleRegisterValidator = () =>
         block: result.finality.blockHeight,
         hash: result.hash,
       }),
-      result.feeQuote,
+      result,
       t,
-    );
-  });
-
-const handleScheduleUnbond = () =>
-  runAction("unbond", async () => {
-    if (
-      !canSubmit.value ||
-      !activeAccount.value ||
-      policy.value?.unbondingDelayMs == null
-    ) {
-      throw new Error(
-        t("Connection, account, validator, and staking policy are required."),
-      );
-    }
-    if (!selectedStakeShare.value || !hasBondedStake.value) {
-      throw new Error(t("No bonded stake available to unbond."));
-    }
-    const amount = toPositiveAmount(unbondAmount.value, t("Unbond amount"));
-    enforceAmountWithinLimit(
-      amount,
-      selectedStakeShare.value.bonded,
-      t("bonded stake"),
-    );
-    const requestId = createUnbondRequestId();
-    const releaseAtMs = computeUnbondReleaseAtMs(policy.value.unbondingDelayMs);
-    const result = await schedulePublicLaneUnbond({
-      toriiUrl: session.connection.toriiUrl,
-      chainId: session.connection.chainId,
-      networkPrefix: session.connection.networkPrefix,
-      stakeAccountId: activeAccount.value.accountId,
-      validator: selectedValidator.value,
-      amount,
-      requestId,
-      releaseAtMs,
-    });
-    assertFinalizedSubmissionResult(result);
-    unbondAmount.value = "";
-    return appendTransactionFee(
-      t(
-        "Unbond schedule finalized in block {block} ({requestId}) for {datetime}: {hash}",
-        {
-          block: result.finality.blockHeight,
-          requestId,
-          datetime: formatDateTime(releaseAtMs),
-          hash: result.hash,
-        },
-      ),
-      result.feeQuote,
-      t,
+      transactionFeeHintForEndpoint(session.connection.toriiUrl),
     );
   });
 
@@ -1740,24 +1577,27 @@ const handleFinalizeUnbond = () =>
       !activeAccount.value ||
       !selectedFinalizeRequestId.value
     ) {
-      throw new Error(t("Select a pending unbond request first."));
+      throw new Error(t("Select an unstake request first."));
     }
     const result = await finalizePublicLaneUnbond({
       toriiUrl: session.connection.toriiUrl,
       chainId: session.connection.chainId,
+      networkId: session.connection.networkId,
       networkPrefix: session.connection.networkPrefix,
+      laneId: laneId.value!,
       stakeAccountId: activeAccount.value.accountId,
       validator: selectedValidator.value,
       requestId: selectedFinalizeRequestId.value,
     });
     assertFinalizedSubmissionResult(result);
     return appendTransactionFee(
-      t("Unbond finalized in block {block}: {hash}", {
+      t("Withdrawal finalized in block {block}: {hash}", {
         block: result.finality.blockHeight,
         hash: result.hash,
       }),
-      result.feeQuote,
+      result,
       t,
+      transactionFeeHintForEndpoint(session.connection.toriiUrl),
     );
   });
 
@@ -1772,9 +1612,10 @@ const handleClaimRewards = () =>
     const result = await claimPublicLaneRewards({
       toriiUrl: session.connection.toriiUrl,
       chainId: session.connection.chainId,
+      networkId: session.connection.networkId,
       networkPrefix: session.connection.networkPrefix,
+      laneId: laneId.value!,
       stakeAccountId: activeAccount.value.accountId,
-      validator: selectedValidator.value,
     });
     assertFinalizedSubmissionResult(result);
     return appendTransactionFee(
@@ -1782,10 +1623,37 @@ const handleClaimRewards = () =>
         block: result.finality.blockHeight,
         hash: result.hash,
       }),
-      result.feeQuote,
+      result,
       t,
+      transactionFeeHintForEndpoint(session.connection.toriiUrl),
     );
   });
+
+watch(
+  () =>
+    [
+      session.connection.toriiUrl,
+      session.connection.networkId,
+      session.connection.networkPrefix,
+      stakerAccountId.value,
+      laneId.value,
+    ].join("|"),
+  () => {
+    visibleValidatorCount.value = PROGRESSIVE_LIST_SIZE;
+  },
+  { flush: "sync" },
+);
+
+watch(
+  () => validators.value.map((entry) => entry.validator).join("|"),
+  () => {
+    visibleValidatorCount.value = Math.min(
+      Math.max(PROGRESSIVE_LIST_SIZE, visibleValidatorCount.value),
+      Math.max(PROGRESSIVE_LIST_SIZE, validators.value.length),
+    );
+  },
+  { flush: "sync" },
+);
 
 watch(
   selfValidatorRecord,
@@ -1817,7 +1685,6 @@ watch(
       return;
     }
     const toriiUrl = session.connection.toriiUrl;
-    const networkPrefix = session.connection.networkPrefix;
     const accountId = stakerAccountId.value;
     const currentLaneId = laneId.value;
     if (
@@ -1838,7 +1705,6 @@ watch(
     try {
       const nextStakeResponse = await getNexusPublicLaneStake({
         toriiUrl,
-        networkPrefix,
         laneId: currentLaneId,
         validator: next,
       });
@@ -1898,7 +1764,7 @@ watch(
 watch(
   () => [
     session.connection.toriiUrl,
-    session.connection.chainId,
+    session.connection.networkId,
     session.connection.networkPrefix,
     session.connection.assetDefinitionId,
     activeAccount.value?.accountId,
@@ -1919,106 +1785,215 @@ watch(
   gap: 24px;
 }
 
+.staking-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
 .staking-command-card,
-.staking-context-card,
-.validator-market-card,
-.staking-actions-card,
+.staking-summary-card,
 .validator-operator-card {
   min-width: 0;
 }
 
-.staking-command-card {
+.staking-command-card,
+.staking-summary-card {
+  display: grid;
+  align-content: start;
+  gap: 18px;
   padding: clamp(18px, 2.4vw, 28px);
   border: 1px solid var(--frost-border);
   border-radius: 22px;
-  background: var(--frost-panel);
   box-shadow: var(--shadow-raised);
+}
+
+.staking-command-card {
+  background: var(--frost-panel);
   -webkit-backdrop-filter: var(--frost-filter-panel);
   backdrop-filter: var(--frost-filter-panel);
 }
 
-.staking-command-header,
-.staking-section-heading,
-.selected-validator-header {
+.staking-summary-card {
+  background: var(--frost-panel-raised);
+  -webkit-backdrop-filter: var(--frost-filter-panel);
+  backdrop-filter: var(--frost-filter-panel);
+}
+
+.staking-summary-card h2,
+.staking-section-heading h2,
+.staking-section-heading h3,
+.staking-withdraw h3 {
+  margin: 0;
+}
+
+.staking-summary-card h2 {
+  font-size: 1.05rem;
+}
+
+.staking-section-heading {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 20px;
 }
 
-.staking-command-header h2,
-.staking-section-heading h2,
-.selected-validator-header h2 {
+.staking-section-heading h3,
+.staking-withdraw h3 {
+  font-size: 0.95rem;
+}
+
+.staking-write-prerequisite {
   margin: 0;
 }
 
-.staking-command-header .helper {
-  max-width: 68ch;
+/* Stake: amount first, then the action, then who receives the stake. */
+
+.stake-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
 }
 
-.staking-kicker {
-  margin: 0 0 6px;
-  color: var(--iroha-accent);
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.amount-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
 }
 
-.staking-refresh {
-  min-height: 40px;
-  padding-inline: 10px;
+.stake-amount-field,
+.finalize-select {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.stake-amount-field {
+  color: var(--color-text-strong);
+  font-weight: 700;
+}
+
+.stake-amount-field input,
+.finalize-select select {
+  width: 100%;
+  min-width: 0;
+}
+
+.stake-amount-field input {
+  min-height: 52px;
+  font-size: clamp(1.15rem, 2vw, 1.4rem);
+  font-variant-numeric: tabular-nums;
+}
+
+.amount-max {
+  min-width: 64px;
+  min-height: 52px;
   background: transparent;
   box-shadow: none;
 }
 
-.staking-stat-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-top: 22px;
-  border-block: 1px solid var(--panel-border);
-}
-
-.staking-stat {
-  min-width: 0;
-  padding: 18px 20px;
-}
-
-.staking-stat + .staking-stat {
-  border-inline-start: 1px solid var(--panel-border);
-}
-
-.staking-stat span {
-  display: block;
+.stake-available {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0;
   color: var(--iroha-muted);
-  font-size: 0.76rem;
-  font-weight: 700;
+  font-size: 0.85rem;
 }
 
-.staking-stat strong {
-  display: block;
-  margin-top: 6px;
-  overflow-wrap: anywhere;
-  font-size: clamp(1.05rem, 1.8vw, 1.4rem);
+.stake-available strong {
+  color: var(--color-text-strong);
   font-variant-numeric: tabular-nums;
 }
 
-.staking-messages:empty {
-  display: none;
+.staking-action-footer,
+.operator-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.staking-action-footer .transaction-fee-note,
+.validator-operator-card > .transaction-fee-note {
+  margin: 0;
+}
+
+.stake-submit {
+  min-width: 10rem;
+  min-height: 48px;
+}
+
+.stake-validator {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--panel-border);
+}
+
+.stake-validator-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+}
+
+.stake-validator-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.stake-validator-label,
+.stake-validator-note,
+.stake-validator-separator {
+  color: var(--iroha-muted);
+  font-size: 0.85rem;
+}
+
+.stake-validator-name {
+  overflow-wrap: anywhere;
+}
+
+.stake-validator-change {
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--iroha-accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.stake-validator-change:hover:not(:disabled),
+.stake-validator-change:active:not(:disabled) {
+  color: var(--color-accent-strong);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+
+.stake-validator-chooser {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
 }
 
 .staking-context-card {
   display: grid;
-  grid-template-columns: minmax(240px, 0.9fr) minmax(0, 2fr);
-  gap: 24px;
-  align-items: center;
-  padding: 18px 20px;
-  border: 1px solid var(--frost-border);
-  border-radius: 18px;
-  background: var(--frost-panel-raised);
-  box-shadow: var(--shadow-control);
-  -webkit-backdrop-filter: var(--frost-filter-soft);
-  backdrop-filter: var(--frost-filter-soft);
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: end;
 }
 
 .staking-context-control {
@@ -2042,7 +2017,7 @@ watch(
 
 .staking-context-facts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border-radius: 14px;
   background: var(--color-surface-inset);
   box-shadow: var(--shadow-inset);
@@ -2058,37 +2033,6 @@ watch(
   border-inline-start: 1px solid var(--panel-border);
 }
 
-.staking-workspace {
-  display: grid;
-  grid-template-columns: minmax(340px, 0.82fr) minmax(440px, 1.18fr);
-  min-height: 560px;
-  overflow: hidden;
-  border: 1px solid var(--frost-border);
-  border-radius: 22px;
-  background: var(--frost-panel-raised);
-  box-shadow: var(--shadow-raised);
-  -webkit-backdrop-filter: var(--frost-filter-panel);
-  backdrop-filter: var(--frost-filter-panel);
-}
-
-.validator-market-card,
-.staking-actions-card {
-  display: grid;
-  align-content: start;
-  gap: 18px;
-  padding: clamp(18px, 2.4vw, 28px);
-}
-
-.staking-actions-card {
-  background: var(--frost-panel-soft);
-  -webkit-backdrop-filter: var(--frost-filter-soft);
-  backdrop-filter: var(--frost-filter-soft);
-}
-
-.validator-market-card {
-  border-inline-end: 1px solid var(--panel-border);
-}
-
 .staking-count {
   min-width: 32px;
   padding: 5px 8px;
@@ -2101,12 +2045,17 @@ watch(
 
 .validator-list {
   display: grid;
-  max-height: 600px;
+  max-height: 420px;
   overflow: auto;
-  margin-inline: calc(clamp(18px, 2.4vw, 28px) * -1);
-  border-top: 1px solid var(--panel-border);
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
   background: var(--color-surface-inset);
   box-shadow: var(--shadow-inset);
+}
+
+.staking-list-actions {
+  display: flex;
+  justify-content: center;
 }
 
 .validator-row {
@@ -2114,7 +2063,7 @@ watch(
   gap: 12px;
   width: 100%;
   min-height: 92px;
-  padding: 16px clamp(18px, 2.4vw, 28px);
+  padding: 16px 18px;
   border: 0;
   border-bottom: 1px solid var(--panel-border);
   border-radius: 0;
@@ -2123,6 +2072,10 @@ watch(
   color: inherit;
   text-align: start;
   transition: background 160ms ease;
+}
+
+.validator-row:last-child {
+  border-bottom: 0;
 }
 
 .validator-row:hover:not(:disabled),
@@ -2175,34 +2128,35 @@ watch(
 }
 
 .staking-empty {
-  margin: 24px 0;
+  margin: 12px 0;
   color: var(--iroha-muted);
   text-align: center;
 }
 
-.selected-validator-header h2 {
-  max-width: 42ch;
-  margin-top: 6px;
-  overflow-wrap: anywhere;
-  font-size: 1rem;
+.validator-inspector-heading {
+  margin: 0;
+  color: var(--iroha-muted);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .validator-inspector-facts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 4px 12px;
   margin: 0;
-  border-block: 1px solid var(--panel-border);
+  padding: 6px 4px;
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
   background: var(--color-surface-inset);
   box-shadow: var(--shadow-inset);
 }
 
 .validator-inspector-facts > div {
   min-width: 0;
-  padding: 14px 10px;
-}
-
-.validator-inspector-facts > div + div {
-  border-inline-start: 1px solid var(--panel-border);
+  padding: 8px 12px;
 }
 
 .validator-inspector-facts dt {
@@ -2214,104 +2168,62 @@ watch(
 
 .validator-inspector-facts dd {
   margin: 5px 0 0;
+  overflow-wrap: anywhere;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
-.staking-action-tabs {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--panel-border);
-}
-
-.staking-action-tabs button {
-  position: relative;
-  min-height: 44px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  color: var(--iroha-muted);
-  white-space: nowrap;
-}
-
-.staking-action-tabs button::after {
-  content: "";
-  position: absolute;
-  inset: auto 10px -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: transparent;
-}
-
-.staking-action-tabs button.active {
-  color: inherit;
-}
-
-.staking-action-tabs button.active::after {
-  background: var(--iroha-accent);
-}
-
-.staking-action-panel {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-
-.amount-field-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: end;
-}
-
-.amount-max {
-  min-width: 64px;
-  min-height: 44px;
-  background: transparent;
-  box-shadow: none;
-}
-
-.staking-action-footer,
-.operator-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.staking-action-footer .transaction-fee-note,
-.validator-operator-card > .transaction-fee-note {
+.stake-unstake-note {
   margin: 0;
 }
 
-.staking-position-card {
+.staking-messages:empty {
+  display: none;
+}
+
+/* Your stake: totals, rewards, and withdrawals only when one exists. */
+
+.staking-summary-list {
+  display: grid;
+  margin: 0;
+}
+
+.staking-stat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  min-width: 0;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.staking-stat dt {
+  color: var(--iroha-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.staking-stat dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.staking-rewards-card,
+.staking-withdraw {
   display: grid;
   gap: 14px;
-  padding: 16px;
-  border: 1px solid var(--panel-border);
-  border-radius: 14px;
-  background: var(--color-surface-inset);
-  box-shadow: var(--shadow-inset);
+  min-width: 0;
 }
 
-.staking-position-grid,
-.rewards-summary-grid,
-.operator-status-grid,
-.operator-form-grid {
+.staking-reward-details-body {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-}
-
-.finalize-select {
-  margin-top: 0;
-}
-
-.finalize-footer .helper {
-  max-width: 34ch;
 }
 
 .rewards-table-wrap {
@@ -2319,6 +2231,13 @@ watch(
   border: 1px solid var(--panel-border);
   border-radius: 12px;
 }
+
+.staking-withdraw {
+  padding-top: 16px;
+  border-top: 1px solid var(--panel-border);
+}
+
+/* Validator operation stays behind its own closed disclosure. */
 
 .staking-advanced {
   margin-top: 0;
@@ -2342,6 +2261,13 @@ watch(
   display: grid;
   gap: 20px;
   padding-top: 8px;
+}
+
+.operator-status-grid,
+.operator-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .operator-detail-grid {
@@ -2390,15 +2316,15 @@ watch(
 }
 
 .message.success {
-  border: 1px solid color-mix(in srgb, var(--color-success) 40%, transparent);
-  background: var(--color-success-soft);
-  color: var(--color-success);
+  border: 1px solid color-mix(in srgb, var(--qs-success) 40%, transparent);
+  background: var(--qs-success-soft);
+  color: var(--qs-success);
 }
 
 .message.error {
-  border: 1px solid color-mix(in srgb, var(--color-danger) 42%, transparent);
-  background: var(--color-danger-soft);
-  color: var(--color-danger);
+  border: 1px solid color-mix(in srgb, var(--qs-danger) 42%, transparent);
+  background: var(--qs-danger-soft);
+  color: var(--qs-danger);
 }
 
 .mono {
@@ -2410,14 +2336,9 @@ watch(
 }
 
 @media (max-width: 1120px) {
-  .staking-context-card,
+  .staking-overview,
   .operator-detail-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .staking-context-facts {
-    border-top: 1px solid var(--panel-border);
-    padding-top: 14px;
   }
 
   .staking-network-details {
@@ -2427,64 +2348,24 @@ watch(
   }
 }
 
-@media (max-width: 900px) {
-  .staking-workspace {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .validator-market-card {
-    border-inline-end: 0;
-    border-bottom: 1px solid var(--panel-border);
-  }
-
-  .validator-list {
-    max-height: 360px;
-  }
-}
-
 @media (min-width: 901px) and (max-height: 760px) {
-  .npos-workspace {
-    gap: 10px;
+  .npos-workspace,
+  .staking-overview {
+    gap: 12px;
   }
 
-  .staking-command-card {
-    padding: 0 16px;
-  }
-
-  .staking-command-header {
-    display: none;
-  }
-
-  .staking-stat-grid {
-    margin-top: 0;
-  }
-
-  .staking-stat {
-    padding-block: 10px;
+  .staking-command-card,
+  .staking-summary-card {
+    gap: 12px;
+    padding-block: 16px;
   }
 
   .staking-status-message {
     display: none;
   }
 
-  .staking-context-card {
-    grid-template-columns: minmax(220px, 0.8fr) minmax(0, 2fr);
-    gap: 14px;
-    padding-block: 10px;
-  }
-
-  .staking-context-facts .kv {
-    padding-block: 0;
-  }
-
-  .staking-workspace {
-    min-height: 0;
-  }
-
-  .validator-market-card,
-  .staking-actions-card {
-    gap: 12px;
-    padding-block: 16px;
+  .stake-validator {
+    padding-top: 12px;
   }
 
   .validator-list {
@@ -2500,44 +2381,24 @@ watch(
     padding-block: 9px;
   }
 
-  .staking-action-panel {
-    gap: 10px;
+  .staking-stat {
+    padding-block: 8px;
   }
 }
 
 @media (max-width: 760px) {
-  .staking-command-header,
   .staking-action-footer,
   .operator-actions {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .staking-refresh {
-    align-self: flex-start;
+  .staking-context-card {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .staking-stat-grid,
-  .staking-context-facts,
-  .validator-inspector-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .staking-stat:nth-child(3),
-  .staking-context-facts .kv:nth-child(3),
-  .validator-inspector-facts > div:nth-child(3) {
-    border-inline-start: 0;
-  }
-
-  .staking-stat:nth-child(n + 3),
-  .staking-context-facts .kv:nth-child(n + 3),
-  .validator-inspector-facts > div:nth-child(n + 3) {
-    border-top: 1px solid var(--panel-border);
-  }
-
-  .staking-context-card,
-  .validator-market-card,
-  .staking-actions-card {
+  .staking-command-card,
+  .staking-summary-card {
     padding-inline: 18px;
   }
 
@@ -2548,18 +2409,12 @@ watch(
 }
 
 @media (max-width: 520px) {
-  .staking-stat {
-    padding-inline: 10px;
-  }
-
   .validator-row-data {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .amount-field-row,
-  .staking-position-grid,
-  .rewards-summary-grid,
   .operator-status-grid,
   .operator-form-grid {
     grid-template-columns: minmax(0, 1fr);

@@ -5,7 +5,7 @@ import HeaderIrohaConnectButton from "@/components/HeaderIrohaConnectButton.vue"
 import { AccountAddress } from "@iroha/iroha-js/address";
 import { NetworkId } from "@iroha/iroha-js/browser";
 import { createConnectSessionPreview } from "@iroha/iroha-js/connect-browser";
-import { TAIRA_CHAIN_PRESET } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 import { translate } from "@/i18n/messages";
 import { useSessionStore } from "@/stores/session";
 import { buildIrohaConnectTokenProtocol } from "@/utils/irohaConnect";
@@ -26,12 +26,11 @@ import {
   IROHA_CONNECT_MAX_FRAME_BYTES,
   type ConnectPermissions,
 } from "@/utils/soraswapConnectWire";
-import { GAME_SETTLEMENT_WIRE_ID } from "@/utils/connectTransactionReview";
 import {
   TEST_TAIRA_NETWORK_ID as TAIRA_NETWORK_ID,
-  matchedNetworkIdentity,
+  accountIdentityEvidence,
 } from "./helpers/networkIdentityFixture";
-import { irohaTransactionPayloadHash } from "../electron/connectTransactionReview";
+import { sha256 } from "@noble/hashes/sha256";
 import type { ConnectTransactionReview } from "@/types/connectTransactionReview";
 
 const INVALID_TRANSACTION_TEXT = "not a canonical transaction";
@@ -40,25 +39,6 @@ const INVALID_TRANSACTION_TEXT = "not a canonical transaction";
  * UI-level stand-in for the preload payload decoder: the real decoder is
  * covered by connectTransactionReview.spec.ts against SDK-built payloads.
  */
-const SETTLEMENT_TEST_FIELDS: [string, string][] = [
-  [
-    "Game session",
-    "hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
-  ],
-  [
-    "Execution profile",
-    "hash:D0061F99990BEA3327C8AA7A107470377A7C1AA300639D0108FFA2DD1DA23B87#A48A",
-  ],
-  [
-    "Outcome commitment",
-    "game384:B5809037C4B62FE2B48B380983A355B9AEB56DF341B39E30E8A777FCC6F356AEEE42B5271B11EC4C3C4EE968654CD2EC",
-  ],
-  ["Winning slots", "0, 1"],
-  ["Fee payer", "<authority>"],
-  ["Fee asset", "744SHRoY9Z4T8PBbqLay2nJwVv5K"],
-  ["Maximum fee", "0.25"],
-];
-
 const fakeTransactionReview = (
   context: IrohaConnectWalletContext,
   payloadBytes: Uint8Array,
@@ -68,52 +48,28 @@ const fakeTransactionReview = (
       "transaction payload authority does not match the requested signer",
     );
   }
-  const payloadHash = irohaTransactionPayloadHash(payloadBytes);
-  if (payloadBytes.length >= IROHA_CONNECT_MAX_FRAME_BYTES) {
-    return {
-      payloadHash,
-      review: {
-        schema: "iroha.wallet.connect-transaction-review.v1",
-        networkId: context.networkId,
-        authority: context.accountId,
-        payloadHashHex: Buffer.from(payloadHash).toString("hex"),
-        payloadByteLength: payloadBytes.length,
-        creationTimeMs: "1",
-        ttlMs: "120000",
-        executable: "instructions",
-        instructions: [
-          {
-            index: 1,
-            wireId: GAME_SETTLEMENT_WIRE_ID,
-            kind: "game_settlement",
-            title: "Settle game session",
-            fields: SETTLEMENT_TEST_FIELDS.map(([label, value]) => ({
-              label,
-              value: value === "<authority>" ? context.accountId : value,
-            })),
-            json: null,
-            warning: null,
-          },
-        ],
-        warnings: [],
-      },
-    };
-  }
+  const payloadHash = sha256(payloadBytes);
   return {
     payloadHash,
     review: {
-      schema: "iroha.wallet.connect-transaction-review.v1",
+      schema: "iroha.connect-transaction-review.v1",
       networkId: context.networkId,
       authority: context.accountId,
       payloadHashHex: Buffer.from(payloadHash).toString("hex"),
       payloadByteLength: payloadBytes.length,
       creationTimeMs: "1791861265764",
       ttlMs: "60000",
-      executable: "instructions",
+      metadata: "{}",
+      feePayment: {
+        payer: null,
+        sponsorProgram: null,
+        gasLimit: null,
+        chargeLimits: [],
+      },
       instructions: [
         {
           index: 1,
-          wireId: "iroha.transfer",
+
           kind: "transfer",
           title: "Transfer asset",
           fields: [
@@ -123,7 +79,6 @@ const fakeTransactionReview = (
             { label: "To", value: "bond-escrow" },
           ],
           json: null,
-          warning: null,
         },
       ],
       warnings: [],
@@ -185,6 +140,34 @@ const buildConnectWalletUri = (input: {
   return `${preview.walletUri}&token=${VALID_WALLET_TOKEN}&relay=${VALID_RELAY_TOKEN}`;
 };
 const signIrohaConnectMessageMock = vi.fn();
+
+const REGISTERED_SIGNING_KEY = {
+  publicKeyHex: "cd".repeat(32),
+  generation: 1,
+};
+/** Committed state of the paired account's off-chain signing key. */
+const accountSigningKeyMock = vi.fn();
+
+/** Routes controller and off-chain signing through the bridge double. */
+const bridgeSignature = async (
+  context: IrohaConnectWalletContext,
+  message: Uint8Array,
+) => {
+  const result = (await signIrohaConnectMessageMock({
+    ...context,
+    signingMessageB64: Buffer.from(message).toString("base64"),
+  })) as {
+    signatureB64: string;
+    algorithmCode?: number;
+    algorithmLabel?: string;
+  };
+  return {
+    algorithmCode: result.algorithmCode ?? 0,
+    algorithmLabel: result.algorithmLabel || "Ed25519",
+    signatureHex: Buffer.from(result.signatureB64, "base64").toString("hex"),
+    signatureBase64: result.signatureB64,
+  };
+};
 const inspectEndpointMock = vi.fn();
 const takePendingDeepLinkMock = vi.fn(async (): Promise<string | null> => null);
 let testIrohaConnectBoundary: IrohaConnectBoundary;
@@ -320,28 +303,19 @@ describe("HeaderIrohaConnectButton", () => {
       algorithmCode: 0,
       algorithmLabel: "Ed25519",
     });
+    accountSigningKeyMock
+      .mockReset()
+      .mockResolvedValue({ ...REGISTERED_SIGNING_KEY });
     testIrohaConnectBoundary = new IrohaConnectBoundary({
       assertContext: async (context) => ({ ...context }),
       authorize: async () => true,
       reviewTransaction: fakeTransactionReview,
-      sign: async (context, message) => {
-        const result = (await signIrohaConnectMessageMock({
-          ...context,
-          signingMessageB64: Buffer.from(message).toString("base64"),
-        })) as {
-          signatureB64: string;
-          algorithmCode?: number;
-          algorithmLabel?: string;
-        };
-        return {
-          algorithmCode: result.algorithmCode ?? 0,
-          algorithmLabel: result.algorithmLabel || "Ed25519",
-          signatureHex: Buffer.from(result.signatureB64, "base64").toString(
-            "hex",
-          ),
-          signatureBase64: result.signatureB64,
-        };
-      },
+      sign: bridgeSignature,
+      // The paired account's off-chain signing key is registered; the bridge
+      // double receives the exact outer bytes the off-chain signer signs.
+      resolveAccountSigningKey: () => accountSigningKeyMock(),
+      walletSigningPublicKey: async () => REGISTERED_SIGNING_KEY.publicKeyHex,
+      signRaw: (context, request) => bridgeSignature(context, request.bytes),
     });
     inspectEndpointMock
       .mockReset()
@@ -362,8 +336,7 @@ describe("HeaderIrohaConnectButton", () => {
           identityStatus: "matched",
           accessMode: "read-write",
           checkedAtMs: 1,
-          evidence: [],
-          networkIdentity: matchedNetworkIdentity(),
+          evidence: accountIdentityEvidence(),
           features: {
             irohaConnectSessions: {
               supported: true,
@@ -1062,13 +1035,12 @@ describe("HeaderIrohaConnectButton", () => {
         }),
       );
       await flushPromises();
+      const expectedHash = Buffer.from(sha256(Uint8Array.from(payload)));
       const dialogText = getOpenDialog()?.textContent ?? "";
       expect(dialogText).toContain("1. Transfer asset");
       expect(dialogText).toContain("Amount: 10");
       expect(dialogText).toContain("To: bond-escrow");
-      expect(dialogText).toContain(
-        Buffer.from(irohaTransactionPayloadHash(payload)).toString("hex"),
-      );
+      expect(dialogText).toContain(expectedHash.toString("hex"));
       expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
 
       getDialogButtonByText(t("Approve and sign")).click();
@@ -1077,9 +1049,7 @@ describe("HeaderIrohaConnectButton", () => {
       expect(signIrohaConnectMessageMock).toHaveBeenCalledTimes(1);
       expect(signIrohaConnectMessageMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          signingMessageB64: Buffer.from(
-            irohaTransactionPayloadHash(payload),
-          ).toString("base64"),
+          signingMessageB64: expectedHash.toString("base64"),
         }),
       );
       expect(
@@ -1088,80 +1058,23 @@ describe("HeaderIrohaConnectButton", () => {
     },
   );
 
-  it("shows an execution-size game settlement in the normal modal and signs only after approval", async () => {
+  it("closes an approved relay when a signing request exceeds the frame limit", async () => {
     mountComponent();
     const { socket, keys } = await approveConnection({
       methods: ["sign_transaction"],
       events: [],
       resources: null,
     });
-    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
+    const payload = Buffer.alloc(IROHA_CONNECT_MAX_FRAME_BYTES);
     const frame = encodeSignRequestFrame(keys.appKey, {
       type: "sign_request_tx",
-      signingMessageB64: Buffer.from(payload).toString("base64"),
+      signingMessageB64: payload.toString("base64"),
     });
-    expect(frame.length).toBeGreaterThan(IROHA_CONNECT_MAX_FRAME_BYTES);
     emitBinaryMessage(socket, frame);
     await flushPromises();
-
-    const text = getOpenDialog()?.textContent ?? "";
-    expect(text).toContain(t("Approve transaction signature?"));
-    expect(text).toContain("Settle game session");
-    for (const [label, value] of SETTLEMENT_TEST_FIELDS) {
-      expect(text).toContain(label);
-      expect(text).toContain(
-        value === "<authority>" ? EXAMPLE_ACCOUNT_ID : value,
-      );
-    }
-    expect(text).toContain(
-      Buffer.from(irohaTransactionPayloadHash(payload)).toString("hex"),
-    );
-    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
-
-    getDialogButtonByText(t("Approve and sign")).click();
-    await flushPromises();
-
-    expect(signIrohaConnectMessageMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        accountId: EXAMPLE_ACCOUNT_ID,
-        networkId: TAIRA_NETWORK_ID,
-        signingMessageB64: Buffer.from(
-          irohaTransactionPayloadHash(payload),
-        ).toString("base64"),
-      }),
-    );
-    expect(
-      decodeLatestWalletEnvelope(socket, keys.walletKey).payload.type,
-    ).toBe("sign_result_ok");
-  });
-
-  it("closes the relay instead of buffering a second execution-size request while one awaits approval", async () => {
-    mountComponent();
-    const { socket, keys } = await approveConnection({
-      methods: ["sign_transaction"],
-      events: [],
-      resources: null,
-    });
-    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
-    emitBinaryMessage(
-      socket,
-      encodeSignRequestFrame(keys.appKey, {
-        type: "sign_request_tx",
-        signingMessageB64: Buffer.from(payload).toString("base64"),
-      }),
-    );
-    await flushPromises();
-    expect(getOpenDialog()?.textContent).toContain("Settle game session");
-    emitBinaryMessage(
-      socket,
-      encodeSignRequestFrame(keys.appKey, {
-        sequence: 3,
-        type: "sign_request_tx",
-        signingMessageB64: Buffer.from(payload).toString("base64"),
-      }),
-    );
-    await flushPromises();
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(socket.closeReason).toMatch(/524288 bytes/u);
+    expect(getOpenDialog()).toBeNull();
     expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
   });
 
@@ -1349,5 +1262,65 @@ describe("HeaderIrohaConnectButton", () => {
     expect(socket.closeCode).toBe(1000);
     expect(getOpenDialog()).toBeNull();
     expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a raw request in-band without an approval when the account has no signing key", async () => {
+    const wrapper = mountComponent();
+    const { socket, keys } = await approveConnection();
+    accountSigningKeyMock.mockResolvedValueOnce(null);
+
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        signingMessageB64: Buffer.from("raw without a key").toString("base64"),
+      }),
+    );
+    await flushPromises();
+
+    expect(accountSigningKeyMock).toHaveBeenCalledTimes(1);
+    expect(getOpenDialog()).toBeNull();
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload,
+    ).toMatchObject({
+      type: "sign_result_err",
+      code: "SIGNING_KEY_REQUIRED",
+    });
+    expect(wrapper.text()).toContain("no registered off-chain signing key");
+    // The session stays usable for the next request.
+    expect(socket.closeCode).toBeNull();
+  });
+
+  it("reports nothing when the relay socket closes while the signing key is read", async () => {
+    let resolveSigningKey!: (value: unknown) => void;
+    const wrapper = mountComponent();
+    const { socket, keys } = await approveConnection();
+    accountSigningKeyMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSigningKey = resolve;
+      }),
+    );
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        signingMessageB64: Buffer.from("stale lookup").toString("base64"),
+      }),
+    );
+    await flushPromises();
+    expect(accountSigningKeyMock).toHaveBeenCalledTimes(1);
+    expect(getOpenDialog()).toBeNull();
+
+    socket.emit("close");
+    await flushPromises();
+    const statusAfterClose = wrapper.text();
+    resolveSigningKey({ ...REGISTERED_SIGNING_KEY });
+    await flushPromises();
+
+    expect(socket.sent).toHaveLength(1);
+    expect(getOpenDialog()).toBeNull();
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    // The late lookup result changes nothing the user sees.
+    expect(wrapper.text()).toBe(statusAfterClose);
+    expect(wrapper.text()).not.toContain("closed or stale");
   });
 });

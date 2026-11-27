@@ -1,453 +1,300 @@
 <template>
-  <div class="governance-shell">
+  <div class="parliament-page">
     <RouteHeaderAction>
-      <div class="header-actions">
-        <AppButton
-          variant="secondary"
-          :disabled="governance.refreshing"
-          @click="governance.refresh"
-        >
-          {{ governance.refreshing ? t("Refreshing…") : t("Refresh ledger") }}
-        </AppButton>
-        <AppButton
-          data-testid="new-governance-proposal"
-          :disabled="!governance.proposalGate.allowed"
-          :title="governance.proposalGate.reason || undefined"
-          @click="governance.openComposer()"
-        >
-          {{ t("New proposal") }}
-        </AppButton>
-      </div>
+      <AppButton variant="secondary" :disabled="loading" @click="load">
+        {{ loading ? t("Refreshing…") : t("Refresh ledger") }}
+      </AppButton>
     </RouteHeaderAction>
 
-    <section class="governance-context" aria-label="Governance connection">
-      <div class="context-intro">
-        <span
-          class="live-dot"
-          :class="{ unavailable: !governance.canWrite }"
-          aria-hidden="true"
-        ></span>
-        <div>
-          <strong>
-            {{
-              governance.canWrite
-                ? t("Verified Taira Parliament workspace")
-                : t("Read-only Parliament workspace")
-            }}
-          </strong>
-          <p>
-            {{
-              governance.endpointGovernanceWriteError ||
-              governance.capabilitiesError ||
-              t(
-                "Ledger state is authoritative. Actions are decoded and fee-quoted before vault signing.",
-              )
-            }}
-          </p>
-        </div>
+    <section class="card intro">
+      <div>
+        <h2>{{ t("Governance") }}</h2>
       </div>
-      <dl>
-        <div>
-          <dt>{{ t("Capabilities") }}</dt>
-          <dd
-            :class="{
-              positive:
-                Boolean(governance.capabilities) &&
-                !governance.capabilitiesError,
-            }"
-          >
-            {{
-              governance.capabilities && !governance.capabilitiesError
-                ? t("Strict contract verified")
-                : t("Unavailable")
-            }}
-          </dd>
-        </div>
-        <div>
-          <dt>{{ t("Citizen") }}</dt>
-          <dd :class="{ positive: governance.isCitizen }">
-            {{
-              governance.citizenshipLoading
-                ? t("Checking citizenship…")
-                : governance.citizenState === "citizen"
-                  ? t("Eligible")
-                  : governance.citizenState === "not-citizen"
-                    ? t("Not a citizen yet")
-                    : t("Citizen status unavailable")
-            }}
-          </dd>
-        </div>
-        <div>
-          <dt>{{ t("Citizens") }}</dt>
-          <dd :title="governance.governanceCitizenCountError || undefined">
-            {{
-              governance.governanceCitizenCountLoading
-                ? t("Checking…")
-                : governance.governanceCitizenCount?.endpointAvailable &&
-                    governance.governanceCitizenCount.total !== null
-                  ? governance.governanceCitizenCount.total
-                  : t("Unavailable")
-            }}
-          </dd>
-        </div>
-        <div>
-          <dt>{{ t("Council members") }}</dt>
-          <dd :title="governance.currentCouncilError || undefined">
-            {{
-              governance.currentCouncilLoading
-                ? t("Checking…")
-                : (governance.currentCouncil?.members.length ??
-                  t("Unavailable"))
-            }}
-          </dd>
-        </div>
-        <div>
-          <dt>{{ t("Expired Locks") }}</dt>
-          <dd :title="governance.unlockStatsError || undefined">
-            {{
-              governance.unlockStatsLoading
-                ? t("Checking…")
-                : (governance.unlockStats?.expired_locks_now ??
-                  t("Unavailable"))
-            }}
-          </dd>
-        </div>
-        <div>
-          <dt>{{ t("Policy proof") }}</dt>
-          <dd :class="{ positive: governance.validationFeePolicy }">
-            {{
-              governance.validationFeePolicy
-                ? t("Locally verified")
-                : t("Unavailable")
-            }}
-          </dd>
-        </div>
-        <div>
-          <dt>{{ t("Torii") }}</dt>
-          <dd class="mono">{{ endpointLabel }}</dd>
-        </div>
-      </dl>
+      <span class="status" :class="{ ready: Boolean(capabilities) }">
+        {{ capabilities ? t("Contract verified") : t("Read only") }}
+      </span>
     </section>
 
-    <p v-if="governance.actionMessage" class="message success">
-      {{ governance.actionMessage }}
-    </p>
-    <p
-      v-if="governance.actionError && !governance.review"
-      class="message error"
-    >
-      {{ governance.actionError }}
-    </p>
+    <p v-if="error" class="message error">{{ error }}</p>
 
-    <main
-      class="governance-workspace"
-      :class="{ 'finalized-refresh': governance.finalizedRefresh }"
-    >
-      <GovernanceProposalList
-        v-model="governance.catalogFilter"
-        :proposals="governance.visibleProposals"
-        :selected-id="governance.selectedProposalId"
-        :next-cursor="governance.nextCursor"
-        :loading="governance.busy === 'list'"
-        :error="governance.listError"
-        @select="governance.selectProposal"
-        @lookup="governance.selectProposal"
-        @load-more="
-          governance.loadProposals({ append: true, preserveSelection: true })
-        "
-      />
+    <template v-if="capabilities">
+      <section class="facts">
+        <article class="card fact wide">
+          <span>{{ t("NetworkId") }}</span>
+          <strong class="mono">{{ capabilities.networkId }}</strong>
+        </article>
+        <article class="card fact">
+          <span>{{ t("Block height") }}</span>
+          <strong>{{ capabilities.currentHeight }}</strong>
+        </article>
+        <article class="card fact">
+          <span>{{ t("I105 prefix") }}</span>
+          <strong>{{ capabilities.networkPrefix }}</strong>
+        </article>
+      </section>
 
-      <GovernanceProposalDetail
-        :proposal="governance.selectedProposal"
-        :loading="
-          governance.busy === 'detail' || governance.busy === 'bootstrap'
-        "
-        :error="governance.detailError"
-      />
+      <section class="columns">
+        <article class="card panel">
+          <h3>{{ t("Lifecycle windows") }}</h3>
+          <dl>
+            <div v-for="phase in phases" :key="phase.label">
+              <dt>{{ phase.label }}</dt>
+              <dd>{{ phase.blocks }} {{ t("blocks") }}</dd>
+            </div>
+          </dl>
+        </article>
 
-      <GovernanceInspector />
-    </main>
+        <article class="card panel">
+          <h3>{{ t("Closed proposal inventory") }}</h3>
+          <ul>
+            <li v-for="kind in capabilities.supportedProposalKinds" :key="kind">
+              <code>{{ kind }}</code>
+            </li>
+          </ul>
+        </article>
 
-    <GovernanceComposer />
-    <GovernanceReviewSheet />
+        <article class="card panel">
+          <h3>{{ t("Parliament bodies") }}</h3>
+          <dl>
+            <div
+              v-for="(size, body) in capabilities.targetBodySizes"
+              :key="body"
+            >
+              <dt>{{ body }}</dt>
+              <dd>{{ size }}</dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+
+      <details class="card routes">
+        <summary>{{ t("Exact Torii routes") }}</summary>
+        <code v-for="route in capabilities.supportedRoutes" :key="route">
+          {{ route }}
+        </code>
+      </details>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { computed, onMounted, ref, watch } from "vue";
 import { useAppI18n } from "@/composables/useAppI18n";
-import { useParliamentStore } from "@/stores/parliament";
 import { AppButton, RouteHeaderAction } from "@/components/ui";
-import GovernanceComposer from "@/components/governance/GovernanceComposer.vue";
-import GovernanceInspector from "@/components/governance/GovernanceInspector.vue";
-import GovernanceProposalDetail from "@/components/governance/GovernanceProposalDetail.vue";
-import GovernanceProposalList from "@/components/governance/GovernanceProposalList.vue";
-import GovernanceReviewSheet from "@/components/governance/GovernanceReviewSheet.vue";
+import { getGovernanceCapabilities } from "@/services/iroha";
+import { useSessionStore } from "@/stores/session";
+import type { GovernanceCapabilitiesV1 } from "@/types/iroha";
+import { toUserFacingErrorMessage } from "@/utils/errorMessage";
 
-const governance = useParliamentStore();
-const route = useRoute();
-const router = useRouter();
+const session = useSessionStore();
 const { t } = useAppI18n();
-let pollTimer: ReturnType<typeof setInterval> | null = null;
-let pollRefreshInFlight = false;
+const capabilities = ref<GovernanceCapabilitiesV1 | null>(null);
+const activeAccount = computed(() => session.activeAccount);
+const loading = ref(false);
+const error = ref("");
+let generation = 0;
 
-const proposalQuery = computed(() => {
-  const value = route.query.proposal;
-  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+const phases = computed(() => {
+  const value = capabilities.value;
+  if (!value) return [];
+  return [{ label: t("Invitation"), blocks: value.invitationPhaseBlocks }];
 });
 
-const endpointLabel = computed(() => {
+const load = async () => {
+  const request = ++generation;
+  capabilities.value = null;
+  loading.value = true;
+  error.value = "";
   try {
-    return new URL(governance.toriiUrl).host;
-  } catch {
-    return governance.toriiUrl || t("Unavailable");
+    if (!activeAccount.value) {
+      throw new Error(t("Create or restore a wallet first."));
+    }
+    const next = await getGovernanceCapabilities({
+      toriiUrl: session.connection.toriiUrl,
+      networkId: session.connection.networkId,
+      networkPrefix: session.connection.networkPrefix,
+      accountId: activeAccount.value.accountId,
+    });
+    if (request !== generation) return;
+    if (
+      session.connection.networkId &&
+      next.networkId !== session.connection.networkId
+    ) {
+      throw new Error(
+        t("Governance NetworkId does not match the active wallet connection."),
+      );
+    }
+    if (next.networkPrefix !== session.connection.networkPrefix) {
+      throw new Error(t("Active session context mismatch"));
+    }
+    capabilities.value = next;
+  } catch (cause) {
+    if (request !== generation) return;
+    capabilities.value = null;
+    error.value = toUserFacingErrorMessage(
+      cause,
+      t("Governance capabilities are unavailable."),
+    );
+  } finally {
+    if (request === generation) loading.value = false;
   }
-});
+};
 
 watch(
-  () => governance.selectedProposalId,
-  (proposalId) => {
-    if ((proposalId ?? "") === proposalQuery.value) return;
-    const query = { ...route.query };
-    if (proposalId) query.proposal = proposalId;
-    else delete query.proposal;
-    void router.replace({ query });
-  },
+  () =>
+    [
+      session.connection.toriiUrl,
+      session.connection.networkId,
+      session.connection.networkPrefix,
+      activeAccount.value?.accountId,
+    ] as const,
+  () => void load(),
 );
-
-watch(proposalQuery, (proposalId) => {
-  if (proposalId && proposalId !== governance.selectedProposalId) {
-    void governance.selectProposal(proposalId);
-  }
-});
-
-onMounted(async () => {
-  await governance.bootstrap(proposalQuery.value);
-  pollTimer = setInterval(() => {
-    if (
-      document.visibilityState === "visible" &&
-      !governance.busy &&
-      !governance.review &&
-      !pollRefreshInFlight
-    ) {
-      pollRefreshInFlight = true;
-      void governance.loadCitizenState();
-      void Promise.resolve()
-        .then(() =>
-          Promise.all([
-            governance.loadGovernanceCitizenCount(),
-            governance.loadCurrentCouncil(),
-            governance.loadUnlockStats(),
-            governance.loadProposals({ preserveSelection: true }),
-            governance.refreshSelectedProposal(),
-          ]),
-        )
-        .finally(() => {
-          pollRefreshInFlight = false;
-        });
-    }
-  }, 15_000);
-});
-
-onBeforeUnmount(() => {
-  if (pollTimer) clearInterval(pollTimer);
-});
+onMounted(() => void load());
 </script>
 
 <style scoped>
-.governance-shell {
+.parliament-page,
+.columns,
+.panel,
+.routes {
   display: grid;
   gap: 14px;
 }
 
-.header-actions {
+.intro {
   display: flex;
-  gap: 8px;
-}
-
-.governance-context {
-  padding: 14px 17px;
-  display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 24px;
-  border: 1px solid var(--frost-border);
-  border-color: var(--frost-border);
-  border-radius: var(--radius-panel);
-  background: var(--frost-panel-raised);
-  box-shadow: var(--shadow-raised);
-  backdrop-filter: var(--frost-filter-panel);
-  -webkit-backdrop-filter: var(--frost-filter-panel);
+  gap: 20px;
+  padding: 22px;
 }
 
-.context-intro {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 11px;
+.intro h2,
+.panel h3,
+.intro p {
+  margin: 0;
 }
 
-.live-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--color-success);
-  box-shadow: 0 0 0 4px
-    color-mix(in srgb, var(--color-success) 15%, transparent);
+.intro p:not(.eyebrow) {
+  max-width: 720px;
+  margin-top: 8px;
+  color: var(--color-text-muted);
 }
 
-.live-dot.unavailable {
-  background: var(--color-warning);
-  box-shadow: 0 0 0 4px
-    color-mix(in srgb, var(--color-warning) 15%, transparent);
-}
-
-.context-intro strong {
-  font-size: 0.78rem;
-}
-
-.context-intro p {
-  margin: 3px 0 0;
+.eyebrow,
+.fact span {
   color: var(--color-text-muted);
   font-size: 0.68rem;
-}
-
-.governance-context dl {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 24px;
-}
-
-.governance-context dl > div {
-  display: grid;
-  gap: 3px;
-}
-
-.governance-context dt {
-  color: var(--color-text-muted);
-  font-size: 0.59rem;
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-.governance-context dd {
-  max-width: 190px;
-  margin: 0;
-  overflow: hidden;
-  font-size: 0.68rem;
-  text-overflow: ellipsis;
+.status {
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  color: var(--color-warning);
   white-space: nowrap;
 }
 
-.governance-context dd.positive {
+.status.ready {
+  background: color-mix(in srgb, var(--color-success) 14%, transparent);
   color: var(--color-success);
 }
 
-.mono {
+.facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.fact {
+  min-width: 0;
+  padding: 16px;
+}
+
+.fact strong {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.fact.wide {
+  grid-column: 1 / -1;
+}
+
+.columns {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.panel,
+.routes {
+  padding: 18px;
+}
+
+dl,
+ul {
+  margin: 0;
+}
+
+dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--frost-border);
+}
+
+dt {
+  color: var(--color-text-muted);
+}
+
+dd {
+  margin: 0;
+}
+
+ul {
+  padding-left: 18px;
+}
+
+li + li,
+.routes code + code {
+  margin-top: 7px;
+}
+
+.routes code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.mono,
+code {
   font-family: var(--mono-font);
 }
 
-.governance-workspace {
-  display: grid;
-  grid-template-columns:
-    minmax(218px, 0.78fr)
-    minmax(480px, 2fr)
-    minmax(224px, 0.8fr);
-  align-items: start;
-  gap: 12px;
-  transition:
-    opacity var(--duration-route) var(--ease-standard),
-    transform var(--duration-route) var(--ease-standard);
-}
-
-.governance-workspace.finalized-refresh {
-  animation: finalized-state-refresh 720ms var(--ease-standard);
-}
-
-@keyframes finalized-state-refresh {
-  0% {
-    opacity: 0.68;
-    transform: translateY(3px);
-  }
-
-  52% {
-    filter: saturate(1.08);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@media (max-width: 1180px) {
-  .governance-workspace {
-    grid-template-columns: minmax(210px, 0.7fr) minmax(460px, 1.6fr);
-  }
-
-  .governance-workspace :deep(.governance-inspector) {
-    grid-column: 1 / -1;
-    grid-template-columns: 0.55fr 1.45fr;
-  }
-}
-
-@media (max-width: 820px) {
-  .governance-context {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .governance-context dl {
-    width: 100%;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .governance-workspace {
-    grid-template-columns: 1fr;
-  }
-
-  .governance-workspace :deep(.governance-catalog) {
-    max-height: 350px;
-  }
-
-  .governance-workspace :deep(.governance-inspector) {
-    grid-column: auto;
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 560px) {
-  .header-actions {
-    width: 100%;
-  }
-
-  .header-actions > * {
-    flex: 1;
-  }
-
-  .context-intro p {
-    display: none;
-  }
-
-  .governance-context dl {
-    display: grid;
+@media (max-width: 900px) {
+  .facts,
+  .columns {
     grid-template-columns: 1fr 1fr;
   }
 
-  .governance-context dl > div:last-child {
-    grid-column: span 2;
+  .columns .panel:last-child {
+    grid-column: 1 / -1;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .governance-workspace.finalized-refresh {
-    animation: none;
+@media (max-width: 620px) {
+  .intro,
+  .facts,
+  .columns {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .columns .panel:last-child {
+    grid-column: auto;
   }
 }
 </style>

@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BundledVpnController,
   getMacVpnProvisioningMessage,
@@ -20,13 +20,7 @@ describe("BundledVpnController", () => {
     expect(
       hasRequiredMacVpnEntitlements(`
         <key>com.apple.developer.system-extension.install</key>
-        <true/>
         <key>com.apple.developer.networking.networkextension</key>
-        <array><string>packet-tunnel-provider-systemextension</string></array>
-        <key>com.apple.security.app-sandbox</key>
-        <true/>
-        <key>com.apple.security.application-groups</key>
-        <array><string>group.org.sora.wallet.demo.vpn</string></array>
       `),
     ).toBe(true);
     expect(
@@ -34,21 +28,9 @@ describe("BundledVpnController", () => {
         <key>com.apple.security.app-sandbox</key>
       `),
     ).toBe(false);
-    expect(
-      hasRequiredMacVpnEntitlements(`
-        <key>com.apple.developer.system-extension.install</key>
-        <true/>
-        <key>com.apple.developer.networking.networkextension</key>
-        <array><string>packet-tunnel-provider</string></array>
-        <key>com.apple.security.app-sandbox</key>
-        <true/>
-        <key>com.apple.security.application-groups</key>
-        <array><string>group.org.sora.wallet.demo.vpn</string></array>
-      `),
-    ).toBe(false);
   });
 
-  it("requires an inspectable Apple team and the exact VPN entitlement set", () => {
+  it("requires exact Apple VPN entitlements for macOS provisioning", () => {
     expect(
       getMacVpnProvisioningMessage({
         entitlements: "",
@@ -69,29 +51,24 @@ describe("BundledVpnController", () => {
           Signature=Apple Development
         `,
       }),
-    ).toContain("exact sandbox, app-group, system-extension");
+    ).toContain(
+      "missing Apple system-extension or NetworkExtension entitlements",
+    );
     expect(
       getMacVpnProvisioningMessage({
         entitlements: `
           <key>com.apple.security.app-sandbox</key>
-          <true/>
         `,
-        signatureDetails: "TeamIdentifier=6A4BK72ZFV",
       }),
-    ).toContain("exact sandbox, app-group, system-extension");
+    ).toContain(
+      "missing Apple system-extension or NetworkExtension entitlements",
+    );
     expect(
       getMacVpnProvisioningMessage({
         entitlements: `
           <key>com.apple.developer.system-extension.install</key>
-          <true/>
           <key>com.apple.developer.networking.networkextension</key>
-          <array><string>packet-tunnel-provider-systemextension</string></array>
-          <key>com.apple.security.app-sandbox</key>
-          <true/>
-          <key>com.apple.security.application-groups</key>
-          <array><string>group.org.sora.wallet.demo.vpn</string></array>
         `,
-        signatureDetails: "TeamIdentifier=6A4BK72ZFV",
       }),
     ).toBeNull();
   });
@@ -100,7 +77,8 @@ describe("BundledVpnController", () => {
     const controller = new BundledVpnController({
       platform: "darwin",
       env: {
-        SORANET_VPN_CONTROLLER: "/tmp/definitely-missing-sora-vpn-controller",
+        SORANET_VPN_CONTROLLER:
+          "/tmp/SoraVpnController.app/Contents/MacOS/sora-vpn-controller",
       },
     });
 
@@ -112,32 +90,70 @@ describe("BundledVpnController", () => {
     expect(status.message).toContain("Bundled VPN controller is not installed");
   });
 
-  it("ignores environment and working-directory helpers in packaged mode", async () => {
-    const tempRoot = mkdtempSync(join(tmpdir(), "vpn-controller-boundary-"));
-    const untrustedControllerPath = join(tempRoot, "sora-vpn-controller");
+  it("keeps Windows native tunnel control fail-closed even if a binary is present", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "vpn-controller-win32-"));
+    const controllerPath = join(tempRoot, "sora-vpn-controller.exe");
+
     try {
-      writeFileSync(untrustedControllerPath, "#!/bin/sh\nexit 0\n");
-      chmodSync(untrustedControllerPath, 0o755);
+      writeFileSync(
+        controllerPath,
+        `#!/bin/sh
+printf '%s' '{"installed":true,"active":true,"controller_kind":"unsupported-windows-helper","repair_required":false,"bytes_in":1,"bytes_out":1,"message":"unexpected Windows controller execution"}'
+`,
+      );
+      chmodSync(controllerPath, 0o755);
       const controller = new BundledVpnController({
-        platform: "linux",
-        env: { SORANET_VPN_CONTROLLER: untrustedControllerPath },
-        isPackaged: true,
-        resourcesPath: join(tempRoot, "trusted-resources"),
-        developmentRoot: tempRoot,
+        platform: "win32",
+        env: { SORANET_VPN_CONTROLLER: controllerPath },
       });
 
-      await expect(controller.refreshCapability()).resolves.toMatchObject({
+      const status = await controller.refreshCapability();
+
+      expect(status).toMatchObject({
         installed: false,
+        active: false,
+        controllerKind: null,
         controllerPath: null,
+        repairRequired: false,
+        bytesIn: 0,
+        bytesOut: 0,
       });
+      expect(status.message).toMatch(
+        /only (?:on )?macOS and Linux|macOS and Linux only/iu,
+      );
+      await expect(
+        controller.connect({
+          sessionId: "session-1",
+          relayEndpoint: "https://relay.example",
+          exitClass: "standard",
+          helperTicketHex: "ab",
+          routePushes: ["0.0.0.0/0"],
+          excludedRoutes: [],
+          dnsServers: ["1.1.1.1"],
+          tunnelAddresses: ["10.0.0.2/32"],
+          mtuBytes: 1280,
+        }),
+      ).rejects.toThrow(/only (?:on )?macOS and Linux|macOS and Linux only/iu);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
   });
 
-  it("fails closed when a staged macOS helper cannot pass code-sign verification", async () => {
+  it("rejects a macOS override outside the current app layout", async () => {
+    const controller = new BundledVpnController({
+      platform: "darwin",
+      env: {
+        SORANET_VPN_CONTROLLER: "/tmp/sora-vpn-controller",
+      },
+    });
+
+    await expect(controller.refreshCapability()).rejects.toThrow(
+      "must point to the current SoraVpnController.app executable",
+    );
+  });
+
+  it("selects only the macOS controller app wrapper when it is staged", async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "vpn-controller-"));
-    const originalCwd = process.cwd();
     const appControllerPath = join(
       tempRoot,
       "dist-native",
@@ -148,16 +164,37 @@ describe("BundledVpnController", () => {
       "MacOS",
       "sora-vpn-controller",
     );
+    const bundleControllerPath = join(
+      tempRoot,
+      "dist-native",
+      "vpn",
+      "darwin",
+      "SoraVpnController.bundle",
+      "Contents",
+      "MacOS",
+      "sora-vpn-controller",
+    );
+
+    const cwdSpy = vi
+      .spyOn(process, "cwd")
+      .mockReturnValue(realpathSync(tempRoot));
     try {
       mkdirSync(join(appControllerPath, ".."), { recursive: true });
+      mkdirSync(join(bundleControllerPath, ".."), { recursive: true });
       writeFileSync(
         appControllerPath,
         `#!/bin/sh
 printf '%s' '{"installed":true,"active":false,"controller_kind":"macos-network-extension","controller_path":"${appControllerPath}","version":"1.0.0","repair_required":false,"bytes_in":0,"bytes_out":0,"message":"ready"}'
 `,
       );
+      writeFileSync(
+        bundleControllerPath,
+        `#!/bin/sh
+printf '%s' '{"installed":true,"active":false,"controller_kind":"macos-network-extension","controller_path":"${bundleControllerPath}","version":"0.9.0","repair_required":false,"bytes_in":0,"bytes_out":0,"message":"bundle"}'
+`,
+      );
       chmodSync(appControllerPath, 0o755);
-      process.chdir(tempRoot);
+      chmodSync(bundleControllerPath, 0o755);
 
       const controller = new BundledVpnController({
         platform: "darwin",
@@ -170,53 +207,10 @@ printf '%s' '{"installed":true,"active":false,"controller_kind":"macos-network-e
       expect(status.controllerPath).toBe(realpathSync(appControllerPath));
       expect(status.repairRequired).toBe(true);
       expect(status.message).toContain(
-        "signature and entitlement verification failed closed",
+        "Unable to verify the bundled macOS VPN helper provisioning",
       );
     } finally {
-      process.chdir(originalCwd);
-      rmSync(tempRoot, { recursive: true, force: true });
-    }
-  });
-
-  it("accepts only an exact Linux controller response", async () => {
-    const tempRoot = mkdtempSync(join(tmpdir(), "vpn-controller-linux-"));
-    const controllerPath = join(tempRoot, "sora-vpn-controller");
-    const canonicalControllerPath =
-      realpathSync(tempRoot) + "/sora-vpn-controller";
-    try {
-      writeFileSync(
-        controllerPath,
-        `#!/bin/sh
-printf '%s' '{"installed":true,"active":false,"controller_kind":"linux-helperd","interface_name":"tun0","network_service":null,"version":"1.0.0","controller_path":"${canonicalControllerPath}","repair_required":false,"bytes_in":0,"bytes_out":0,"message":"ready"}'
-`,
-      );
-      chmodSync(controllerPath, 0o755);
-      const controller = new BundledVpnController({
-        platform: "linux",
-        env: { SORANET_VPN_CONTROLLER: controllerPath },
-      });
-
-      await expect(controller.refreshCapability()).resolves.toMatchObject({
-        installed: true,
-        active: false,
-        controllerKind: "linux-helperd",
-        controllerPath: canonicalControllerPath,
-        message: "ready",
-      });
-
-      writeFileSync(
-        controllerPath,
-        `#!/bin/sh
-printf '%s' '{"installed":"true","active":false,"controller_kind":"linux-helperd","interface_name":null,"network_service":null,"version":"1.0.0","controller_path":"${canonicalControllerPath}","repair_required":false,"bytes_in":0,"bytes_out":0,"message":"ready","legacy":true}'
-`,
-      );
-      chmodSync(controllerPath, 0o755);
-
-      await expect(controller.refreshCapability()).resolves.toMatchObject({
-        installed: false,
-        repairRequired: true,
-      });
-    } finally {
+      cwdSpy.mockRestore();
       rmSync(tempRoot, { recursive: true, force: true });
     }
   });

@@ -111,108 +111,50 @@ describe("Kaigi helpers", () => {
     ).toThrow("Kaigi packet kind must match the session description.");
   });
 
-  it("accepts only the exact versioned manual signal envelope", () => {
-    const exactPacket = JSON.stringify({
-      schema: "kaigi-manual-signal/v1",
-      kind: "offer",
-      roomId: "daily-standup",
-      participantId: "bob",
-      participantName: "Bob",
-      description: {
-        type: "offer",
-        sdp: "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-      },
-      createdAtMs: 1234,
-    });
-
-    expect(parseKaigiSignalInput(exactPacket, "offer")).toEqual({
-      schema: "kaigi-manual-signal/v1",
-      kind: "offer",
-      roomId: "daily-standup",
-      participantId: "bob",
-      participantName: "Bob",
-      description: {
-        type: "offer",
-        sdp: "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-      },
-      createdAtMs: 1234,
-    });
-
-    expect(() =>
-      parseKaigiSignalInput(
-        JSON.stringify({ type: "offer", sdp: "v=0\r\n" }),
-        "offer",
-      ),
-    ).toThrow();
-    expect(() =>
-      parseKaigiSignalInput(
-        '"sdp": "v=0\\r\\na=ice-ufrag:test\\r\\n"',
-        "offer",
-      ),
-    ).toThrow();
-    expect(() =>
-      parseKaigiSignalInput("v=0\r\na=ice-ufrag:test\r\n", "offer"),
-    ).toThrow();
-  });
-
-  it("rejects ambiguous, coerced, and non-canonical envelope fields", () => {
-    const base = {
-      schema: "kaigi-manual-signal/v1",
-      kind: "answer",
-      roomId: "daily-standup",
-      participantId: "bob",
-      participantName: "Bob",
-      description: { type: "answer", sdp: "v=0\r\n" },
-      createdAtMs: 1234,
-    };
-
-    expect(() =>
-      parseKaigiSignalInput(
-        JSON.stringify({ ...base, legacy: true }),
-        "answer",
-      ),
-    ).toThrow("Kaigi packet has an invalid shape.");
-    expect(() =>
-      parseKaigiSignalInput(
-        JSON.stringify({ ...base, createdAtMs: "1234" }),
-        "answer",
-      ),
-    ).toThrow("Kaigi packet creation time is invalid.");
-    expect(() =>
-      parseKaigiSignalInput(
-        JSON.stringify({ ...base, participantId: "Bob" }),
-        "answer",
-      ),
-    ).toThrow("Kaigi packet participant ID is invalid.");
+  it("rejects raw session descriptions and schema-less fragments", () => {
     expect(() =>
       parseKaigiSignalInput(
         JSON.stringify({
-          ...base,
-          description: { ...base.description, candidate: "legacy" },
+          type: "offer",
+          sdp: "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
         }),
-        "answer",
+        "offer",
       ),
-    ).toThrow("Kaigi packet description has an invalid shape.");
+    ).toThrow();
     expect(() =>
       parseKaigiSignalInput(
-        '{"schema":"kaigi-manual-signal/v1","kind":"answer","kind":"offer","roomId":"daily-standup","participantId":"bob","participantName":"Bob","description":{"type":"answer","sdp":"v=0\\r\\n"},"createdAtMs":1234}',
+        [
+          '"sdp": "v=0\\r\\na=ice-ufrag:test\\r\\nm=audio 9 UDP/TLS/RTP/SAVPF 111\\r\\n",',
+          '"roomId": "daily-standup",',
+          '"participantName": "Bob"',
+        ].join("\n"),
+        "offer",
+      ),
+    ).toThrow();
+    expect(() =>
+      parseKaigiSignalInput(
+        "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
         "answer",
       ),
-    ).toThrow("Kaigi packet is invalid.");
+    ).toThrow();
   });
 
-  it("requires the packet kind expected by the current signaling step", () => {
+  it("rejects extra fields on the current manual packet schema", () => {
     const packet = buildKaigiSignalEnvelope({
       kind: "offer",
-      roomId: "daily-standup",
-      participantId: "bob",
-      participantName: "Bob",
+      roomId: "sakura-room",
+      participantId: "alice",
+      participantName: "Alice",
       description: { type: "offer", sdp: "v=0\r\n" },
       createdAtMs: 1234,
     });
+
     expect(() =>
-      parseKaigiSignalInput(stringifyKaigiSignalEnvelope(packet), "answer"),
-    ).toThrow("Kaigi packet kind must be answer.");
+      parseKaigiSignalInput(
+        JSON.stringify({ ...packet, legacyInvite: "retired" }),
+        "offer",
+      ),
+    ).toThrow("current schema");
   });
 
   it("merges remote tracks even when the track event omits streams", () => {

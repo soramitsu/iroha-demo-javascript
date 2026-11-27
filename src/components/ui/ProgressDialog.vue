@@ -57,8 +57,8 @@ withDefaults(
     steps: () => [],
     currentStep: 0,
     cancelable: false,
-    cancelLabel: "Cancel",
-    closeLabel: "Close",
+    cancelLabel: "",
+    closeLabel: "",
   },
 );
 

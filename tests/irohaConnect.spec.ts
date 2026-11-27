@@ -14,7 +14,7 @@ import {
 import {
   TEST_PREVIOUS_TAIRA_NETWORK_ID,
   TEST_TAIRA_NETWORK_ID as TAIRA_NETWORK_ID,
-  matchedNetworkIdentity,
+  accountIdentityEvidence,
 } from "./helpers/networkIdentityFixture";
 
 const NETWORK_ID = NetworkId.parse(TAIRA_NETWORK_ID);
@@ -304,8 +304,8 @@ describe("IrohaConnect network authorization", () => {
     const inspection = {
       accessMode: "read-write",
       identityStatus: "matched",
-      observed: { networkId: TAIRA_NETWORK_ID },
-      networkIdentity: matchedNetworkIdentity(),
+      observed: { networkId: TAIRA_NETWORK_ID, networkPrefix: 369 },
+      evidence: accountIdentityEvidence(),
       features: {
         irohaConnectSessions: {
           supported: true,
@@ -322,7 +322,7 @@ describe("IrohaConnect network authorization", () => {
     expect(() =>
       assertIrohaConnectEndpointCanPair({
         ...inspection,
-        networkIdentity: matchedNetworkIdentity(TEST_PREVIOUS_TAIRA_NETWORK_ID),
+        evidence: accountIdentityEvidence(TEST_PREVIOUS_TAIRA_NETWORK_ID),
       }),
     ).toThrow("no pinned network identity");
     expect(() =>

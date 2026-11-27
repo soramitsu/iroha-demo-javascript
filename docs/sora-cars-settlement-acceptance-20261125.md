@@ -1,5 +1,9 @@
 # SORA Cars settlement signing: wallet acceptance, November 25–26, 2026
 
+**Historical experiment.** The commands, fixture paths and results below apply to
+wallet commit `622e183d309f2dee0c8079910f002d3c10207f32`. The first-release
+wallet uses the current sibling SDK and refuses SORA Cars settlement signing.
+
 **The wallet reviews, approves and refuses the SORA Cars game's 2,720,281-byte settlement request correctly with the reviewed SDK `387dcd29`, but that SDK cannot yet be installed through the wallet's normal path.** On the final pair (wallet `622e183`, SDK `387dcd29`) the saved capture passes all 15 checks, the retained SORA Cars capture passes all 15, and all eight end-to-end cases against the game's own client reach their expected outcomes. Two independent reviews found no payload whose reviewed terms differ from what the ledger would execute; one SDK defect and four wallet wording errors they found are fixed. The reviewed SDK fails the wallet's native-binding gates, so it runs only in the Node-side checker and harness, never in a wallet build. With the maintained SDK the wallet refuses every settlement before consent. Each full inspection takes 9–11 s of synchronous CPU, during which the window does not respond.
 
 All runs were local, on the fixture network `hash:97104D6D…B595#D2D3`. No release endpoint, funded account or ledger submission was involved, and the packaged app still write-authorizes only the TAIRA and Minamoto release origins.

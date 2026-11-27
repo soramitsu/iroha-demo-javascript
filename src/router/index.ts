@@ -3,20 +3,6 @@ import {
   createWebHashHistory,
   type RouteRecordRaw,
 } from "vue-router";
-import SetupView from "@/views/SetupView.vue";
-import WalletView from "@/views/WalletView.vue";
-import StatsView from "@/views/StatsView.vue";
-import StakingView from "@/views/StakingView.vue";
-import ParliamentView from "@/views/ParliamentView.vue";
-import SendView from "@/views/SendView.vue";
-import ReceiveView from "@/views/ReceiveView.vue";
-import ExploreView from "@/views/ExploreView.vue";
-import AccountSetupView from "@/views/AccountSetupView.vue";
-import SubscriptionHubView from "@/views/SubscriptionHubView.vue";
-import KaigiView from "@/views/KaigiView.vue";
-import VpnView from "@/views/VpnView.vue";
-import SoraCloudView from "@/views/SoraCloudView.vue";
-import SettingsView from "@/views/SettingsView.vue";
 import { useSessionStore } from "@/stores/session";
 import type {
   AppNavGroupDefinition,
@@ -25,6 +11,9 @@ import type {
 } from "@/types/navigation";
 
 const appRouteMeta = (meta: AppRouteMeta) => meta;
+
+/** Read-only network pages live under one hub reached from Settings. */
+export const NETWORK_HUB_PATH = "/network";
 
 export const APP_NAV_GROUPS: readonly AppNavGroupDefinition[] = [
   { id: "daily", labelKey: "Daily", order: 10 },
@@ -35,7 +24,7 @@ export const APP_NAV_GROUPS: readonly AppNavGroupDefinition[] = [
 const appRoutes = [
   {
     path: "/account",
-    component: AccountSetupView,
+    component: () => import("@/views/AccountSetupView.vue"),
     meta: appRouteMeta({
       titleKey: "Saved Wallets",
       subtitleKey: "Create, restore, or switch wallets",
@@ -49,7 +38,7 @@ const appRoutes = [
   },
   {
     path: "/setup",
-    component: SetupView,
+    component: () => import("@/views/SetupView.vue"),
     meta: appRouteMeta({
       titleKey: "Advanced settings",
       subtitleKey: "Network and developer settings",
@@ -58,15 +47,16 @@ const appRoutes = [
       navOrder: 20,
       icon: "advanced",
       requiresAccount: true,
-      navPlacement: "footer",
+      navPlacement: "hidden",
+      navParent: "/settings",
     }),
   },
   {
     path: "/settings",
-    component: SettingsView,
+    component: () => import("@/views/SettingsView.vue"),
     meta: appRouteMeta({
       titleKey: "Settings",
-      subtitleKey: "Endpoint and app preferences",
+      subtitleKey: "Network, language, and appearance",
       navLabelKey: "Settings",
       navGroup: "system",
       navOrder: 10,
@@ -76,8 +66,23 @@ const appRoutes = [
     }),
   },
   {
+    path: NETWORK_HUB_PATH,
+    component: () => import("@/views/NetworkView.vue"),
+    meta: appRouteMeta({
+      titleKey: "Network",
+      subtitleKey: "Explorer, governance, bridge, and offline status",
+      navLabelKey: "Network",
+      navGroup: "system",
+      navOrder: 40,
+      icon: "network",
+      requiresAccount: true,
+      navPlacement: "hidden",
+      navParent: "/settings",
+    }),
+  },
+  {
     path: "/wallet",
-    component: WalletView,
+    component: () => import("@/views/WalletView.vue"),
     meta: appRouteMeta({
       titleKey: "Wallet",
       subtitleKey: "Balance, funding, and activity",
@@ -90,8 +95,23 @@ const appRoutes = [
     }),
   },
   {
+    path: "/activity",
+    component: () => import("@/views/ActivityView.vue"),
+    meta: appRouteMeta({
+      titleKey: "Activity",
+      subtitleKey: "Transfers and network activity",
+      navLabelKey: "Activity",
+      navGroup: "daily",
+      navOrder: 15,
+      icon: "wallet",
+      requiresAccount: true,
+      navPlacement: "hidden",
+      navParent: "/wallet",
+    }),
+  },
+  {
     path: "/stats",
-    component: StatsView,
+    component: () => import("@/views/StatsView.vue"),
     meta: appRouteMeta({
       titleKey: "Network health",
       subtitleKey: "Supply, activity, and explorer signals",
@@ -105,7 +125,7 @@ const appRoutes = [
   },
   {
     path: "/vpn",
-    component: VpnView,
+    component: () => import("@/views/VpnView.vue"),
     meta: appRouteMeta({
       titleKey: "Sora VPN",
       subtitleKey: "Private network connection",
@@ -119,10 +139,10 @@ const appRoutes = [
   },
   {
     path: "/soracloud",
-    component: SoraCloudView,
+    component: () => import("@/views/SoraCloudView.vue"),
     meta: appRouteMeta({
       titleKey: "SoraCloud",
-      subtitleKey: "Monitor live SoraCloud services",
+      subtitleKey: "Launch and monitor live services",
       navLabelKey: "SoraCloud",
       navGroup: "services",
       navOrder: 30,
@@ -133,7 +153,7 @@ const appRoutes = [
   },
   {
     path: "/staking",
-    component: StakingView,
+    component: () => import("@/views/StakingView.vue"),
     meta: appRouteMeta({
       titleKey: "Stake XOR",
       subtitleKey: "Choose a validator and manage stake",
@@ -147,21 +167,22 @@ const appRoutes = [
   },
   {
     path: "/governance",
-    component: ParliamentView,
+    component: () => import("@/views/ParliamentView.vue"),
     meta: appRouteMeta({
       titleKey: "Governance",
-      subtitleKey: "Live proposals, lifecycle, and citizen decisions",
+      subtitleKey: "Read-only Parliament workspace",
       navLabelKey: "Governance",
-      navGroup: "grow",
-      navOrder: 20,
+      navGroup: "system",
+      navOrder: 60,
       icon: "governance",
       requiresAccount: true,
-      navPlacement: "primary",
+      navPlacement: "hidden",
+      navParent: NETWORK_HUB_PATH,
     }),
   },
   {
     path: "/subscriptions",
-    component: SubscriptionHubView,
+    component: () => import("@/views/SubscriptionHubView.vue"),
     meta: appRouteMeta({
       titleKey: "Subscriptions",
       subtitleKey: "Recurring payments",
@@ -174,11 +195,26 @@ const appRoutes = [
     }),
   },
   {
+    path: "/sccp",
+    component: () => import("@/views/SccpView.vue"),
+    meta: appRouteMeta({
+      titleKey: "SCCP Bridge",
+      subtitleKey: "Governed SCCP routes and committed cross-chain messages",
+      navLabelKey: "SCCP Bridge",
+      navGroup: "system",
+      navOrder: 70,
+      icon: "bridge",
+      requiresAccount: true,
+      navPlacement: "hidden",
+      navParent: NETWORK_HUB_PATH,
+    }),
+  },
+  {
     path: "/send",
-    component: SendView,
+    component: () => import("@/views/SendView.vue"),
     meta: appRouteMeta({
       titleKey: "Send",
-      subtitleKey: "Send to a canonical account",
+      subtitleKey: "Pay with a QR or account",
       navLabelKey: "Send",
       navGroup: "daily",
       navOrder: 20,
@@ -189,10 +225,10 @@ const appRoutes = [
   },
   {
     path: "/receive",
-    component: ReceiveView,
+    component: () => import("@/views/ReceiveView.vue"),
     meta: appRouteMeta({
       titleKey: "Receive",
-      subtitleKey: "Show a payment QR",
+      subtitleKey: "Receive funds",
       navLabelKey: "Receive",
       navGroup: "daily",
       navOrder: 30,
@@ -203,13 +239,13 @@ const appRoutes = [
   },
   {
     path: "/kaigi",
-    component: KaigiView,
+    component: () => import("@/views/KaigiView.vue"),
     meta: appRouteMeta({
       titleKey: "Kaigi",
       subtitleKey: "Wallet-based meeting links",
       navLabelKey: "Kaigi",
-      navGroup: "services",
-      navOrder: 50,
+      navGroup: "daily",
+      navOrder: 40,
       icon: "kaigi",
       requiresAccount: true,
       navPlacement: "primary",
@@ -217,16 +253,32 @@ const appRoutes = [
   },
   {
     path: "/explore",
-    component: ExploreView,
+    component: () => import("@/views/ExploreView.vue"),
     meta: appRouteMeta({
       titleKey: "Explorer",
       subtitleKey: "Explorer QR and network status",
       navLabelKey: "Explore",
-      navGroup: "services",
-      navOrder: 20,
+      navGroup: "system",
+      navOrder: 50,
       icon: "explore",
       requiresAccount: true,
-      navPlacement: "primary",
+      navPlacement: "hidden",
+      navParent: NETWORK_HUB_PATH,
+    }),
+  },
+  {
+    path: "/offline",
+    component: () => import("@/views/OfflineView.vue"),
+    meta: appRouteMeta({
+      titleKey: "Offline",
+      subtitleKey: "Offline evidence",
+      navLabelKey: "Offline",
+      navGroup: "system",
+      navOrder: 80,
+      icon: "offline",
+      requiresAccount: true,
+      navPlacement: "hidden",
+      navParent: NETWORK_HUB_PATH,
     }),
   },
 ] as const satisfies readonly RouteRecordRaw[];
@@ -237,6 +289,17 @@ export const APP_NAV_ITEMS: readonly AppNavItem[] = appRoutes.map(
     ...meta,
   }),
 );
+
+export const APP_NAV_I18N_KEYS: readonly string[] = Object.freeze([
+  ...new Set([
+    ...APP_NAV_GROUPS.map((group) => group.labelKey),
+    ...APP_NAV_ITEMS.flatMap((item) => [
+      item.titleKey,
+      item.subtitleKey,
+      item.navLabelKey,
+    ]),
+  ]),
+]);
 
 const routes: RouteRecordRaw[] = [
   {
@@ -256,8 +319,13 @@ router.beforeEach(async (to) => {
   if (!session.hydrated) {
     await session.hydrate();
   }
-  if (to.meta.requiresAccount === true && !session.hasAccount) {
-    return "/account";
+  if (to.meta.requiresAccount === true) {
+    if (!session.secretsHydrated) {
+      await session.syncStoredSecrets();
+    }
+    if (!session.hasAccount) {
+      return "/account";
+    }
   }
   return true;
 });

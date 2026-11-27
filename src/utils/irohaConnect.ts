@@ -8,7 +8,7 @@ import type {
   EndpointNetworkContext,
 } from "@/types/endpointInspection";
 import { normalizeEndpointUrl } from "@/utils/endpoint";
-import { trustedNetworkIdFromInspection } from "@/utils/networkIdentity";
+import { getTrustedEndpointIdentityScopeInput } from "@/utils/endpointScope";
 import {
   assertConnectSessionCommitment,
   bytesToHex,
@@ -294,7 +294,8 @@ export const assertIrohaConnectEndpointCanPair = (
       "The active endpoint does not advertise IrohaConnect session writes.",
     );
   }
-  const networkId = trustedNetworkIdFromInspection(inspection);
+  const networkId =
+    getTrustedEndpointIdentityScopeInput(inspection)?.observedNetworkId;
   if (!networkId) {
     throw new Error(
       "The active endpoint has no pinned network identity for IrohaConnect.",

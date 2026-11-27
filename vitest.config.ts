@@ -1,17 +1,33 @@
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { configDefaults, defineConfig } from "vitest/config";
+import { defineConfig } from "vitest/config";
 import vue from "@vitejs/plugin-vue";
 import {
   buildIrohaSdkAliases,
-  resolveCompatibleIrohaSdkRoot,
-} from "./scripts/iroha-sdk-compat.mjs";
+  resolveCurrentIrohaSdkRoot,
+  resolveIrohaSourceGitRevision,
+} from "./scripts/iroha-sdk-current.mjs";
+import {
+  buildIrohaConnectWidgetAliases,
+  resolveCurrentIrohaConnectWidgetRoot,
+} from "./scripts/iroha-connect-widget-current.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
-const irohaSdkRoot = resolveCompatibleIrohaSdkRoot({ projectRoot: __dirname });
+const irohaSdkRoot = resolveCurrentIrohaSdkRoot({ projectRoot: __dirname });
+const irohaConnectWidgetRoot = resolveCurrentIrohaConnectWidgetRoot({
+  projectRoot: __dirname,
+});
+const irohaSourceGitRevision = resolveIrohaSourceGitRevision({
+  sdkRoot: irohaSdkRoot,
+});
 
 export default defineConfig({
+  define: {
+    __IROHA_NATIVE_SOURCE_GIT_REVISION__: JSON.stringify(
+      irohaSourceGitRevision,
+    ),
+  },
   plugins: [vue()],
   resolve: {
     alias: [
@@ -19,34 +35,24 @@ export default defineConfig({
         find: /^@\//u,
         replacement: `${resolve(__dirname, "src")}/`,
       },
-      {
-        find: /^@noble\/hashes\/webcrypto\.js$/u,
-        replacement: resolve(
-          __dirname,
-          "node_modules/@scure/bip39/node_modules/@noble/hashes/webcrypto.js",
-        ),
-      },
       ...buildIrohaSdkAliases(irohaSdkRoot),
+      ...buildIrohaConnectWidgetAliases(irohaConnectWidgetRoot),
     ],
-    dedupe: ["@noble/curves", "@noble/hashes"],
   },
   test: {
+    // Keep normal and coverage runs on the same native-SDK worker model.
+    pool: "threads",
+    // The SDK allows 60s to verify a dirty source tree on the first native call.
+    // Keep that verification inside the test, with time for its assertions.
+    testTimeout: 75_000,
+    env: {
+      IROHA_JS_NATIVE_DIR: resolve(__dirname, "dist/native"),
+    },
     environment: "jsdom",
     fileParallelism: false,
     globals: true,
+    globalSetup: ["./vitest.global-setup.ts"],
     setupFiles: ["./vitest.setup.ts"],
-    exclude: [
-      ...configDefaults.exclude,
-      "tests/sccp.spec.ts",
-      "tests/sccpBsc*.spec.*",
-      "tests/sccpNile*.spec.*",
-      "tests/sccpProver*.spec.*",
-      "tests/sccpSolana*.spec.*",
-      "tests/sccpView.spec.ts",
-      "tests/solana*.spec.*",
-      "tests/tronTypeContracts.spec.ts",
-      "tests/useSccpBridge.spec.ts",
-    ],
     coverage: {
       clean: true,
       enabled: process.env.VITEST_COVERAGE === "1",

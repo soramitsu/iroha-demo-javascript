@@ -5,6 +5,7 @@ import {
   formatPlanCadence,
   formatPlanPricing,
   formatSubscriptionQuantity,
+  normalizeSubscriptionInvoiceStatus,
   normalizeSubscriptionStatus,
   planIdFromPlanItem,
   planChargeAssetDefinition,
@@ -37,6 +38,26 @@ describe("subscription utilities", () => {
     expect(normalizeSubscriptionStatus({ status: "active" })).toBe("unknown");
     expect(
       normalizeSubscriptionStatus({ status: "archived", value: null }),
+    ).toBe("unknown");
+  });
+
+  it("reads only exact Torii tagged invoice statuses", () => {
+    expect(
+      normalizeSubscriptionInvoiceStatus({ status: "paid", value: null }),
+    ).toBe("paid");
+    expect(
+      normalizeSubscriptionInvoiceStatus({ status: "failed", value: null }),
+    ).toBe("failed");
+    expect(normalizeSubscriptionInvoiceStatus("paid")).toBe("unknown");
+    expect(normalizeSubscriptionInvoiceStatus({ status: "paid" })).toBe(
+      "unknown",
+    );
+    expect(
+      normalizeSubscriptionInvoiceStatus({
+        status: "paid",
+        value: null,
+        legacy: true,
+      }),
     ).toBe("unknown");
   });
 

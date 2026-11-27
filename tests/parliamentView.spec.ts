@@ -1,187 +1,226 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
-import { mount } from "@vue/test-utils";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import { AccountAddress } from "@iroha/iroha-js/browser";
 import { createPinia, setActivePinia } from "pinia";
-import GovernanceProposalDetail from "@/components/governance/GovernanceProposalDetail.vue";
+import ParliamentView from "@/views/ParliamentView.vue";
+import { useSessionStore } from "@/stores/session";
+import type { GovernanceCapabilitiesV1 } from "@/types/iroha";
 import {
-  normalizeValidationFeePayoutBinding,
-  normalizeValidationFeePolicy,
-  type GovernanceProposalDetail as ProposalDetail,
-} from "@/governance/model";
-import { TEST_TAIRA_NETWORK_ID as TAIRA_NETWORK_ID } from "./helpers/networkIdentityFixture";
-import {
-  PROPOSAL_OPERATOR,
-  REWARD_POOL_ACCOUNT_ID,
-  validationFeePayoutBinding,
-  validationFeePolicy,
-} from "./helpers/validationFeeFixtures";
+  GOVERNANCE_BODY_KEYS,
+  GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
+  GOVERNANCE_SUPPORTED_ROUTES,
+} from "../electron/governanceCapabilities";
 
-const source = (path: string) =>
-  readFileSync(resolve(process.cwd(), path), "utf8");
+const getGovernanceCapabilitiesMock = vi.fn();
+const TORII_URL = "https://torii.example";
+const NETWORK_ID =
+  "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
+const SECOND_NETWORK_ID =
+  "hash:59121A39E8EADD78D47F29F8E0DC978971ADA23E08D595D5AE24933768B5EAF1#7396";
+const NETWORK_PREFIX = 369;
 
-const detail: ProposalDetail = {
-  summary: {
-    proposalId: `0x${"1".repeat(64)}`,
-    proposer: PROPOSAL_OPERATOR,
-    createdHeight: 100,
-    status: "Proposed",
-    kindType: "ValidationFeePolicy",
-    kindLabelKey: "Validation fee policy",
-  },
-  kind: {
-    type: "ValidationFeePolicy",
-    proposalOperator: PROPOSAL_OPERATOR,
-    policy: normalizeValidationFeePolicy(validationFeePolicy()),
-    raw: { kind: "ValidationFeePolicy", payload: {} },
-  },
-  currentHeight: "120",
-  governanceCertificate: null,
-  raw: {},
+vi.mock("@/services/iroha", async () => ({
+  ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,
+  getGovernanceCapabilities: (input: unknown) =>
+    getGovernanceCapabilitiesMock(input),
+}));
+
+const publicKeyHex =
+  "8A88E3DD7409F195FD52DB2D3CBA5D72CA6709BF1D94121BF3748801B40F6F5C";
+const accountId = AccountAddress.fromAccount({
+  publicKey: Uint8Array.from(publicKeyHex.match(/.{2}/gu) ?? [], (part) =>
+    Number.parseInt(part, 16),
+  ),
+  algorithm: "ed25519",
+}).toI105(NETWORK_PREFIX);
+const account = {
+  displayName: "Alice",
+  domain: "default",
+  accountId,
+  publicKeyHex,
+  signingAlgorithm: "ed25519",
+  hasStoredSecret: true,
+  localOnly: false,
 };
 
-const lifecycleDetail: ProposalDetail = {
-  summary: {
-    ...detail.summary,
-    kindType: "ValidationFeePayoutLifecycle",
-    kindLabelKey: "Validation fee payout lifecycle",
-  },
-  kind: {
-    type: "ValidationFeePayoutLifecycle",
-    proposalOperator: PROPOSAL_OPERATOR,
-    payoutBinding: normalizeValidationFeePayoutBinding(
-      validationFeePayoutBinding(),
-    ),
-    raw: { kind: "ValidationFeePayoutLifecycle", payload: {} },
-  },
-  currentHeight: "120",
-  governanceCertificate: null,
-  raw: {},
-};
+const capabilities = (
+  networkId = NETWORK_ID,
+  currentHeight = "1234",
+  networkPrefix = NETWORK_PREFIX,
+): GovernanceCapabilitiesV1 => ({
+  schema: "iroha.governance.capabilities.v1",
+  version: 1,
+  networkId,
+  currentHeight,
+  networkPrefix,
+  abiVersion: 1,
+  dataModelVersion: 4,
+  proposalBackedReferendumBallotsSupported: false,
+  standalonePlainBallotsSupported: false,
+  standaloneZkBallotsSupported: false,
+  citizenshipAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+  citizenshipBondAmount: "1",
+  citizenshipEscrowAccount: accountId,
+  votingAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+  minBondAmount: "10",
+  bondEscrowAccount: accountId,
+  minEnactmentDelay: "20",
+  invitationPhaseBlocks: "11",
+  targetBodySizes: Object.fromEntries(
+    GOVERNANCE_BODY_KEYS.map((body) => [body, "3"]),
+  ) as GovernanceCapabilitiesV1["targetBodySizes"],
+  supportedProposalKinds: [...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS],
+  supportedRoutes: [...GOVERNANCE_SUPPORTED_ROUTES],
+});
 
-describe("first-release Parliament view", () => {
-  beforeEach(() => setActivePinia(createPinia()));
+describe("ParliamentView", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    getGovernanceCapabilitiesMock.mockReset();
+    getGovernanceCapabilitiesMock.mockResolvedValue(capabilities());
+    setActivePinia(createPinia());
+  });
 
-  it("renders only the typed operator-bound private proposal projection", () => {
-    const wrapper = mount(GovernanceProposalDetail, {
-      props: { proposal: detail, loading: false, error: "" },
+  const mountView = () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const session = useSessionStore();
+    session.$patch({
+      connection: {
+        toriiUrl: TORII_URL,
+        chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+        networkId: NETWORK_ID,
+        assetDefinitionId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+        networkPrefix: NETWORK_PREFIX,
+      },
+      accounts: [account],
+      activeAccountId: account.accountId,
     });
-
-    const text = wrapper.text();
-    expect(text).toContain("Mandatory private Parliament");
-    expect(text).toContain(PROPOSAL_OPERATOR);
-    expect(text).toContain(TAIRA_NETWORK_ID);
-    expect(text).toContain("0.1 SBD");
-    expect(text).toContain("Institutional payment fee");
-    expect(text).toContain("2026-11-01 00:00 Honiara time");
-    expect(text).toContain("2026-10-02 00:00 Honiara time");
-    expect(text).toContain("From 5000000: 1000 per month");
-    expect(text).toContain(REWARD_POOL_ACCOUNT_ID);
-    expect(text).toContain("No Parliament certificate yet");
-    expect(text).not.toContain("Effective height");
-    expect(text).not.toContain("Payout lifecycle proposal");
-    expect(text).not.toContain("PLAIN");
-    expect(text).not.toContain("Referendum");
-    expect(text).not.toContain("Seven-body");
-  });
-
-  it("renders the typed conversion and reward binding facts", () => {
-    const wrapper = mount(GovernanceProposalDetail, {
-      props: { proposal: lifecycleDetail, loading: false, error: "" },
-    });
-    const text = wrapper.text();
-    expect(text).toContain("xor_per_sbd");
-    expect(text).toContain("Reference providers");
-    expect(text).toContain(REWARD_POOL_ACCOUNT_ID);
-    expect(text).toContain('"pool_contract_address"');
-    expect(text).not.toContain("recipients");
-    expect(text).not.toContain("batch_ds");
-  });
-
-  it("keeps every retired public workflow absent from production governance UI", () => {
-    const production = [
-      "src/views/ParliamentView.vue",
-      "src/stores/parliament.ts",
-      "src/components/governance/GovernanceComposer.vue",
-      "src/components/governance/GovernanceInspector.vue",
-      "src/components/governance/GovernanceProposalDetail.vue",
-    ]
-      .map(source)
-      .join("\n");
-
-    for (const retired of [
-      "plainReferendum",
-      "plainVoteGate",
-      "prepareCitizenBallot",
-      "prepareStageBallot",
-      "prepareEnact",
-      "Seven-body Parliament",
-      "referendum_window",
-      "plain_electorate_rules",
-      "validationFeeWindowLower",
-      "validationFeeWindowUpper",
-      "chain_id",
-      "genesis_hash",
-      "effective_from_height",
-      "expires_after_height",
-      "treasury_payout_binding",
-      "payout_lifecycle_proposal_id",
-      "payoutLifecycleProposalId",
-      "PER_QUALIFYING_TRANSFER_INSTRUCTION",
-      "batch_ds",
-      "min_xor_out",
-      "max_xor_out",
-      "120,960",
-    ]) {
-      expect(production).not.toContain(retired);
-    }
-  });
-
-  it("shows the exact current NetworkId and mandatory private protocol copy", () => {
-    const composer = source("src/components/governance/GovernanceComposer.vue");
-    const inspector = source(
-      "src/components/governance/GovernanceInspector.vue",
-    );
-    expect(composer).toContain("validationFeeComposer.network_id");
-    expect(composer).toContain("Mandatory private Parliament");
-    expect(composer).toContain(
-      "Proposal-backed PLAIN ballots are not supported",
-    );
-    expect(inspector).toContain("privateBallotProtocol");
-    expect(inspector).toContain("targetBodySizes");
-  });
-
-  it("keeps the two-column identity grid and drops retired composer styles", () => {
-    const styleRules = (path: string) => {
-      const style = source(path).split("<style scoped>")[1] ?? "";
-      return [...style.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map((match) => ({
-        selectors: match[1]
-          .split(",")
-          .map((selector) => selector.trim())
-          .filter(Boolean),
-        body: match[2],
-      }));
+    return {
+      wrapper: mount(ParliamentView, { global: { plugins: [pinia] } }),
+      session,
     };
-    const detailRules = styleRules(
-      "src/components/governance/GovernanceProposalDetail.vue",
-    );
-    const rulesFor = (selector: string) =>
-      detailRules
-        .filter((rule) => rule.selectors.includes(selector))
-        .map((rule) => rule.body)
-        .join("\n");
-    for (const grid of [".identity-grid", ".payload-grid"]) {
-      expect(rulesFor(grid)).toMatch(
-        /grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/u,
-      );
-      expect(rulesFor(grid)).toMatch(/gap:\s*16px 24px/u);
-    }
-    expect(rulesFor(".tier-list")).toMatch(/gap:\s*2px/u);
-    expect(rulesFor(".tier-list")).not.toMatch(/grid-template-columns/u);
+  };
 
-    const composer = source("src/components/governance/GovernanceComposer.vue");
-    expect(composer).not.toMatch(/<textarea|payload-editor|textarea\s*[,{]/u);
-    expect(composer).toContain("Institutional payment fee (SBD)");
-    expect(composer).not.toContain("Per-payment fee");
+  it("requests and renders the authenticated current governance contract", async () => {
+    const { wrapper } = mountView();
+    await flushPromises();
+
+    expect(getGovernanceCapabilitiesMock).toHaveBeenCalledWith({
+      toriiUrl: TORII_URL,
+      networkId: NETWORK_ID,
+      networkPrefix: NETWORK_PREFIX,
+      accountId,
+    });
+    expect(wrapper.text()).toContain("Contract verified");
+    expect(wrapper.text()).toContain(NETWORK_ID);
+    expect(wrapper.text()).toContain("1234");
+    expect(wrapper.text()).toContain("Governance");
+    expect(wrapper.text()).not.toContain("PARLIAMENT_ATTEMPT_TIMED_OVN_V1");
+    expect(wrapper.text()).not.toContain("TIMED_OVN_TLE_THRESHOLD_BLS_V1");
+    expect(wrapper.text()).toContain("RUNTIME_UPGRADE");
+    expect(wrapper.text()).toContain("/v1/gov/capabilities");
+    expect(wrapper.text()).toContain("11 blocks");
+  });
+
+  it("fails closed when Torii reports a different NetworkId", async () => {
+    getGovernanceCapabilitiesMock.mockResolvedValueOnce(
+      capabilities(SECOND_NETWORK_ID),
+    );
+
+    const { wrapper } = mountView();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(
+      "Governance NetworkId does not match the active wallet connection.",
+    );
+    expect(wrapper.text()).not.toContain("Contract verified");
+    expect(wrapper.text()).not.toContain(SECOND_NETWORK_ID);
+  });
+
+  it("fails closed when Torii reports a different I105 network prefix", async () => {
+    getGovernanceCapabilitiesMock.mockResolvedValueOnce(
+      capabilities(NETWORK_ID, "1234", 42),
+    );
+
+    const { wrapper } = mountView();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Active session context mismatch");
+    expect(wrapper.text()).not.toContain("Contract verified");
+    expect(wrapper.text()).not.toContain("1234");
+  });
+
+  it("surfaces authenticated capability errors", async () => {
+    getGovernanceCapabilitiesMock.mockRejectedValueOnce(
+      new Error("governance capabilities unavailable"),
+    );
+
+    const { wrapper } = mountView();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("governance capabilities unavailable");
+    expect(wrapper.text()).not.toContain("Contract verified");
+  });
+
+  it("clears loaded capabilities while a replacement network read is pending", async () => {
+    let resolveReplacement!: (value: GovernanceCapabilitiesV1) => void;
+    getGovernanceCapabilitiesMock
+      .mockReset()
+      .mockResolvedValueOnce(capabilities(NETWORK_ID, "1234"))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveReplacement = resolve;
+        }),
+      );
+
+    const { wrapper, session } = mountView();
+    await flushPromises();
+    expect(wrapper.text()).toContain("Contract verified");
+    expect(wrapper.text()).toContain("1234");
+
+    session.updateConnection({ networkId: SECOND_NETWORK_ID });
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("Contract verified");
+    expect(wrapper.text()).not.toContain(NETWORK_ID);
+    expect(wrapper.text()).not.toContain("1234");
+
+    resolveReplacement(capabilities(SECOND_NETWORK_ID, "2000"));
+    await flushPromises();
+  });
+
+  it("ignores a stale capability response after the active network changes", async () => {
+    let resolveOld!: (value: GovernanceCapabilitiesV1) => void;
+    getGovernanceCapabilitiesMock
+      .mockReset()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(capabilities(SECOND_NETWORK_ID, "2000"));
+
+    const { wrapper, session } = mountView();
+    await flushPromises();
+    session.updateConnection({ networkId: SECOND_NETWORK_ID });
+    await flushPromises();
+
+    expect(getGovernanceCapabilitiesMock).toHaveBeenLastCalledWith({
+      toriiUrl: TORII_URL,
+      networkId: SECOND_NETWORK_ID,
+      networkPrefix: NETWORK_PREFIX,
+      accountId,
+    });
+    expect(wrapper.text()).toContain(SECOND_NETWORK_ID);
+    expect(wrapper.text()).toContain("2000");
+
+    resolveOld(capabilities(NETWORK_ID, "9999"));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain(SECOND_NETWORK_ID);
+    expect(wrapper.text()).toContain("2000");
+    expect(wrapper.text()).not.toContain("9999");
+    expect(wrapper.text()).not.toContain(NETWORK_ID);
   });
 });

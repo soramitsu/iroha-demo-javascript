@@ -7,18 +7,21 @@ import ExploreView from "@/views/ExploreView.vue";
 import {
   MINAMOTO_CHAIN_PRESET,
   MINAMOTO_EXPLORER_URL,
-  TAIRA_CHAIN_PRESET,
   TAIRA_EXPLORER_URL,
 } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET, TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 import { SESSION_STORAGE_KEY, useSessionStore } from "@/stores/session";
 
 const getExplorerMetricsMock = vi.fn();
 const getExplorerAccountQrMock = vi.fn();
+const ALICE_ACCOUNT_ID =
+  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
 const sessionSnapshot = () =>
   JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
 
-vi.mock("@/services/iroha", () => ({
-  getExplorerMetrics: (toriiUrl: string) => getExplorerMetricsMock(toriiUrl),
+vi.mock("@/services/iroha", async () => ({
+  ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,
+  getExplorerMetrics: (input: unknown) => getExplorerMetricsMock(input),
   getExplorerAccountQr: (input: unknown) => getExplorerAccountQrMock(input),
 }));
 
@@ -59,13 +62,12 @@ describe("ExploreView", () => {
       displayName: string;
       domain: string;
       accountId: string;
-      i105AccountId: string;
-      i105DefaultAccountId: string;
       publicKeyHex: string;
     }>;
     connection?: Partial<{
       toriiUrl: string;
       chainId: string;
+      networkId: string;
       assetDefinitionId: string;
       networkPrefix: number;
     }>;
@@ -76,8 +78,7 @@ describe("ExploreView", () => {
     const account = {
       displayName: "Alice",
       domain: "wonderland",
-      accountId: "alice@wonderland",
-      i105AccountId: "testuAliceRealI105AccountId",
+      accountId: ALICE_ACCOUNT_ID,
       publicKeyHex: "ab".repeat(32),
       ...options?.account,
     };
@@ -85,6 +86,7 @@ describe("ExploreView", () => {
       connection: {
         toriiUrl: "http://localhost:8080",
         chainId: "chain",
+        networkId: TAIRA_NETWORK_ID,
         assetDefinitionId: "xor#wonderland",
         networkPrefix: 369,
         ...options?.connection,
@@ -134,11 +136,11 @@ describe("ExploreView", () => {
         {
           displayName: "Bob",
           domain: "wonderland",
-          accountId: "testuBobRealI105AccountId",
+          accountId: "bob@wonderland",
           publicKeyHex: "ef".repeat(32),
         },
       ],
-      activeAccountId: "testuBobRealI105AccountId",
+      activeAccountId: "bob@wonderland",
     });
     await flushPromises();
   };
@@ -269,20 +271,25 @@ describe("ExploreView", () => {
     );
   });
 
-  it("does not retarget a stored account from another network", async () => {
-    const wrapper = mountView({
-      account: {
-        accountId: "sorauLegacyVisibleAccount1234567890",
-        i105AccountId: "",
-        i105DefaultAccountId: "sorauLegacyVisibleAccount1234567890",
-      },
+  it("requests the explorer QR for the one stored canonical accountId", async () => {
+    getExplorerAccountQrMock.mockResolvedValueOnce({
+      canonicalId: ALICE_ACCOUNT_ID,
+      literal: ALICE_ACCOUNT_ID,
+      networkPrefix: 369,
+      errorCorrection: "M",
+      modules: 29,
+      qrVersion: 1,
+      svg: "<svg />",
     });
+
+    const wrapper = mountView();
     await flushPromises();
 
-    expect(getExplorerAccountQrMock).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain(
-      "No QR yet. Connect to Torii and choose a wallet.",
-    );
+    expect(getExplorerAccountQrMock).toHaveBeenCalledWith({
+      toriiUrl: "http://localhost:8080",
+      accountId: ALICE_ACCOUNT_ID,
+    });
+    expect(wrapper.text()).toContain(ALICE_ACCOUNT_ID);
     expect(wrapper.text()).toContain("Block Height");
   });
 });

@@ -134,4 +134,27 @@ describe("bounded HTTP GET retry", () => {
     expect(writeResponse.status).toBe(429);
     expect(writeFetch).toHaveBeenCalledTimes(1);
   });
+
+  it("never replays a canonical-authenticated GET", async () => {
+    const authenticatedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("rate limited", { status: 429 }));
+
+    const response = await withBoundedHttpGetFetchRetry(
+      authenticatedFetch,
+      "https://torii.example/v1/explorer/metrics",
+      {
+        method: "GET",
+        headers: {
+          "X-Iroha-Account": "0200",
+          "X-Iroha-Signature": "c2lnbmF0dXJl",
+          "X-Iroha-Timestamp-Ms": "1",
+          "X-Iroha-Nonce": "nonce",
+        },
+      },
+    );
+
+    expect(response.status).toBe(429);
+    expect(authenticatedFetch).toHaveBeenCalledTimes(1);
+  });
 });

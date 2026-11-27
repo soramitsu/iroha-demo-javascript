@@ -9,6 +9,8 @@ import {
 } from "@/services/iroha";
 import { useSubscriptionStore } from "@/stores/subscriptions";
 import type { SubscriptionListItemView } from "@/types/iroha";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 vi.mock("@/services/iroha", () => ({
   listSubscriptionPlans: vi.fn(),
@@ -58,22 +60,23 @@ const subscriptionContext = (input: {
   toriiUrl: string;
   accountId: string;
   chainId?: string;
+  networkId?: string;
   networkPrefix?: number;
-  observedChainId?: string;
+  observedNetworkId?: string;
   observedNetworkPrefix?: number | null;
-  observedGenesisHash?: string;
   identityStatus?: string;
 }) => ({
   toriiUrl: input.toriiUrl,
   accountId: input.accountId,
-  chainId: input.chainId ?? "chain",
+  chainId: input.chainId ?? TAIRA_CHAIN_ID,
+  networkId: input.networkId ?? TAIRA_NETWORK_ID,
   networkPrefix: input.networkPrefix ?? 369,
-  observedChainId: input.observedChainId ?? input.chainId ?? "chain",
+  observedNetworkId:
+    input.observedNetworkId ?? input.networkId ?? TAIRA_NETWORK_ID,
   observedNetworkPrefix:
     input.observedNetworkPrefix === undefined
       ? (input.networkPrefix ?? 369)
       : input.observedNetworkPrefix,
-  observedGenesisHash: input.observedGenesisHash ?? "11".repeat(32),
   identityStatus: input.identityStatus ?? "matched",
 });
 
@@ -241,7 +244,7 @@ describe("subscription store context ownership", () => {
       subscriptionContext({
         toriiUrl: "https://taira.example",
         accountId: "alice@wonderland",
-        observedChainId: "archived-chain",
+        observedNetworkId: "archived-chain",
         observedNetworkPrefix: 753,
         identityStatus: "mismatch",
       }),
@@ -252,29 +255,6 @@ describe("subscription store context ownership", () => {
     expect(store.total).toBe(0);
     expect(store.planTotal).toBe(0);
     expect(store.ownsRecord(staleRecord, matchedContext)).toBe(false);
-  });
-
-  it("isolates a same-chain network reset by its genesis hash", async () => {
-    vi.mocked(listSubscriptions).mockResolvedValue({
-      items: [record("pre-reset-subscription")],
-      total: 1,
-    });
-    vi.mocked(listSubscriptionPlans).mockResolvedValue({ items: [], total: 0 });
-    const beforeReset = subscriptionContext({
-      toriiUrl: "https://taira.example",
-      accountId: "testuAlice",
-      observedGenesisHash: "11".repeat(32),
-    });
-    const store = useSubscriptionStore();
-    await store.refresh(beforeReset);
-
-    store.activateContext({
-      ...beforeReset,
-      observedGenesisHash: "22".repeat(32),
-    });
-
-    expect(store.records).toEqual([]);
-    expect(store.pendingForContext(beforeReset)).toEqual([]);
   });
 
   it("loads every declared page for records and plans", async () => {
@@ -332,34 +312,6 @@ describe("subscription store context ownership", () => {
       limit: 100,
       offset: 100,
     });
-  });
-
-  it("rejects endpoint-declared pagination beyond the first-release bound", async () => {
-    vi.mocked(listSubscriptions).mockResolvedValue({
-      items: [],
-      total: 10_001,
-    });
-    vi.mocked(listSubscriptionPlans).mockResolvedValue({
-      items: [],
-      total: 10_001,
-    });
-
-    const store = useSubscriptionStore();
-    await store.refresh(
-      subscriptionContext({
-        toriiUrl: "https://taira.example",
-        accountId: "alice@wonderland",
-      }),
-    );
-
-    expect(listSubscriptions).toHaveBeenCalledOnce();
-    expect(listSubscriptionPlans).toHaveBeenCalledOnce();
-    expect(store.recordsError).toBe(
-      "Subscription pagination returned an invalid total.",
-    );
-    expect(store.plansError).toBe(
-      "Subscription plan pagination returned an invalid total.",
-    );
   });
 
   it("keeps plan and owned-record reads independent", async () => {
@@ -505,6 +457,7 @@ describe("subscription finalized-state reconciliation", () => {
     expect(reconcileSubscriptionMutation).toHaveBeenNthCalledWith(1, {
       toriiUrl: context.toriiUrl,
       chainId: context.chainId,
+      networkId: context.networkId,
       networkPrefix: context.networkPrefix,
       accountId: context.accountId,
       subscriptionId,

@@ -21,23 +21,33 @@ const locale = useLocaleStore();
 const kaigi = useKaigiStore();
 
 const bootstrap = async () => {
-  await session.hydrate();
-  theme.hydrate();
+  const sessionHydration = session.hydrate();
+  const localeHydration = locale.hydrate();
+  const themeHydration = theme.hydrate();
   subscriptions.hydrate();
-  locale.hydrate();
-  kaigi.hydrate();
+  await kaigi.hydrate();
+  await Promise.all([sessionHydration, localeHydration, themeHydration]);
 
   app.use(router);
 
+  let persistScheduled = false;
   watch(
     () => session.$state,
-    (state) => {
-      session.persistState(state);
+    () => {
+      if (persistScheduled) {
+        return;
+      }
+      persistScheduled = true;
+      queueMicrotask(() => {
+        persistScheduled = false;
+        session.persistState();
+      });
     },
-    { deep: true },
+    { deep: true, flush: "post" },
   );
 
   app.mount("#app");
+  void session.syncStoredSecrets();
 };
 
 void bootstrap();

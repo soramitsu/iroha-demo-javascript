@@ -1,53 +1,68 @@
 #!/usr/bin/env node
 
-import {
-  constants,
-  copyFileSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-} from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { buildIrohaNative } from "./build-iroha-native.mjs";
-import { resolveCompatibleIrohaSdkRoot } from "./iroha-sdk-compat.mjs";
 import {
-  resolveNativeBuildRequirement,
-  resolveNativeProvenanceRequirement,
-} from "./postinstallNativeCheck.mjs";
+  defaultIrohaNativeTargetDirectory,
+  resolveIrohaNativeBuildEnvironment,
+} from "./iroha-native-build-environment.mjs";
+import { resolveNativeProvenanceRequirement } from "./postinstallNativeCheck.mjs";
+import { resolveCurrentIrohaSdkRoot } from "./iroha-sdk-current.mjs";
 
-const scriptPath = fileURLToPath(import.meta.url);
-const projectRoot = resolve(dirname(scriptPath), "..");
-const sdkRoot = resolveCompatibleIrohaSdkRoot({ projectRoot });
-const source = join(sdkRoot, "native");
-const distRoot = join(projectRoot, "dist");
+const projectRoot = process.cwd();
+const sdkRoot = resolveCurrentIrohaSdkRoot({ projectRoot });
+const irohaRoot = resolve(sdkRoot, "../..");
+let source = join(sdkRoot, "native");
 const target = join(projectRoot, "dist", "native");
-const retiredNativeTarget = join(projectRoot, "dist", "native-v1");
+const npmExecPath = process.env.npm_execpath;
+const npmCommand = npmExecPath
+  ? process.execPath
+  : process.platform === "win32"
+    ? "cmd.exe"
+    : "npm";
+const npmBuildNativeArgs = npmExecPath
+  ? [npmExecPath, "run", "build:native"]
+  : process.platform === "win32"
+    ? ["/d", "/s", "/c", "npm run build:native"]
+    : ["run", "build:native"];
 const nativeProvenanceRequirement = resolveNativeProvenanceRequirement(
   process.env,
 );
-const inspectNativeBinding = () =>
-  resolveNativeBuildRequirement(
-    sdkRoot,
-    undefined,
-    undefined,
-    nativeProvenanceRequirement,
+// Verify exact current source before loading any candidate native code, then
+// exercise its ABI, manifest and SDK loader in an isolated child process.
+const verifyNativeBinding = (packageRoot) =>
+  spawnSync(
+    process.execPath,
+    [
+      join(projectRoot, "scripts", "verify-current-iroha-native.mjs"),
+      packageRoot,
+    ],
+    { stdio: "inherit", env: process.env },
   );
-
-const requireCanonicalPhysicalDirectory = (path, label) => {
-  const metadata = lstatSync(path);
-  if (
-    !metadata.isDirectory() ||
-    metadata.isSymbolicLink() ||
-    realpathSync.native(path) !== path
-  ) {
-    throw new Error(`${label} must be a canonical physical directory.`);
-  }
-};
-
-const requirement = inspectNativeBinding();
+// Reuse only the wallet's fixed output after the same exact-source, ABI and
+// checksum checks. The sibling remains the sole SDK/source authority.
+const stagedVerification = existsSync(
+  join(target, "iroha_js_host.checksums.json"),
+)
+  ? verifyNativeBinding(dirname(target))
+  : null;
+const stagedIsCurrent =
+  stagedVerification !== null &&
+  !stagedVerification.error &&
+  stagedVerification.status === 0;
+let requirement;
+if (stagedIsCurrent) {
+  source = target;
+  requirement = { shouldBuild: false };
+} else {
+  const verification = verifyNativeBinding(sdkRoot);
+  requirement = {
+    shouldBuild: Boolean(verification.error) || verification.status !== 0,
+    reason: "current source/native verification rejected the sibling binding",
+  };
+}
 
 if (requirement.shouldBuild) {
   if (nativeProvenanceRequirement !== null) {
@@ -58,54 +73,51 @@ if (requirement.shouldBuild) {
   console.log(
     `Building @iroha/iroha-js native bindings before copy (${requirement.reason})...`,
   );
-  buildIrohaNative({ projectRoot, sdkRoot });
-  const refreshedRequirement = inspectNativeBinding();
-  if (refreshedRequirement.shouldBuild) {
-    throw new Error(
-      `Failed to build a verified @iroha/iroha-js native binding before copy (${refreshedRequirement.reason}).`,
-    );
+  const nativeBuildEnvironment = resolveIrohaNativeBuildEnvironment({
+    irohaRoot,
+    targetDirectory: defaultIrohaNativeTargetDirectory(irohaRoot),
+  });
+  // The SDK supports publishing its verified build to an explicit directory.
+  // Keep generated native artifacts outside the active sibling checkout.
+  const stageRoot = mkdtempSync(join(tmpdir(), "wallet-iroha-native-"));
+  try {
+    const result = spawnSync(npmCommand, npmBuildNativeArgs, {
+      cwd: sdkRoot,
+      stdio: "inherit",
+      env: {
+        ...nativeBuildEnvironment,
+        IROHA_JS_NATIVE_DIR: join(stageRoot, "native"),
+      },
+    });
+    if (result.error || result.status !== 0) {
+      throw new Error(
+        `Failed to build @iroha/iroha-js native binding before copy (status ${result.status ?? "unknown"}${result.error ? `; ${result.error.message}` : ""}).`,
+      );
+    }
+    // A loaded .node DLL cannot be deleted on Windows. Probe in a process that
+    // exits before staging cleanup, keeping the parent free of staged handles.
+    const verification = verifyNativeBinding(stageRoot);
+    if (verification.error || verification.status !== 0) {
+      throw new Error(
+        "Staged @iroha/iroha-js native binding verification failed.",
+      );
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    rmSync(target, { recursive: true, force: true });
+    cpSync(join(stageRoot, "native"), target, { recursive: true });
+    source = target;
+  } finally {
+    rmSync(stageRoot, { recursive: true, force: true });
   }
 }
 
-requireCanonicalPhysicalDirectory(source, "@iroha/iroha-js native directory");
-requireCanonicalPhysicalDirectory(distRoot, "Wallet build output");
-rmSync(retiredNativeTarget, { recursive: true, force: true });
-rmSync(target, { recursive: true, force: true });
-mkdirSync(target, { mode: 0o700 });
-for (const sourcePath of [
-  requirement.nativeModulePath,
-  requirement.checksumManifestPath,
-]) {
-  copyFileSync(
-    sourcePath,
-    join(
-      target,
-      sourcePath === requirement.nativeModulePath
-        ? "iroha_js_host.node"
-        : "iroha_js_host.checksums.json",
-    ),
-    constants.COPYFILE_EXCL,
-  );
+if (!existsSync(source)) {
+  throw new Error(`@iroha/iroha-js native directory is missing at ${source}`);
 }
-const stagedEntries = readdirSync(target).toSorted();
-const expectedEntries = ["iroha_js_host.checksums.json", "iroha_js_host.node"];
-if (
-  stagedEntries.length !== expectedEntries.length ||
-  stagedEntries.some((entry, index) => entry !== expectedEntries[index])
-) {
-  throw new Error("Staged @iroha/iroha-js native inventory is not exact.");
+
+if (source !== target) {
+  mkdirSync(dirname(target), { recursive: true });
+  rmSync(target, { recursive: true, force: true });
+  cpSync(source, target, { recursive: true });
 }
-const stagedRequirement = resolveNativeBuildRequirement(
-  distRoot,
-  undefined,
-  undefined,
-  nativeProvenanceRequirement,
-);
-if (stagedRequirement.shouldBuild) {
-  throw new Error(
-    `Staged @iroha/iroha-js native binding failed verification (${stagedRequirement.reason}).`,
-  );
-}
-console.log(
-  `Copied the verified @iroha/iroha-js native pair from ${sdkRoot} to ${target}`,
-);
+console.log(`Copied @iroha/iroha-js native binding to ${target}`);

@@ -21,55 +21,71 @@
           class="nav-group"
           :data-nav-group="group.id"
         >
-          <p class="nav-group-label">{{ t(group.labelKey) }}</p>
-          <RouterLink
-            v-for="item in group.items"
-            :key="item.to"
-            :to="item.to"
-            class="nav-link"
-            :class="{ active: isActive(item) }"
-            :aria-label="t(item.navLabelKey)"
-            :aria-current="
-              activeSemantics && isActive(item) ? 'page' : undefined
-            "
-            @click="emit('navigate')"
+          <button
+            v-if="group.id === 'services'"
+            class="nav-group-toggle"
+            type="button"
+            :aria-expanded="servicesOpen"
+            @click="servicesOpen = !servicesOpen"
           >
-            <span class="nav-icon-shell" aria-hidden="true">
-              <AppIcon :name="item.icon" class="nav-icon" />
-            </span>
-            <span class="nav-label">{{ t(item.navLabelKey) }}</span>
-            <span class="nav-tooltip" role="tooltip" aria-hidden="true">
-              {{ t(item.navLabelKey) }}
-            </span>
-          </RouterLink>
+            <span>{{ t(group.labelKey) }}</span
+            ><AppIcon name="chevron" :class="{ 'is-expanded': servicesOpen }" />
+          </button>
+          <p v-else class="nav-group-label">{{ t(group.labelKey) }}</p>
+          <div
+            v-show="group.id !== 'services' || servicesOpen"
+            class="nav-group-items"
+          >
+            <RouterLink
+              v-for="item in group.items"
+              :key="item.to"
+              :to="item.to"
+              class="nav-link"
+              :class="{ active: isActive(item) }"
+              :aria-label="t(item.navLabelKey)"
+              :aria-current="
+                activeSemantics && isActive(item) ? 'page' : undefined
+              "
+              @click="emit('navigate')"
+            >
+              <span class="nav-icon-shell" aria-hidden="true">
+                <AppIcon :name="item.icon" class="nav-icon" />
+              </span>
+              <span class="nav-label">{{ t(item.navLabelKey) }}</span>
+              <span class="nav-tooltip" role="tooltip" aria-hidden="true">
+                {{ t(item.navLabelKey) }}
+              </span>
+            </RouterLink>
+          </div>
         </div>
       </nav>
-
-      <nav class="sidebar-footer" :aria-label="t('Settings')">
-        <RouterLink
-          v-for="item in footerItems"
-          :key="item.to"
-          :to="item.to"
-          class="nav-link"
-          :class="{ active: isActive(item) }"
-          :aria-label="t(item.navLabelKey)"
-          :aria-current="activeSemantics && isActive(item) ? 'page' : undefined"
-          @click="emit('navigate')"
-        >
-          <span class="nav-icon-shell" aria-hidden="true">
-            <AppIcon :name="item.icon" class="nav-icon" />
-          </span>
-          <span class="nav-label">{{ t(item.navLabelKey) }}</span>
-          <span class="nav-tooltip" role="tooltip" aria-hidden="true">
-            {{ t(item.navLabelKey) }}
-          </span>
-        </RouterLink>
-      </nav>
     </div>
+
+    <nav class="sidebar-footer" :aria-label="t('Settings')">
+      <RouterLink
+        v-for="item in footerItems"
+        :key="item.to"
+        :to="item.to"
+        class="nav-link"
+        :class="{ active: isActive(item) }"
+        :aria-label="t(item.navLabelKey)"
+        :aria-current="activeSemantics && isActive(item) ? 'page' : undefined"
+        @click="emit('navigate')"
+      >
+        <span class="nav-icon-shell" aria-hidden="true">
+          <AppIcon :name="item.icon" class="nav-icon" />
+        </span>
+        <span class="nav-label">{{ t(item.navLabelKey) }}</span>
+        <span class="nav-tooltip" role="tooltip" aria-hidden="true">
+          {{ t(item.navLabelKey) }}
+        </span>
+      </RouterLink>
+    </nav>
   </div>
 </template>
 
 <script setup lang="ts">
+import { ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import AppIcon from "@/components/AppIcon.vue";
 import { useAppI18n } from "@/composables/useAppI18n";
@@ -93,6 +109,22 @@ const props = withDefaults(
 
 const emit = defineEmits<{ navigate: [] }>();
 const { t } = useAppI18n();
+
+const servicesOpen = ref(false);
+watch(
+  () => props.activePath,
+  (path) => {
+    if (
+      props.groups.some(
+        (group) =>
+          group.id === "services" &&
+          group.items.some((item) => item.to === path),
+      )
+    )
+      servicesOpen.value = true;
+  },
+  { immediate: true },
+);
 
 const isActive = (item: AppNavItem) => props.activePath === item.to;
 </script>

@@ -14,18 +14,11 @@ export type DataspaceLaneOption = {
 
 export type DataspaceOption = {
   dataspaceId: string;
-  label: string;
   lanes: DataspaceLaneOption[];
   totalValidators: number;
 };
 
 const DECIMAL_PATTERN = /^\d+(\.\d+)?$/;
-
-const hasAsciiControlCharacter = (value: string): boolean =>
-  Array.from(value).some((character) => {
-    const codePoint = character.codePointAt(0) ?? 0;
-    return codePoint <= 0x1f || codePoint === 0x7f;
-  });
 
 const toNonNegativeInteger = (value: unknown): number | null => {
   const numeric = Number(value);
@@ -65,7 +58,6 @@ export const collectDataspaceOptions = (
       ).size;
       return {
         dataspaceId,
-        label: `Dataspace ${dataspaceId}`,
         lanes: orderedLanes,
         totalValidators,
       };
@@ -114,15 +106,6 @@ export const pickDefaultValidator = (
     (validator) => validator.status.type === "Active",
   );
   return firstActive?.validator ?? validators[0]?.validator ?? "";
-};
-
-export const computeUnbondReleaseAtMs = (
-  unbondingDelayMs: number,
-  nowMs: number = Date.now(),
-): number => {
-  const safeDelay = Math.max(0, Math.floor(unbondingDelayMs));
-  const safeNow = Math.max(0, Math.floor(nowMs));
-  return safeNow + safeDelay;
 };
 
 const normalizeDecimalString = (value: string, label: string) => {
@@ -284,14 +267,14 @@ export const extractValidatorCommissionBps = (
   if (!metadata) {
     return null;
   }
-  const value = metadata.commission_bps;
+  const commissionBps = metadata.commission_bps;
   if (
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value >= 0 &&
-    value <= 10_000
+    typeof commissionBps === "number" &&
+    Number.isInteger(commissionBps) &&
+    commissionBps >= 0 &&
+    commissionBps <= 10_000
   ) {
-    return value;
+    return commissionBps;
   }
   return null;
 };
@@ -302,39 +285,13 @@ export const readValidatorEndpoint = (
   if (!metadata) {
     return "";
   }
-  const value = metadata.endpoint;
+  const endpoint = metadata.endpoint;
   if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > 2_048 ||
-    value !== value.trim() ||
-    hasAsciiControlCharacter(value)
+    typeof endpoint === "string" &&
+    endpoint.length > 0 &&
+    endpoint.trim() === endpoint
   ) {
-    return "";
+    return endpoint;
   }
-  return value;
-};
-
-const toHex = (bytes: Uint8Array) =>
-  Array.from(bytes)
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-
-export const createUnbondRequestId = (entropy?: Uint8Array): string => {
-  if (entropy && entropy.length > 0) {
-    return toHex(entropy);
-  }
-
-  const bytes = new Uint8Array(16);
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.getRandomValues === "function"
-  ) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
-  return toHex(bytes);
+  return "";
 };

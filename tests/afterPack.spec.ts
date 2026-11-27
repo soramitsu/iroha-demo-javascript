@@ -19,7 +19,6 @@ import {
   verifyPackagedNativePairMatchesStaging,
   verifyPackagedRuntimeContents,
   verifyReleaseNativeStaging,
-  verifyReleaseSdkSelection,
 } from "../scripts/after-pack.mjs";
 
 const roots: string[] = [];
@@ -116,35 +115,22 @@ afterEach(() => {
 });
 
 describe("packaged runtime inventory", () => {
-  it("requires the authenticated reviewed SDK even for direct builder entry", () => {
+  const resolveProvenance = () => ({
+    cargoProfile: "release" as const,
+    sourceGitRevision: "a".repeat(40),
+    sourceTreeClean: true as const,
+  });
+
+  it("requires an explicit release source for direct packaging", () => {
     const fixture = makePackagedRuntime(makeRoot());
-    const verifyInstalledSdk = vi.fn(() => ({
-      source_commit: "1bcb05eb208d8bda1610789d827a7ed97e66e56c",
-    }));
-    expect(
-      verifyReleaseSdkSelection(fixture.context, {
-        environment: { IROHA_ROOT: "/reviewed/iroha" },
-        verifyInstalledSdk,
-      }),
-    ).toEqual({
-      source_commit: "1bcb05eb208d8bda1610789d827a7ed97e66e56c",
-    });
-    expect(verifyInstalledSdk).toHaveBeenCalledWith(
-      fixture.context.packager.projectDir,
-      "/reviewed/iroha",
-    );
-    expect(() =>
-      verifyReleaseSdkSelection(fixture.context, {
-        environment: {},
-        verifyInstalledSdk,
-      }),
-    ).toThrow("authenticated IROHA_ROOT release source");
-    expect(() =>
-      verifyReleaseSdkSelection(fixture.context, {
-        environment: { IROHA_ROOT: "/reviewed/iroha" },
-        verifyInstalledSdk: () => ({ source_commit: "a".repeat(40) }),
-      }),
-    ).toThrow("exact reviewed installed Iroha SDK");
+    vi.stubEnv("IROHA_JS_NATIVE_BUILD_PROFILE", "debug");
+    try {
+      expect(() =>
+        verifyReleaseNativeStaging({ ...fixture.context, arch: 1 }),
+      ).toThrow("Packaging requires the release build profile");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("admits only an exact reviewed release native pair for the build target", () => {
@@ -156,7 +142,7 @@ describe("packaged runtime inventory", () => {
     expect(
       verifyReleaseNativeStaging(
         { ...fixture.context, arch: 1 },
-        { inspectNativeBinding },
+        { inspectNativeBinding, resolveProvenance },
       ),
     ).toEqual({
       nativeManifestPath: join(
@@ -180,7 +166,7 @@ describe("packaged runtime inventory", () => {
       undefined,
       {
         cargoProfile: "release",
-        sourceGitRevision: "1bcb05eb208d8bda1610789d827a7ed97e66e56c",
+        sourceGitRevision: "a".repeat(40),
         sourceTreeClean: true,
       },
     );
@@ -228,6 +214,7 @@ describe("packaged runtime inventory", () => {
       verifyReleaseNativeStaging(
         { ...fixture.context, arch: 1 },
         {
+          resolveProvenance,
           inspectNativeBinding: () => ({
             reason: "native source Git revision mismatch",
             shouldBuild: true,

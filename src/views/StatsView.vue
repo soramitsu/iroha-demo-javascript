@@ -235,9 +235,10 @@ import {
   TechnicalDisclosure,
 } from "@/components/ui";
 import { SORA_XOR_ASSET_DEFINITION_ID } from "@/constants/chains";
-import { getGovernanceCitizenCount, getNetworkStats } from "@/services/iroha";
+import { getNetworkStats } from "@/services/iroha";
 import { useSessionStore } from "@/stores/session";
 import type { UiTone } from "@/types/ui";
+import { getPublicAccountId } from "@/utils/accountId";
 import { deriveAssetSymbol, formatAssetDefinitionLabel } from "@/utils/assetId";
 import { toUserFacingErrorMessage } from "@/utils/errorMessage";
 import {
@@ -245,15 +246,11 @@ import {
   buildLorenzCurve,
   ratioPercent,
 } from "@/utils/networkStatsVisuals";
-import { resolveGovernanceCitizenCount } from "@/utils/parliament";
 
 const session = useSessionStore();
 const { d, n, t } = useAppI18n();
 
 const stats = ref<Awaited<ReturnType<typeof getNetworkStats>> | null>(null);
-const governanceCitizenCount = ref<Awaited<
-  ReturnType<typeof getGovernanceCitizenCount>
-> | null>(null);
 const loading = ref(false);
 const loadError = ref("");
 const requestGeneration = ref(0);
@@ -332,12 +329,6 @@ const totalSupplyLabel = computed(() =>
 const holdersCountLabel = computed(() =>
   numberOrDash(stats.value?.supply?.holdersTotal ?? null),
 );
-const citizenCount = computed(() =>
-  resolveGovernanceCitizenCount(governanceCitizenCount.value),
-);
-const citizenCountLabel = computed(() =>
-  citizenCount.value === null ? t("—") : numberOrDash(citizenCount.value),
-);
 const top10ShareLabel = computed(() =>
   formatPercent(stats.value?.supply?.distribution.top10 ?? null),
 );
@@ -395,7 +386,6 @@ const overviewMetrics = computed(() => {
   const runtime = stats.value?.runtime;
   return [
     { label: t("Holders"), value: holdersCountLabel.value },
-    { label: t("Citizens"), value: citizenCountLabel.value },
     { label: t("Queue fill"), value: queueFillLabel.value },
     {
       label: t("Finality lag"),
@@ -464,7 +454,6 @@ const networkShapeMetrics = computed(() => {
   return [
     { label: t("Peers"), value: numberOrDash(explorer?.peers ?? null) },
     { label: t("Accounts"), value: numberOrDash(explorer?.accounts ?? null) },
-    { label: t("Citizens"), value: citizenCountLabel.value },
     { label: t("Assets"), value: numberOrDash(explorer?.assets ?? null) },
     { label: t("Domains"), value: numberOrDash(explorer?.domains ?? null) },
   ];
@@ -595,9 +584,13 @@ const topHolderRows = computed(() => {
 
 const refresh = async () => {
   const toriiUrl = session.connection.toriiUrl;
-  if (!toriiUrl) {
+  const accountId =
+    getPublicAccountId(
+      session.activeAccount,
+      session.connection.networkPrefix,
+    ) || session.activeAccount?.accountId;
+  if (!toriiUrl || !session.connection.networkId || !accountId) {
     stats.value = null;
-    governanceCitizenCount.value = null;
     loadError.value = t("Set up network and wallet first.");
     loading.value = false;
     return;
@@ -609,40 +602,30 @@ const refresh = async () => {
   loadError.value = "";
 
   try {
-    const [statsResult, citizenCountResult] = await Promise.allSettled([
-      getNetworkStats({
-        toriiUrl,
-        assetDefinitionId: assetDefinitionId.value,
-        networkPrefix: session.connection.networkPrefix,
-      }),
-      getGovernanceCitizenCount(toriiUrl),
-    ] as const);
+    const statsResult = await getNetworkStats({
+      toriiUrl,
+      networkId: session.connection.networkId,
+      networkPrefix: session.connection.networkPrefix,
+      accountId,
+      assetDefinitionId: assetDefinitionId.value,
+    });
     if (
       generation !== requestGeneration.value ||
-      toriiUrl !== session.connection.toriiUrl
+      toriiUrl !== session.connection.toriiUrl ||
+      accountId !==
+        (getPublicAccountId(
+          session.activeAccount,
+          session.connection.networkPrefix,
+        ) || session.activeAccount?.accountId)
     ) {
       return;
     }
-    governanceCitizenCount.value =
-      citizenCountResult.status === "fulfilled"
-        ? citizenCountResult.value
-        : null;
-    if (citizenCountResult.status === "rejected") {
-      console.warn(
-        "Failed to refresh governance citizen count",
-        citizenCountResult.reason,
-      );
-    }
-    if (statsResult.status === "rejected") {
-      throw statsResult.reason;
-    }
-    stats.value = statsResult.value;
+    stats.value = statsResult;
   } catch (error) {
     if (generation !== requestGeneration.value) {
       return;
     }
     stats.value = null;
-    governanceCitizenCount.value = null;
     loadError.value = toUserFacingErrorMessage(
       error,
       t("Unable to load network stats."),
@@ -655,7 +638,12 @@ const refresh = async () => {
 };
 
 watch(
-  () => session.connection.toriiUrl,
+  () => [
+    session.connection.toriiUrl,
+    session.connection.networkId,
+    session.connection.networkPrefix,
+    session.activeAccountId,
+  ],
   () => {
     refresh();
   },

@@ -12,7 +12,6 @@ import {
 } from "./helpers/networkIdentityFixture";
 
 const ACCOUNT_ID = deriveAccountAddressView({
-  domain: "default",
   publicKeyHex:
     "CE7FA46C9DCE7EA4B125E2E36BDB63EA33073E7590AC92816AE1E861B7048B03",
   networkPrefix: 369,
@@ -40,23 +39,28 @@ const sessionConfirmation = (): IrohaConnectConfirmation => ({
 const review = (
   overrides: Partial<ConnectTransactionReview> = {},
 ): ConnectTransactionReview => ({
-  schema: "iroha.wallet.connect-transaction-review.v1",
+  schema: "iroha.connect-transaction-review.v1",
   networkId: TEST_TAIRA_NETWORK_ID,
   authority: ACCOUNT_ID,
   payloadHashHex: `${"ab".repeat(31)}ad`,
   payloadByteLength: 512,
   creationTimeMs: "1791861265764",
   ttlMs: "60000",
-  executable: "instructions",
+  metadata: "{}",
+  feePayment: {
+    payer: null,
+    sponsorProgram: null,
+    gasLimit: null,
+    chargeLimits: [],
+  },
   instructions: [
     {
       index: 1,
-      wireId: "iroha.transfer",
+
       kind: "transfer",
       title: "Transfer asset",
       fields: [{ label: "Amount", value: "10" }],
       json: null,
-      warning: null,
     },
   ],
   warnings: [],

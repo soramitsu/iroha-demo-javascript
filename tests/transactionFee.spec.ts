@@ -3,7 +3,8 @@ import {
   appendTransactionFee,
   formatTransactionFee,
   formatTransactionFeeInline,
-  type TransactionFeeQuoteView,
+  readTransactionFee,
+  transactionFeeHintForEndpoint,
 } from "@/utils/transactionFee";
 
 const t = (key: string, params?: Record<string, string | number>) =>
@@ -13,70 +14,127 @@ const t = (key: string, params?: Record<string, string | number>) =>
       )
     : key;
 
-const quote = (
-  overrides: Partial<TransactionFeeQuoteView> = {},
-): TransactionFeeQuoteView => ({
-  payer: "authority",
-  components: [
-    {
-      kind: "pipeline_gas",
-      assetDefinitionId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
-      maxAmount: "1.25",
-    },
-  ],
-  nextBlockHeight: "42",
-  ...overrides,
-});
+describe("transaction fee formatting", () => {
+  it("formats explicit fee amounts with the asset label", () => {
+    const result = {
+      fee: {
+        amount: "1.25",
+        assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      },
+    };
 
-describe("transaction fee quote formatting", () => {
-  it("labels signed charge limits as quoted maxima", () => {
-    expect(formatTransactionFee(quote(), t)).toBe(
-      "Quoted maximum network fee: 1.25 XOR (Pipeline gas) (paid by wallet).",
-    );
-    expect(formatTransactionFeeInline(quote(), t)).toBe(
-      "Quoted maximum: 1.25 XOR (Pipeline gas)",
+    expect(formatTransactionFee(result, t)).toBe("Network fee: 1.25 XOR.");
+    expect(formatTransactionFeeInline(result, t)).toBe("1.25 XOR");
+  });
+
+  it("does not reinterpret raw Nexus receipts as bridge fee projections", () => {
+    expect(
+      readTransactionFee({
+        nexus_fee_receipts: [
+          {
+            fee_amount: "2",
+            fee_asset_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+          },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it("surfaces on-chain fees when the amount is unavailable", () => {
+    expect(formatTransactionFee({}, t)).toBe(
+      "Network fee: charged on-chain (amount unavailable).",
     );
   });
 
-  it("formats every exact fee component", () => {
-    const multi = quote({
-      payer: "sponsor",
-      components: [
+  it("does not treat transferred assets as fee assets", () => {
+    expect(readTransactionFee({ asset_id: "xor#universal" })).toBeNull();
+    expect(readTransactionFee({ assetId: "xor#universal" })).toBeNull();
+    expect(
+      readTransactionFee({ amount: "12", asset_id: "xor#universal" }),
+    ).toBeNull();
+    expect(formatTransactionFee({ asset_id: "xor#universal" }, t)).toBe(
+      "Network fee: charged on-chain (amount unavailable).",
+    );
+  });
+
+  it("appends fee copy to submit messages", () => {
+    expect(
+      appendTransactionFee(
+        "Transaction submitted: 0xabc",
         {
-          kind: "nexus",
-          assetDefinitionId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
-          maxAmount: "2",
+          fee: {
+            amount: "3",
+            assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+          },
         },
-        {
-          kind: "pipeline_gas",
-          assetDefinitionId: "61CtjvNd9T3THAR65GsMVHr82Bjc",
-          maxAmount: "3",
+        t,
+      ),
+    ).toBe("Transaction submitted: 0xabc Network fee: 3 XOR.");
+  });
+
+  it("does not invent fee hints from endpoint URLs", () => {
+    expect(transactionFeeHintForEndpoint("https://taira.sora.org")).toBeNull();
+    expect(
+      transactionFeeHintForEndpoint("https://minamoto.sora.org"),
+    ).toBeNull();
+    expect(
+      appendTransactionFee(
+        "Transaction submitted: 0xabc",
+        { hash: "0xabc" },
+        t,
+        transactionFeeHintForEndpoint("https://taira.sora.org"),
+      ),
+    ).toBe(
+      "Transaction submitted: 0xabc Network fee: charged on-chain (amount unavailable).",
+    );
+  });
+
+  it("reads only the current transaction-result fee container", () => {
+    expect(
+      readTransactionFee({
+        fee: {
+          amount: "4",
+          assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
         },
-      ],
+      }),
+    ).toEqual({
+      amount: "4",
+      assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
     });
 
-    expect(formatTransactionFee(multi, t)).toBe(
-      "Quoted maximum network fee: 2 XOR (Nexus) + 3 61CtjvNd9T3THAR65GsMVHr82Bjc (Pipeline gas) (paid by sponsor).",
-    );
-  });
-
-  it("distinguishes an explicit zero-component quote from no quote", () => {
-    expect(formatTransactionFee(quote({ components: [] }), t)).toBe(
-      "Quoted maximum network fee: none.",
-    );
-    expect(formatTransactionFee(null, t)).toBe(
-      "Network fee quote unavailable.",
-    );
-    expect(formatTransactionFeeInline(undefined, t)).toBe(
-      "Fee quote unavailable",
-    );
-  });
-
-  it("appends only the exact quote DTO", () => {
     expect(
-      appendTransactionFee("Transaction submitted: 0xabc", quote(), t),
-    ).toBe(
-      "Transaction submitted: 0xabc Quoted maximum network fee: 1.25 XOR (Pipeline gas) (paid by wallet).",
-    );
+      readTransactionFee({
+        fee: {
+          fee_amount: "5",
+          assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      readTransactionFee({
+        fee: {
+          amount: 5,
+          assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      readTransactionFee({
+        fee: {
+          amount: "05",
+          assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      readTransactionFee({
+        fee: {
+          amount: "5",
+          assetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+          source: "estimated",
+        },
+      }),
+    ).toBeNull();
   });
 });

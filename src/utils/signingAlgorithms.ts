@@ -1,5 +1,14 @@
 export const DEFAULT_SIGNING_ALGORITHM = "ed25519";
 
+// The wallet's canonical account reads and transfer signing currently support
+// Ed25519. Generic native key generation alone does not make an algorithm usable
+// by the wallet. This list is the wallet's preference order; it does not claim
+// endpoint admission.
+export const walletSigningAlgorithms = (runtimeAlgorithms: readonly string[]) =>
+  [DEFAULT_SIGNING_ALGORITHM].filter((algorithm) =>
+    runtimeAlgorithms.includes(algorithm),
+  );
+
 export type SigningAlgorithm = string;
 
 const SIGNING_ALGORITHM_LABELS: Record<string, string> = {
@@ -22,16 +31,17 @@ export const normalizeStoredSigningAlgorithm = (
   if (value === null || value === undefined) {
     return DEFAULT_SIGNING_ALGORITHM;
   }
-  if (
-    typeof value !== "string" ||
-    !Object.prototype.hasOwnProperty.call(SIGNING_ALGORITHM_LABELS, value)
-  ) {
-    throw new TypeError("Unsupported signing algorithm.");
+  if (typeof value !== "string") {
+    return DEFAULT_SIGNING_ALGORITHM;
   }
-  return value;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized || !/^[\x20-\x7e]{1,128}$/.test(normalized)) {
+    return DEFAULT_SIGNING_ALGORITHM;
+  }
+  return normalized || DEFAULT_SIGNING_ALGORITHM;
 };
 
 export const signingAlgorithmLabel = (value: unknown): string => {
   const normalized = normalizeStoredSigningAlgorithm(value);
-  return SIGNING_ALGORITHM_LABELS[normalized]!;
+  return SIGNING_ALGORITHM_LABELS[normalized] ?? normalized;
 };

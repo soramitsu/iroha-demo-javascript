@@ -1,3 +1,4 @@
+import { FINALIZED_TRANSACTION_OPERATIONS } from "@/utils/endpointFeatures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -13,8 +14,11 @@ import {
   reconcileSubscriptionMutation,
 } from "@/services/iroha";
 import type { SubscriptionListItemView } from "@/types/iroha";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
-vi.mock("@/services/iroha", () => ({
+vi.mock("@/services/iroha", async () => ({
+  ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,
   listSubscriptionPlans: vi.fn(),
   listSubscriptions: vi.fn(),
   createSubscription: vi.fn(),
@@ -42,6 +46,9 @@ const feature = (supported: boolean) => ({
 });
 
 const subscriptionWriteOperations = [
+  ...FINALIZED_TRANSACTION_OPERATIONS,
+  "GET /v1/subscriptions/{subscription_id}",
+  "GET /v1/subscriptions/plans",
   "POST /v1/subscriptions",
   "POST /v1/subscriptions/{subscription_id}/pause",
   "POST /v1/subscriptions/{subscription_id}/resume",
@@ -84,7 +91,8 @@ const mountView = async (
   session.$patch({
     connection: {
       toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
+      chainId: TAIRA_CHAIN_ID,
+      networkId: TAIRA_NETWORK_ID,
       assetDefinitionId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
       networkPrefix: 369,
     },
@@ -105,8 +113,16 @@ const mountView = async (
     inspection: {
       schema: "iroha.wallet.endpoint-inspection.v1",
       toriiUrl: "https://taira.sora.org",
-      expected: { chainId: "chain", networkPrefix: 369 },
-      observed: { chainId: "chain", networkPrefix: 369 },
+      expected: {
+        chainId: TAIRA_CHAIN_ID,
+        networkId: TAIRA_NETWORK_ID,
+        networkPrefix: 369,
+      },
+      observed: {
+        chainId: TAIRA_CHAIN_ID,
+        networkId: TAIRA_NETWORK_ID,
+        networkPrefix: 369,
+      },
       identityStatus: "matched",
       accessMode: "read-write",
       checkedAtMs: 1,
@@ -116,7 +132,8 @@ const mountView = async (
         message: "Endpoint identity matched.",
       },
       features: {
-        faucetClaim: feature(true),
+        accountRegistration: feature(true),
+        assetTransfers: feature(true),
         kaigiMeetings: feature(true),
         governanceWrites: feature(true),
         stakingWrites: feature(true),
@@ -126,8 +143,9 @@ const mountView = async (
           requiredOperations: subscriptionWriteOperations,
           missingOperations,
         },
-        soraCloudHfSharedLease: feature(true),
+        soraCloudLeases: feature(true),
         vpnSessions: feature(true),
+        irohaConnectSessions: feature(true),
       },
     },
   });
@@ -179,10 +197,7 @@ describe("SubscriptionHubView live capability gating", () => {
     });
 
     const wrapper = await mountView(true);
-    await wrapper
-      .findAll("button")
-      .find((button) => button.text() === "Subscribe to plan")
-      ?.trigger("click");
+    await wrapper.findAll(".ui-segmented-option")[1]!.trigger("click");
     await flushPromises();
     await wrapper.get("form").trigger("submit");
     await flushPromises();
@@ -251,7 +266,8 @@ describe("SubscriptionHubView live capability gating", () => {
 
     expect(reconcileSubscriptionMutation).toHaveBeenCalledWith({
       toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
+      chainId: TAIRA_CHAIN_ID,
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
       accountId: "alice@wonderland",
       subscriptionId,
@@ -416,5 +432,113 @@ describe("SubscriptionHubView live capability gating", () => {
     expect(
       useSubscriptionStore().records.map((record) => record.subscription_id),
     ).toEqual(["subscription-b"]);
+  });
+
+  it("progressively renders records and plans while preserving full totals and resetting context", async () => {
+    const records = Array.from({ length: 30 }, (_, index) =>
+      subscriptionRecord(`subscription-${String(index).padStart(2, "0")}`),
+    );
+    const plans = Array.from({ length: 30 }, (_, index) => ({
+      plan_id: `plan-${String(index).padStart(2, "0")}`,
+      plan: { provider: `provider-${index}` },
+    }));
+    vi.mocked(listSubscriptions).mockResolvedValue({
+      items: records,
+      total: records.length,
+    });
+    vi.mocked(listSubscriptionPlans).mockResolvedValue({
+      items: plans,
+      total: plans.length,
+    });
+
+    const wrapper = await mountView(true);
+
+    expect(
+      wrapper.findAll("#subscription-record-card-list .subscription-card"),
+    ).toHaveLength(24);
+    expect(wrapper.text()).toContain("30 total");
+    const loadMoreRecords = wrapper.get(
+      '[data-testid="load-more-subscriptions"]',
+    );
+    expect(loadMoreRecords.text()).toBe("Load more");
+    expect(loadMoreRecords.attributes("aria-controls")).toBe(
+      "subscription-record-card-list",
+    );
+
+    await loadMoreRecords.trigger("click");
+    expect(
+      wrapper.findAll("#subscription-record-card-list .subscription-card"),
+    ).toHaveLength(30);
+
+    useSubscriptionStore().$patch({
+      records: records.slice(0, 10),
+      total: 10,
+    } as any);
+    await flushPromises();
+    expect(
+      wrapper.findAll("#subscription-record-card-list .subscription-card"),
+    ).toHaveLength(10);
+    expect(
+      wrapper.find('[data-testid="load-more-subscriptions"]').exists(),
+    ).toBe(false);
+
+    useSubscriptionStore().$patch({
+      records,
+      total: records.length,
+    } as any);
+    await flushPromises();
+    expect(
+      wrapper.findAll("#subscription-record-card-list .subscription-card"),
+    ).toHaveLength(24);
+
+    await wrapper
+      .findAll("button")
+      .find((button) => button.text() === "Subscribe to plan")
+      ?.trigger("click");
+    await flushPromises();
+
+    expect(
+      wrapper.findAll("#subscription-plan-card-list .subscription-card"),
+    ).toHaveLength(24);
+    expect(wrapper.findAll("form select option")).toHaveLength(25);
+    const loadMorePlans = wrapper.get(
+      '[data-testid="load-more-subscription-plans"]',
+    );
+    expect(loadMorePlans.text()).toBe("Load more");
+    expect(loadMorePlans.attributes("aria-controls")).toBe(
+      "subscription-plan-card-list",
+    );
+    await loadMorePlans.trigger("click");
+    expect(
+      wrapper.findAll("#subscription-plan-card-list .subscription-card"),
+    ).toHaveLength(30);
+    expect(wrapper.findAll("form select option")).toHaveLength(31);
+
+    const session = useSessionStore();
+    session.$patch({
+      accounts: [
+        ...session.accounts,
+        {
+          displayName: "Bob",
+          domain: "wonderland",
+          accountId: "bob@wonderland",
+          publicKeyHex: "cd".repeat(32),
+          hasStoredSecret: true,
+          localOnly: false,
+        },
+      ],
+      activeAccountId: "bob@wonderland",
+    });
+    await flushPromises();
+    await flushPromises();
+
+    expect(
+      wrapper.findAll("#subscription-plan-card-list .subscription-card"),
+    ).toHaveLength(24);
+    await wrapper.findAll(".ui-segmented-option")[0]!.trigger("click");
+    await flushPromises();
+    expect(
+      wrapper.findAll("#subscription-record-card-list .subscription-card"),
+    ).toHaveLength(24);
   });
 });

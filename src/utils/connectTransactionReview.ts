@@ -1,142 +1,79 @@
 import { sha256 } from "@noble/hashes/sha256";
-import type {
-  ConnectTransactionInstructionKind,
-  ConnectTransactionInstructionReview,
-  ConnectTransactionReview,
-  ConnectTransactionReviewField,
-} from "../types/connectTransactionReview";
+import { z } from "zod";
+import type { ConnectTransactionReview } from "../types/connectTransactionReview";
 
-const MAX_INSTRUCTIONS = 64;
-// A registered bond may contain up to 400 cash flows, each shown separately.
-const MAX_FIELDS_PER_INSTRUCTION = 512;
-const MAX_TEXT = 4_096;
-/** The SDK execution-proof transaction bound; ordinary payloads are smaller. */
-export const CONNECT_TRANSACTION_REVIEW_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
-export const GAME_SETTLEMENT_WIRE_ID =
-  "iroha.instruction.v1::game::SettleGameSessionV1";
-const INSTRUCTION_KINDS = new Set<ConnectTransactionInstructionKind>([
-  "transfer",
-  "mint",
-  "burn",
-  "grant_permission",
-  "grant",
-  "settlement_atomic",
-  "settlement",
-  "escrow",
-  "repo",
-  "bond",
-  "game_settlement",
-  "unknown",
-  "undecoded",
-]);
+const decimal = z.string().regex(/^(?:0|[1-9]\d{0,19})$/u);
+const field = z
+  .object({
+    label: z.string().max(512),
+    value: z.string().max(512),
+  })
+  .strict();
+const instruction = z
+  .object({
+    index: z.number().int().min(1).max(64),
+    kind: z.enum([
+      "transfer",
+      "mint",
+      "burn",
+      "grant_permission",
+      "settlement_atomic",
+      "settlement",
+      "escrow",
+      "repo",
+      "bond",
+      "unknown",
+      "undecoded",
+    ]),
+    title: z.string().max(512),
+    fields: z.array(field).max(512),
+    json: z
+      .string()
+      .max(16 * 1024)
+      .nullable(),
+  })
+  .strict();
+const feePayment = z
+  .object({
+    payer: z.enum(["authority", "sponsor"]).nullable(),
+    sponsorProgram: z.string().max(512).nullable(),
+    gasLimit: decimal.nullable(),
+    chargeLimits: z
+      .array(
+        z
+          .object({
+            kind: z.enum(["nexus", "pipeline_gas"]).nullable(),
+            assetDefinitionId: z.string().max(512),
+            maxAmount: z.string().max(512),
+          })
+          .strict(),
+      )
+      .max(512),
+  })
+  .strict();
+const reviewSchema: z.ZodType<ConnectTransactionReview> = z
+  .object({
+    schema: z.literal("iroha.connect-transaction-review.v1"),
+    networkId: z.string().max(128),
+    authority: z.string().max(1024),
+    payloadHashHex: z.string().regex(/^[0-9a-f]{64}$/u),
+    payloadByteLength: z
+      .number()
+      .int()
+      .positive()
+      .max(512 * 1024),
+    creationTimeMs: decimal,
+    ttlMs: decimal.nullable(),
+    feePayment,
+    metadata: z.string().max(16 * 1024),
+    instructions: z.array(instruction).min(1).max(64),
+    warnings: z.array(z.string().max(1200)).max(64),
+  })
+  .strict();
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-};
-
-const hasExactKeys = (
-  value: Record<string, unknown>,
-  keys: readonly string[],
-): boolean => {
-  const actual = Object.keys(value).sort();
-  const expected = [...keys].sort();
-  return (
-    actual.length === expected.length &&
-    actual.every((key, index) => key === expected[index])
-  );
-};
-
-const isBoundedText = (value: unknown, maximum = MAX_TEXT): value is string =>
-  typeof value === "string" && value.length <= maximum;
-
-const isDecimal = (value: unknown): value is string =>
-  typeof value === "string" && /^(?:0|[1-9]\d{0,19})$/u.test(value);
-
-const isReviewField = (
-  value: unknown,
-): value is ConnectTransactionReviewField =>
-  isPlainRecord(value) &&
-  hasExactKeys(value, ["label", "value"]) &&
-  isBoundedText(value.label, 256) &&
-  isBoundedText(value.value);
-
-const isInstructionReview = (
-  value: unknown,
-): value is ConnectTransactionInstructionReview =>
-  isPlainRecord(value) &&
-  hasExactKeys(value, [
-    "index",
-    "wireId",
-    "kind",
-    "title",
-    "fields",
-    "json",
-    "warning",
-  ]) &&
-  Number.isSafeInteger(value.index) &&
-  (value.index as number) >= 1 &&
-  isBoundedText(value.wireId, 256) &&
-  INSTRUCTION_KINDS.has(value.kind as ConnectTransactionInstructionKind) &&
-  isBoundedText(value.title, 256) &&
-  Array.isArray(value.fields) &&
-  value.fields.length <= MAX_FIELDS_PER_INSTRUCTION &&
-  value.fields.every(isReviewField) &&
-  (value.json === null || isBoundedText(value.json)) &&
-  (value.warning === null || isBoundedText(value.warning, 1_024));
-
-/** Exact structural validation for reviews crossing a process boundary. */
 export const isConnectTransactionReview = (
   value: unknown,
-): value is ConnectTransactionReview =>
-  isPlainRecord(value) &&
-  hasExactKeys(value, [
-    "schema",
-    "networkId",
-    "authority",
-    "payloadHashHex",
-    "payloadByteLength",
-    "creationTimeMs",
-    "ttlMs",
-    "executable",
-    "instructions",
-    "warnings",
-  ]) &&
-  value.schema === "iroha.wallet.connect-transaction-review.v1" &&
-  isBoundedText(value.networkId, 128) &&
-  isBoundedText(value.authority, 1_024) &&
-  typeof value.payloadHashHex === "string" &&
-  /^[0-9a-f]{64}$/u.test(value.payloadHashHex) &&
-  Number.isSafeInteger(value.payloadByteLength) &&
-  (value.payloadByteLength as number) >= 1 &&
-  (value.payloadByteLength as number) <=
-    CONNECT_TRANSACTION_REVIEW_MAX_PAYLOAD_BYTES &&
-  isDecimal(value.creationTimeMs) &&
-  (value.ttlMs === null || isDecimal(value.ttlMs)) &&
-  (value.executable === "instructions" || value.executable === "batch") &&
-  Array.isArray(value.instructions) &&
-  value.instructions.length >= 1 &&
-  value.instructions.length <= MAX_INSTRUCTIONS &&
-  value.instructions.every(isInstructionReview) &&
-  Array.isArray(value.warnings) &&
-  value.warnings.length <= MAX_INSTRUCTIONS &&
-  value.warnings.every((warning) => isBoundedText(warning, 1_200));
-
-/**
- * The only review admitted through the execution-request frame corridor: one
- * dedicated native game settlement, decoded and bound by the SDK inspector.
- */
-export const isExecutionRequestTransactionReview = (
-  review: ConnectTransactionReview,
-): boolean =>
-  review.executable === "instructions" &&
-  review.instructions.length === 1 &&
-  review.instructions[0]!.kind === "game_settlement" &&
-  review.instructions[0]!.wireId === GAME_SETTLEMENT_WIRE_ID &&
-  review.instructions[0]!.warning === null;
+): value is ConnectTransactionReview => reviewSchema.safeParse(value).success;
 
 const canonicalJson = (value: unknown): string => {
   if (Array.isArray(value)) {
@@ -165,106 +102,64 @@ export const connectTransactionReviewDigestHex = (
     byte.toString(16).padStart(2, "0"),
   ).join("");
 
-/**
- * Plain-text lines for an approval surface. Every instruction is listed; no
- * instruction is summarized away.
- */
-export const formatConnectTransactionReviewLines = (
-  review: ConnectTransactionReview,
-): string[] => {
-  const lines = [
-    `Network: ${review.networkId}`,
-    `Signer: ${review.authority}`,
-    `Payload hash to sign: ${review.payloadHashHex}`,
-    `Payload: ${review.payloadByteLength} bytes, ${review.executable}, TTL ${review.ttlMs ?? "none"} ms`,
-    `Review digest: ${connectTransactionReviewDigestHex(review)}`,
-    `Instructions (${review.instructions.length}):`,
-  ];
-  for (const instruction of review.instructions) {
-    lines.push(
-      `${instruction.index}. ${instruction.title} [${instruction.wireId}]`,
-    );
-    for (const entry of instruction.fields) {
-      lines.push(`   ${entry.label}: ${entry.value}`);
-    }
-    if (instruction.kind === "unknown" && instruction.json) {
-      lines.push(`   JSON: ${instruction.json}`);
-    }
-    if (instruction.warning) {
-      lines.push(`   WARNING: ${instruction.warning}`);
-    }
-  }
-  return lines;
-};
-
-export interface ConnectTransactionReviewRow {
+interface ReviewRow {
   label: string;
   value: string;
   monospace?: boolean;
   warning?: boolean;
 }
 
-/** Modal rows: one per instruction, listing every rendered field. */
 export const connectTransactionReviewRows = (
   review: ConnectTransactionReview,
-): ConnectTransactionReviewRow[] => [
+): ReviewRow[] => [
   {
     label: "Payload hash to sign",
     value: review.payloadHashHex,
     monospace: true,
   },
   {
-    label: "Payload",
-    value: `${review.payloadByteLength} bytes · ${review.executable} · TTL ${review.ttlMs ?? "none"} ms`,
+    label: "Review digest",
+    value: connectTransactionReviewDigestHex(review),
+    monospace: true,
   },
-  ...review.instructions.flatMap((instruction) =>
-    instruction.kind === "game_settlement"
-      ? gameSettlementRows(instruction)
-      : [instructionRow(instruction)],
-  ),
-  ...review.warnings.map((warning) => ({
+  {
+    label: "Payload",
+    value: `${review.payloadByteLength} bytes · TTL ${review.ttlMs ?? "none"} ms`,
+  },
+  {
+    label: "Fee payer",
+    value:
+      review.feePayment.sponsorProgram ?? review.feePayment.payer ?? "none",
+  },
+  ...(review.feePayment.gasLimit === null
+    ? []
+    : [{ label: "Gas limit", value: review.feePayment.gasLimit }]),
+  ...review.feePayment.chargeLimits.map((limit) => ({
+    label: "Fee limit",
+    value: `${limit.maxAmount} ${limit.assetDefinitionId} (${limit.kind ?? "unspecified"})`,
+  })),
+  { label: "Metadata", value: review.metadata },
+  ...review.instructions.map((instruction) => ({
+    label: `${instruction.index}. ${instruction.title}`,
+    value: [
+      ...instruction.fields.map((entry) => `${entry.label}: ${entry.value}`),
+      ...(instruction.json &&
+      (instruction.kind === "unknown" || !instruction.fields.length)
+        ? [instruction.json]
+        : []),
+    ].join("\n"),
+    monospace: true,
+  })),
+  ...review.warnings.map((value) => ({
     label: "Warning",
-    value: warning,
+    value,
     warning: true,
   })),
 ];
 
-const MONOSPACE_GAME_SETTLEMENT_FIELDS = new Set([
-  "Game session",
-  "Execution profile",
-  "Outcome commitment",
-  "Manifest commitment",
-  "Admission commitment",
-  "Fee payer",
-  "Fee asset",
-]);
-
-/** A game settlement shows each bound field on its own row. */
-const gameSettlementRows = (
-  instruction: ConnectTransactionInstructionReview,
-): ConnectTransactionReviewRow[] => [
-  {
-    label: `${instruction.index}. ${instruction.title}`,
-    value: `Wire ID: ${instruction.wireId}`,
-    monospace: true,
-  },
-  ...instruction.fields.map((entry) => ({
-    label: entry.label,
-    value: entry.value,
-    monospace: MONOSPACE_GAME_SETTLEMENT_FIELDS.has(entry.label),
-  })),
-];
-
-const instructionRow = (
-  instruction: ConnectTransactionInstructionReview,
-): ConnectTransactionReviewRow => ({
-  label: `${instruction.index}. ${instruction.title}`,
-  value: [
-    ...instruction.fields.map((entry) => `${entry.label}: ${entry.value}`),
-    `Wire ID: ${instruction.wireId}`,
-    ...(instruction.kind === "unknown" && instruction.json
-      ? [`JSON: ${instruction.json}`]
-      : []),
-  ].join("\n"),
-  monospace: true,
-});
+export const formatConnectTransactionReviewLines = (
+  review: ConnectTransactionReview,
+): string[] =>
+  connectTransactionReviewRows(review).map(
+    (row) => `${row.label}: ${row.value}`,
+  );

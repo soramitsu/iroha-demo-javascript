@@ -1,177 +1,259 @@
 import { defineStore } from "pinia";
-
 import {
-  getSoraCloudHfSharedLeaseStatus,
-  getSoraCloudStatus,
+  getSoraCloudHfLeaseStatus,
+  joinSoraCloudHfLease,
+  leaveSoraCloudHfLease,
+  renewSoraCloudHfLease,
 } from "@/services/iroha";
 import type {
-  SoraCloudHfSharedLeaseStatusResponseView,
-  SoraCloudStatusResponseView,
+  SoraCloudHfLeaseStatusResponseView,
   SoraCloudStorageClassView,
+  TransactionSubmissionResult,
 } from "@/types/iroha";
-import type {
-  SoraCloudAvailability,
-  SoraCloudServiceSummary,
+import {
+  normalizeSoraCloudHfLeaseSelector,
+  SORACLOUD_HF_LEASE_CLIENT_CAPABILITIES,
+  SORACLOUD_STORAGE_KEY,
+  validateSoraCloudBaseFee,
+  validateSoraCloudLeaseAssetDefinitionId,
+  validateSoraCloudServiceName,
 } from "@/utils/soracloud";
 
-export const SORACLOUD_STORAGE_KEY = "iroha-demo:soracloud";
+export { SORACLOUD_STORAGE_KEY } from "@/utils/soracloud";
 
-type RefreshInput = {
+export interface SoraCloudHfLeaseReadInput {
   toriiUrl: string;
-  accountId?: string;
-};
-
-export type SoraCloudHfSharedLeaseStatusInput = RefreshInput & {
+  networkId: string;
+  networkPrefix: number;
+  accountId: string;
   repoId: string;
   revision: string;
   storageClass: SoraCloudStorageClassView;
   leaseTermMs: number;
-};
+}
 
-type SoraCloudState = {
+export interface SoraCloudHfLeaseWriteInput extends SoraCloudHfLeaseReadInput {
+  chainId: string;
+}
+
+export interface SoraCloudHfLeaseJoinInput extends SoraCloudHfLeaseWriteInput {
+  serviceName: string;
+  apartmentName: string | null;
+  leaseAssetDefinitionId: string;
+  baseFee: string;
+}
+
+export interface SoraCloudHfLeaseLeaveInput extends SoraCloudHfLeaseWriteInput {
+  serviceName: string | null;
+  apartmentName: string | null;
+}
+
+export type SoraCloudHfLeaseRenewInput = SoraCloudHfLeaseJoinInput;
+
+interface SoraCloudState {
   hydrated: boolean;
   loading: boolean;
-  hfSharedLeaseStatusLoading: boolean;
-  availability: SoraCloudAvailability;
-  status: SoraCloudStatusResponseView | null;
-  hfSharedLeaseStatus: SoraCloudHfSharedLeaseStatusResponseView | null;
-  services: SoraCloudServiceSummary[];
+  mutating: boolean;
+  contextKey: string;
+  status: SoraCloudHfLeaseStatusResponseView | null;
   error: string;
-  hfSharedLeaseStatusError: string;
-  lastUpdatedAtMs: number | null;
-  activeToriiUrl: string;
-  activeAccountId: string;
-  contextGeneration: number;
-  statusRequestGeneration: number;
-  hfSharedLeaseStatusRequestGeneration: number;
-};
+  mutationError: string;
+  lastMutation: TransactionSubmissionResult | null;
+  generation: number;
+}
 
-const defaultState = (): SoraCloudState => ({
+const initialState = (): SoraCloudState => ({
   hydrated: false,
   loading: false,
-  hfSharedLeaseStatusLoading: false,
-  availability: "unknown",
+  mutating: false,
+  contextKey: "",
   status: null,
-  hfSharedLeaseStatus: null,
-  services: [],
   error: "",
-  hfSharedLeaseStatusError: "",
-  lastUpdatedAtMs: null,
-  activeToriiUrl: "",
-  activeAccountId: "",
-  contextGeneration: 0,
-  statusRequestGeneration: 0,
-  hfSharedLeaseStatusRequestGeneration: 0,
+  mutationError: "",
+  lastMutation: null,
+  generation: 0,
 });
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error ?? "Unknown error");
+const messageFromError = (error: unknown, fallback: string): string =>
+  error instanceof Error && error.message.trim() ? error.message : fallback;
+
+const contextKeyFor = (input: SoraCloudHfLeaseReadInput): string =>
+  [
+    input.toriiUrl.trim(),
+    input.networkId.trim(),
+    String(input.networkPrefix),
+    input.accountId.trim(),
+    input.repoId.trim(),
+    input.revision.trim(),
+    input.storageClass,
+    String(input.leaseTermMs),
+  ].join("\u001f");
+
+const exactReadInput = (
+  input: SoraCloudHfLeaseReadInput,
+): SoraCloudHfLeaseReadInput => ({
+  toriiUrl: input.toriiUrl,
+  networkId: input.networkId,
+  networkPrefix: input.networkPrefix,
+  accountId: input.accountId,
+  repoId: input.repoId,
+  revision: input.revision,
+  storageClass: input.storageClass,
+  leaseTermMs: input.leaseTermMs,
+});
+
+const assertReadContext = (input: SoraCloudHfLeaseReadInput): void => {
+  if (!input.toriiUrl.trim()) {
+    throw new Error("Torii endpoint is required for SoraCloud.");
+  }
+  if (!input.networkId.trim()) {
+    throw new Error("NetworkId is required for SoraCloud.");
+  }
+  if (!Number.isInteger(input.networkPrefix)) {
+    throw new Error("Network prefix is required for SoraCloud.");
+  }
+  if (!input.accountId.trim()) {
+    throw new Error("A saved wallet account is required for SoraCloud.");
+  }
+  normalizeSoraCloudHfLeaseSelector({
+    repoId: input.repoId,
+    revision: input.revision,
+    storageClass: input.storageClass,
+    leaseTermMs: input.leaseTermMs,
+    accountId: input.accountId,
+  });
+};
+
+const assertWriteContext = (input: SoraCloudHfLeaseWriteInput): void => {
+  assertReadContext(input);
+  if (!input.chainId.trim()) {
+    throw new Error("Stable chainId is required for SoraCloud mutations.");
+  }
+};
+
+const assertJoinInput = (input: SoraCloudHfLeaseJoinInput): void => {
+  assertWriteContext(input);
+  if (!validateSoraCloudServiceName(input.serviceName)) {
+    throw new Error(
+      "Service name must use exact canonical Iroha Name spelling.",
+    );
+  }
+  if (
+    input.apartmentName !== null &&
+    !validateSoraCloudServiceName(input.apartmentName)
+  ) {
+    throw new Error(
+      "Apartment name must be null or use exact canonical Iroha Name spelling.",
+    );
+  }
+  if (!validateSoraCloudLeaseAssetDefinitionId(input.leaseAssetDefinitionId)) {
+    throw new Error(
+      "Lease asset definition must be a canonical Base58 asset definition ID.",
+    );
+  }
+  if (!validateSoraCloudBaseFee(input.baseFee)) {
+    throw new Error("Base fee must be a canonical positive Quantity string.");
+  }
+};
+
+const unavailableMutationError = (operation: "leave" | "renew"): Error =>
+  new Error(
+    `SoraCloud HF lease ${operation} is unavailable: ${SORACLOUD_HF_LEASE_CLIENT_CAPABILITIES.unavailableReason}`,
+  );
 
 export const useSoraCloudStore = defineStore("soracloud", {
-  state: defaultState,
+  state: initialState,
   actions: {
     hydrate() {
-      if (this.hydrated) return;
       localStorage.removeItem(SORACLOUD_STORAGE_KEY);
       this.hydrated = true;
     },
-    activateContext(toriiUrlRaw: string, accountIdRaw = "") {
-      const toriiUrl = toriiUrlRaw.trim();
-      const accountId = accountIdRaw.trim();
-      if (!toriiUrl) {
-        throw new Error("Torii endpoint is required for SoraCloud.");
-      }
-      if (
-        this.activeToriiUrl === toriiUrl &&
-        this.activeAccountId === accountId
-      ) {
+    clear() {
+      const hydrated = this.hydrated;
+      this.$patch({ ...initialState(), hydrated });
+    },
+    activateContext(input: SoraCloudHfLeaseReadInput) {
+      const nextKey = contextKeyFor(input);
+      if (nextKey === this.contextKey) {
         return;
       }
-      this.activeToriiUrl = toriiUrl;
-      this.activeAccountId = accountId;
-      this.contextGeneration += 1;
-      this.statusRequestGeneration += 1;
-      this.hfSharedLeaseStatusRequestGeneration += 1;
+      this.generation += 1;
+      this.contextKey = nextKey;
       this.loading = false;
-      this.hfSharedLeaseStatusLoading = false;
-      this.availability = "unknown";
+      this.mutating = false;
       this.status = null;
-      this.hfSharedLeaseStatus = null;
-      this.services = [];
       this.error = "";
-      this.hfSharedLeaseStatusError = "";
-      this.lastUpdatedAtMs = null;
+      this.mutationError = "";
+      this.lastMutation = null;
     },
-    clearHfSharedLeaseStatus() {
-      this.hfSharedLeaseStatusRequestGeneration += 1;
-      this.hfSharedLeaseStatusLoading = false;
-      this.hfSharedLeaseStatus = null;
-      this.hfSharedLeaseStatusError = "";
-    },
-    async refresh(input: RefreshInput) {
-      this.activateContext(input.toriiUrl, input.accountId);
-      const toriiUrl = input.toriiUrl.trim();
-      const contextGeneration = this.contextGeneration;
-      const requestGeneration = this.statusRequestGeneration + 1;
-      this.statusRequestGeneration = requestGeneration;
+    async refreshLeaseStatus(input: SoraCloudHfLeaseReadInput) {
+      assertReadContext(input);
+      this.activateContext(input);
+      const generation = this.generation + 1;
+      this.generation = generation;
       this.loading = true;
       this.error = "";
-      const ownsRequest = () =>
-        this.contextGeneration === contextGeneration &&
-        this.statusRequestGeneration === requestGeneration &&
-        this.activeToriiUrl === toriiUrl;
       try {
-        const status = await getSoraCloudStatus({ toriiUrl });
-        if (!ownsRequest()) return;
+        const status = await getSoraCloudHfLeaseStatus(exactReadInput(input));
+        if (generation !== this.generation) {
+          return null;
+        }
         this.status = status;
-        this.services = status.services;
-        this.availability = status.available ? "available" : "unavailable";
-        this.error = status.available ? "" : status.message || "";
-        this.lastUpdatedAtMs = Date.now();
+        return status;
       } catch (error) {
-        if (!ownsRequest()) return;
+        if (generation !== this.generation) {
+          return null;
+        }
         this.status = null;
-        this.services = [];
-        this.availability = "error";
-        this.error = errorMessage(error);
-        this.lastUpdatedAtMs = Date.now();
+        this.error = messageFromError(
+          error,
+          "Could not load the exact SoraCloud HF lease.",
+        );
+        return null;
       } finally {
-        if (ownsRequest()) {
+        if (generation === this.generation) {
           this.loading = false;
         }
       }
     },
-    async refreshHfSharedLeaseStatus(input: SoraCloudHfSharedLeaseStatusInput) {
-      this.activateContext(input.toriiUrl, input.accountId);
-      const toriiUrl = input.toriiUrl.trim();
-      const contextGeneration = this.contextGeneration;
-      const requestGeneration = this.hfSharedLeaseStatusRequestGeneration + 1;
-      this.hfSharedLeaseStatusRequestGeneration = requestGeneration;
-      this.hfSharedLeaseStatusLoading = true;
-      this.hfSharedLeaseStatusError = "";
-      const ownsRequest = () =>
-        this.contextGeneration === contextGeneration &&
-        this.hfSharedLeaseStatusRequestGeneration === requestGeneration &&
-        this.activeToriiUrl === toriiUrl;
+    async joinLease(input: SoraCloudHfLeaseJoinInput) {
+      assertJoinInput(input);
+      this.activateContext(input);
+      this.mutating = true;
+      this.mutationError = "";
+      this.lastMutation = null;
       try {
-        const status = await getSoraCloudHfSharedLeaseStatus({
-          ...input,
-          toriiUrl,
-        });
-        if (!ownsRequest()) return null;
-        this.hfSharedLeaseStatus = status;
-        return status;
+        const result = await joinSoraCloudHfLease(input);
+        this.lastMutation = result;
+        await this.refreshLeaseStatus(input);
+        return result;
       } catch (error) {
-        if (ownsRequest()) {
-          this.hfSharedLeaseStatus = null;
-          this.hfSharedLeaseStatusError = errorMessage(error);
-        }
+        this.mutationError = messageFromError(
+          error,
+          "SoraCloud HF lease join failed.",
+        );
         throw error;
       } finally {
-        if (ownsRequest()) {
-          this.hfSharedLeaseStatusLoading = false;
-        }
+        this.mutating = false;
       }
+    },
+    async leaveLease(input: SoraCloudHfLeaseLeaveInput) {
+      assertWriteContext(input);
+      if (!SORACLOUD_HF_LEASE_CLIENT_CAPABILITIES.leave) {
+        const error = unavailableMutationError("leave");
+        this.mutationError = error.message;
+        throw error;
+      }
+      return leaveSoraCloudHfLease(input);
+    },
+    async renewLease(input: SoraCloudHfLeaseRenewInput) {
+      assertJoinInput(input);
+      if (!SORACLOUD_HF_LEASE_CLIENT_CAPABILITIES.renew) {
+        const error = unavailableMutationError("renew");
+        this.mutationError = error.message;
+        throw error;
+      }
+      return renewSoraCloudHfLease(input);
     },
   },
 });

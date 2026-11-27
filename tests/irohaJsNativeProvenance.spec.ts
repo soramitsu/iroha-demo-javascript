@@ -18,14 +18,28 @@ import {
   hasRequiredPackagedIrohaJsNativeProvenance,
   isProcessDefinitelyAbsent,
   materializeRequiredPackagedIrohaJsNativeSnapshot,
+  REVIEWED_IROHA_SOURCE_GIT_REVISION,
   releaseMaterializedPackagedIrohaJsNativeSnapshot,
 } from "../electron/irohaJsNativeProvenance";
 import { resolveIrohaJsNativeDir } from "../electron/irohaJsNativeDir";
 
-const SOURCE_GIT_REVISION = "1bcb05eb208d8bda1610789d827a7ed97e66e56c";
+const SOURCE_GIT_REVISION = REVIEWED_IROHA_SOURCE_GIT_REVISION;
 const SOURCE_TREE_SHA256 = "c".repeat(64);
 const NATIVE_FILENAME = "iroha_js_host.node";
 const MANIFEST_FILENAME = "iroha_js_host.checksums.json";
+const MACOS_BUILD = {
+  sdk_root:
+    "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+  sdk_version: "27.2",
+  sdk_settings_sha256: "b".repeat(64),
+  deployment_target: "12.0",
+  clang_path:
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
+  clang_version: "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+  linker_path:
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+  linker_version: "@(#)PROGRAM:ld PROJECT:ld-27106.1",
+};
 
 const MACH_SIGNATURE_OFFSET = 120;
 const MACH_LINKEDIT_COMMAND_OFFSET = 32;
@@ -40,19 +54,6 @@ const PE_CERTIFICATE_DIRECTORY_OFFSET = PE_OPTIONAL_OFFSET + 112 + 4 * 8;
 
 const sha256 = (bytes: Buffer): string =>
   createHash("sha256").update(bytes).digest("hex");
-
-const macosBuildIdentity = () => ({
-  sdk_root: "/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk",
-  sdk_version: "26.5",
-  sdk_settings_sha256: "d".repeat(64),
-  deployment_target: "13.0",
-  clang_path:
-    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-  clang_version: "Apple clang version 21.0.0 (clang-2100.3.34.2)",
-  linker_path:
-    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
-  linker_version: "@(#)PROGRAM:ld PROJECT:ld-27037.1",
-});
 
 const canonicalManifest = (
   platformKey: string,
@@ -71,6 +72,9 @@ const canonicalManifest = (
             source_git_revision: SOURCE_GIT_REVISION,
             source_tree_clean: true,
             source_tree_sha256: SOURCE_TREE_SHA256,
+            ...(platformKey.startsWith("darwin-")
+              ? { macos_build: MACOS_BUILD }
+              : {}),
             ...platformFields,
           },
         },
@@ -312,6 +316,22 @@ describe("packaged Iroha native provenance fixtures", () => {
     expect(checkFixture("linux-x64", nativeBytes, manifestBytes)).toBe(true);
   });
 
+  it("rejects retired v3 provenance and macOS identity on Linux", () => {
+    const nativeBytes = Buffer.from("reviewed-linux-native", "utf8");
+    for (const fields of [
+      { build_provenance_version: 3 },
+      { macos_build: MACOS_BUILD },
+    ]) {
+      expect(
+        checkFixture(
+          "linux-x64",
+          nativeBytes,
+          canonicalManifest("linux-x64", sha256(nativeBytes), fields),
+        ),
+      ).toBe(false);
+    }
+  });
+
   it("rejects malformed common field types even when the raw SHA-256 matches", () => {
     const nativeBytes = Buffer.from("reviewed-linux-native", "utf8");
     const manifestBytes = Buffer.from(
@@ -348,7 +368,6 @@ describe("packaged Iroha native provenance fixtures", () => {
       platformField: unknown = signingIndependentSha256,
     ): Buffer =>
       canonicalManifest("darwin-arm64", nativeSha256, {
-        macos_build: macosBuildIdentity(),
         mach_o_signing_independent_sha256: platformField,
       });
 
@@ -356,6 +375,42 @@ describe("packaged Iroha native provenance fixtures", () => {
       expect(checkFixture("darwin-arm64", reviewedMachO, manifestFor())).toBe(
         true,
       );
+    });
+
+    it.each([
+      ["missing", undefined],
+      ["incomplete", {}],
+      ["unknown field", { ...MACOS_BUILD, unexpected: true }],
+      ["relative SDK path", { ...MACOS_BUILD, sdk_root: "SDKs/MacOSX.sdk" }],
+      [
+        "noncanonical linker path",
+        { ...MACOS_BUILD, linker_path: "/usr/../bin/ld" },
+      ],
+      ["invalid SDK version", { ...MACOS_BUILD, sdk_version: "27" }],
+      [
+        "invalid SDK settings hash",
+        { ...MACOS_BUILD, sdk_settings_sha256: "invalid" },
+      ],
+      [
+        "invalid deployment target",
+        { ...MACOS_BUILD, deployment_target: "12" },
+      ],
+      [
+        "non-Apple compiler",
+        { ...MACOS_BUILD, clang_version: "clang version 21.0.0" },
+      ],
+      ["invalid linker", { ...MACOS_BUILD, linker_version: "ld 27106.1" }],
+    ])("rejects %s macOS build identity", (_label, macosBuild) => {
+      expect(
+        checkFixture(
+          "darwin-arm64",
+          reviewedMachO,
+          canonicalManifest("darwin-arm64", sha256(reviewedMachO), {
+            macos_build: macosBuild,
+            mach_o_signing_independent_sha256: signingIndependentSha256,
+          }),
+        ),
+      ).toBe(false);
     });
 
     it("rejects a malformed signing-independent hash type even when the raw SHA-256 matches", () => {
@@ -366,37 +421,6 @@ describe("packaged Iroha native provenance fixtures", () => {
           manifestFor(sha256(reviewedMachO), 42),
         ),
       ).toBe(false);
-    });
-
-    it("rejects missing, malformed, or extra macOS build identity fields", () => {
-      const validManifest = JSON.parse(manifestFor().toString("utf8")) as {
-        entries: { "darwin-arm64": Record<string, unknown> };
-      };
-      const invalidIdentities = [
-        undefined,
-        { ...macosBuildIdentity(), sdk_version: "26" },
-        { ...macosBuildIdentity(), deployment_target: "13" },
-        { ...macosBuildIdentity(), sdk_root: "/tmp/../bad.sdk" },
-        { ...macosBuildIdentity(), extra: true },
-      ];
-      for (const macosBuild of invalidIdentities) {
-        const manifest = structuredClone(validManifest);
-        if (macosBuild === undefined) {
-          Reflect.deleteProperty(
-            manifest.entries["darwin-arm64"],
-            "macos_build",
-          );
-        } else {
-          manifest.entries["darwin-arm64"].macos_build = macosBuild;
-        }
-        expect(
-          checkFixture(
-            "darwin-arm64",
-            reviewedMachO,
-            Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, "utf8"),
-          ),
-        ).toBe(false);
-      }
     });
 
     it("rejects an inconsistent signing-independent hash even when the raw SHA-256 matches", () => {
@@ -450,7 +474,6 @@ describe("packaged Iroha native provenance fixtures", () => {
         "darwin-x64",
         sha256(reviewedX64MachO),
         {
-          macos_build: macosBuildIdentity(),
           mach_o_signing_independent_sha256:
             machOSigningIndependentSha256(reviewedX64MachO),
         },

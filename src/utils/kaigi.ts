@@ -1,5 +1,3 @@
-import { parseJsonWithoutDuplicateObjectKeys } from "./json";
-
 export type KaigiSignalKind = "offer" | "answer";
 
 export type KaigiSignalDescription = {
@@ -18,7 +16,15 @@ export type KaigiSignalEnvelope = {
   createdAtMs: number;
 };
 
-export type ParsedKaigiSignalInput = KaigiSignalEnvelope;
+export type ParsedKaigiSignalInput = {
+  kind: KaigiSignalKind;
+  roomId?: string;
+  participantId?: string;
+  participantName?: string;
+  walletIdentity?: string;
+  description: KaigiSignalDescription;
+  createdAtMs?: number;
+};
 
 type BuildKaigiSignalEnvelopeInput = {
   kind: KaigiSignalKind;
@@ -34,60 +40,28 @@ type KaigiRemoteTrackEventInput = Pick<RTCTrackEvent, "streams" | "track">;
 
 const trimString = (value: unknown): string => String(value ?? "").trim();
 
-const MAX_PACKET_CHARACTERS = 1_048_576;
-const MAX_SDP_CHARACTERS = 524_288;
-const MAX_ROOM_ID_CHARACTERS = 512;
-const MAX_PARTICIPANT_ID_CHARACTERS = 128;
-const MAX_PARTICIPANT_NAME_CHARACTERS = 256;
-const MAX_WALLET_IDENTITY_CHARACTERS = 512;
+const isKaigiSignalKind = (value: unknown): value is KaigiSignalKind =>
+  value === "offer" || value === "answer";
 
-const hasAsciiControlCharacter = (value: string): boolean =>
-  Array.from(value).some((character) => {
-    const codePoint = character.codePointAt(0) ?? 0;
-    return codePoint <= 0x1f || codePoint === 0x7f;
-  });
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" &&
-  value !== null &&
-  !Array.isArray(value) &&
-  Object.getPrototypeOf(value) === Object.prototype;
-
-const assertExactKeys = (
+const hasExactKeys = (
   value: Record<string, unknown>,
   required: readonly string[],
-  optional: readonly string[],
-  label: string,
-) => {
+  optional: readonly string[] = [],
+): boolean => {
+  const keys = Object.keys(value);
   const allowed = new Set([...required, ...optional]);
-  const unknown = Object.keys(value).filter((key) => !allowed.has(key));
-  const missing = required.filter(
-    (key) => !Object.prototype.hasOwnProperty.call(value, key),
+  return (
+    required.every((key) => Object.prototype.hasOwnProperty.call(value, key)) &&
+    keys.every((key) => allowed.has(key))
   );
-  if (unknown.length > 0 || missing.length > 0) {
-    throw new Error(`${label} has an invalid shape.`);
-  }
 };
 
-const readCanonicalText = (
-  value: unknown,
-  label: string,
-  maxLength: number,
-): string => {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > maxLength ||
-    value !== value.trim() ||
-    hasAsciiControlCharacter(value)
-  ) {
-    throw new Error(`${label} is invalid.`);
+const requireCanonicalString = (value: unknown, label: string): string => {
+  if (typeof value !== "string" || !value || value.trim() !== value) {
+    throw new Error(`${label} must be a non-empty canonical string.`);
   }
   return value;
 };
-
-const isKaigiSignalKind = (value: unknown): value is KaigiSignalKind =>
-  value === "offer" || value === "answer";
 
 export const normalizeKaigiParticipantId = (raw: string): string => {
   const source = trimString(raw);
@@ -129,23 +103,11 @@ export const buildKaigiSignalEnvelope = (
   const descriptionSdp = String(input.description.sdp ?? "");
   const createdAtMs = input.createdAtMs ?? Date.now();
 
-  if (!roomId || roomId.length > MAX_ROOM_ID_CHARACTERS) {
+  if (!roomId) {
     throw new Error("Kaigi room ID is required.");
   }
-  if (
-    input.participantId.length > MAX_PARTICIPANT_ID_CHARACTERS ||
-    participantId.length > MAX_PARTICIPANT_ID_CHARACTERS
-  ) {
-    throw new Error("Kaigi participant ID is invalid.");
-  }
-  if (
-    !participantName ||
-    participantName.length > MAX_PARTICIPANT_NAME_CHARACTERS
-  ) {
+  if (!participantName) {
     throw new Error("Kaigi participant name is required.");
-  }
-  if (walletIdentity.length > MAX_WALLET_IDENTITY_CHARACTERS) {
-    throw new Error("Kaigi wallet identity is invalid.");
   }
   if (!isKaigiSignalKind(input.kind)) {
     throw new Error("Kaigi packet kind must be offer or answer.");
@@ -156,10 +118,7 @@ export const buildKaigiSignalEnvelope = (
   if (descriptionType !== input.kind) {
     throw new Error("Kaigi packet kind must match the session description.");
   }
-  if (
-    !trimString(descriptionSdp) ||
-    descriptionSdp.length > MAX_SDP_CHARACTERS
-  ) {
+  if (!trimString(descriptionSdp)) {
     throw new Error("Kaigi session description is missing SDP.");
   }
   if (!Number.isSafeInteger(createdAtMs) || createdAtMs <= 0) {
@@ -186,97 +145,87 @@ export const stringifyKaigiSignalEnvelope = (
 ): string => JSON.stringify(envelope, null, 2);
 
 export const parseKaigiSignalEnvelope = (raw: string): KaigiSignalEnvelope => {
-  if (typeof raw !== "string" || raw.length > MAX_PACKET_CHARACTERS) {
-    throw new Error("Kaigi packet is invalid.");
-  }
-
   let parsed: unknown;
   try {
-    parsed = parseJsonWithoutDuplicateObjectKeys(raw, "Kaigi packet");
+    parsed = JSON.parse(raw);
   } catch (_error) {
     throw new Error("Kaigi packet is invalid.");
   }
-  if (!isPlainRecord(parsed)) {
-    throw new Error("Kaigi packet is invalid.");
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    !hasExactKeys(
+      parsed as Record<string, unknown>,
+      [
+        "schema",
+        "kind",
+        "roomId",
+        "participantId",
+        "participantName",
+        "description",
+        "createdAtMs",
+      ],
+      ["walletIdentity"],
+    )
+  ) {
+    throw new Error("Kaigi packet does not match the current schema.");
   }
-  assertExactKeys(
-    parsed,
-    [
-      "schema",
-      "kind",
-      "roomId",
-      "participantId",
-      "participantName",
-      "description",
-      "createdAtMs",
-    ],
-    ["walletIdentity"],
-    "Kaigi packet",
-  );
+  const record = parsed as Record<string, unknown>;
+  const kind = record.kind;
+  const description = record.description;
 
-  const kind = parsed.kind;
-  const description = parsed.description;
-
-  if (parsed.schema !== "kaigi-manual-signal/v1") {
+  if (record.schema !== "kaigi-manual-signal/v1") {
     throw new Error("Unsupported Kaigi packet schema.");
   }
   if (!isKaigiSignalKind(kind)) {
     throw new Error("Kaigi packet kind must be offer or answer.");
   }
-  if (!isPlainRecord(description)) {
+  if (
+    !description ||
+    typeof description !== "object" ||
+    Array.isArray(description) ||
+    !hasExactKeys(description as Record<string, unknown>, ["type", "sdp"])
+  ) {
     throw new Error("Kaigi packet description is invalid.");
   }
-  assertExactKeys(description, ["type", "sdp"], [], "Kaigi packet description");
-  if (!isKaigiSignalKind(description.type)) {
+  const descriptionRecord = description as Record<string, unknown>;
+  if (!isKaigiSignalKind(descriptionRecord.type)) {
     throw new Error("Kaigi packet description is invalid.");
   }
-  if (description.type !== kind) {
+  if (descriptionRecord.type !== kind) {
     throw new Error("Kaigi packet kind must match the session description.");
   }
 
-  const roomId = readCanonicalText(
-    parsed.roomId,
-    "Kaigi packet room ID",
-    MAX_ROOM_ID_CHARACTERS,
-  );
-  const participantName = readCanonicalText(
-    parsed.participantName,
+  const roomId = requireCanonicalString(record.roomId, "Kaigi packet room ID");
+  const participantName = requireCanonicalString(
+    record.participantName,
     "Kaigi packet participant name",
-    MAX_PARTICIPANT_NAME_CHARACTERS,
   );
-  const participantId = readCanonicalText(
-    parsed.participantId,
+  const participantId = requireCanonicalString(
+    record.participantId,
     "Kaigi packet participant ID",
-    MAX_PARTICIPANT_ID_CHARACTERS,
   );
   if (normalizeKaigiParticipantId(participantId) !== participantId) {
-    throw new Error("Kaigi packet participant ID is invalid.");
+    throw new Error("Kaigi packet participant ID is not canonical.");
   }
   if (
-    typeof description.sdp !== "string" ||
-    description.sdp.trim().length === 0 ||
-    description.sdp.length > MAX_SDP_CHARACTERS
+    typeof descriptionRecord.sdp !== "string" ||
+    !trimString(descriptionRecord.sdp)
   ) {
     throw new Error("Kaigi packet SDP is required.");
   }
-  const createdAtMs = parsed.createdAtMs;
-  if (
-    typeof createdAtMs !== "number" ||
-    !Number.isSafeInteger(createdAtMs) ||
-    createdAtMs <= 0
-  ) {
+  const createdAtMs = record.createdAtMs;
+  if (!Number.isSafeInteger(createdAtMs) || Number(createdAtMs) <= 0) {
     throw new Error("Kaigi packet creation time is invalid.");
   }
-  const walletIdentity = Object.prototype.hasOwnProperty.call(
-    parsed,
-    "walletIdentity",
-  )
-    ? readCanonicalText(
-        parsed.walletIdentity,
-        "Kaigi packet wallet identity",
-        MAX_WALLET_IDENTITY_CHARACTERS,
-      )
-    : undefined;
+  let walletIdentity: string | undefined;
+  if (Object.prototype.hasOwnProperty.call(record, "walletIdentity")) {
+    walletIdentity = requireCanonicalString(
+      record.walletIdentity,
+      "Kaigi packet wallet identity",
+    );
+  }
 
   return {
     schema: "kaigi-manual-signal/v1",
@@ -286,10 +235,10 @@ export const parseKaigiSignalEnvelope = (raw: string): KaigiSignalEnvelope => {
     participantName,
     ...(walletIdentity === undefined ? {} : { walletIdentity }),
     description: {
-      type: description.type,
-      sdp: description.sdp,
+      type: descriptionRecord.type,
+      sdp: descriptionRecord.sdp,
     },
-    createdAtMs,
+    createdAtMs: Number(createdAtMs),
   };
 };
 
@@ -297,11 +246,22 @@ export const parseKaigiSignalInput = (
   raw: string,
   expectedKind?: KaigiSignalKind,
 ): ParsedKaigiSignalInput => {
-  const packet = parseKaigiSignalEnvelope(raw);
-  if (expectedKind && packet.kind !== expectedKind) {
-    throw new Error(`Kaigi packet kind must be ${expectedKind}.`);
+  const envelope = parseKaigiSignalEnvelope(raw);
+  if (expectedKind && envelope.kind !== expectedKind) {
+    throw new Error("Kaigi packet kind does not match the requested action.");
   }
-  return packet;
+
+  return {
+    kind: envelope.kind,
+    roomId: envelope.roomId,
+    participantId: envelope.participantId,
+    participantName: envelope.participantName,
+    ...(envelope.walletIdentity
+      ? { walletIdentity: envelope.walletIdentity }
+      : {}),
+    createdAtMs: envelope.createdAtMs,
+    description: envelope.description,
+  };
 };
 
 export const mergeKaigiRemoteTrackIntoStream = (

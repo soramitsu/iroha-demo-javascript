@@ -8,24 +8,91 @@ import {
 import { dirname, join } from "node:path";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import {
-  TAIRA_CHAIN_ID,
   TAIRA_TORII_URL,
-  isTairaTestnetEndpoint,
+  TAIRA_NETWORK_PREFIX,
 } from "../src/utils/firstReleaseNetworkIdentity";
-import {
-  NETWORK_IDENTITY_PIN_SCHEMA,
-  isNetworkIdentityPin,
-  pinMatchesIdentity,
-  type NetworkIdentityPin,
-  type ObservedNetworkIdentity,
-} from "../src/utils/networkIdentity";
+import { normalizeNetworkIdLiteral } from "../src/utils/networkId";
+import { parseStrictJson } from "./secureBoundedJson";
 
-/** IPC channels served by the main process. */
-export const NETWORK_IDENTITY_PIN_READ_CHANNEL = "network-identity:read-pin-v1";
-export const NETWORK_IDENTITY_PIN_FIRST_USE_CHANNEL =
-  "network-identity:pin-first-use-v1";
-export const NETWORK_IDENTITY_CONFIRM_CHANGE_CHANNEL =
-  "network-identity:confirm-change-v1";
+const NETWORK_IDENTITY_PIN_SCHEMA = "iroha.wallet.network-identity-pin.v1";
+type ObservedNetworkIdentity = { networkId: string; networkPrefix: number };
+export type NetworkIdentityPin = {
+  schema: typeof NETWORK_IDENTITY_PIN_SCHEMA;
+  toriiUrl: string;
+  networkId: string;
+  networkPrefix: number;
+  confirmedAtMs: number;
+  /** Official TAIRA resets follow the current verified identity automatically. */
+  confirmation: "first-use" | "user-confirmed" | "testnet-current";
+};
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+const normalizeNetworkPrefixValue = (
+  value: unknown,
+  label = "network prefix",
+): number => {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 0 ||
+    value > 16383
+  ) {
+    throw new Error(`${label} must be an integer between 0 and 16383.`);
+  }
+  return value;
+};
+
+export const isNetworkIdentityPin = (
+  value: unknown,
+): value is NetworkIdentityPin => {
+  const record = asRecord(value);
+  if (!record) return false;
+  const keys = Object.keys(record).sort();
+  const expected = [
+    "confirmation",
+    "confirmedAtMs",
+    "networkId",
+    "networkPrefix",
+    "schema",
+    "toriiUrl",
+  ];
+  if (
+    keys.length !== expected.length ||
+    keys.some((key, index) => key !== expected[index])
+  ) {
+    return false;
+  }
+  try {
+    return (
+      record.schema === NETWORK_IDENTITY_PIN_SCHEMA &&
+      typeof record.toriiUrl === "string" &&
+      normalizeEndpointUrl(record.toriiUrl) === record.toriiUrl &&
+      normalizeNetworkIdLiteral(record.networkId) === record.networkId &&
+      normalizeNetworkPrefixValue(record.networkPrefix) ===
+        record.networkPrefix &&
+      typeof record.confirmedAtMs === "number" &&
+      Number.isSafeInteger(record.confirmedAtMs) &&
+      record.confirmedAtMs >= 0 &&
+      (record.confirmation === "first-use" ||
+        record.confirmation === "user-confirmed" ||
+        record.confirmation === "testnet-current")
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const pinMatchesIdentity = (
+  pin: Pick<NetworkIdentityPin, "networkId" | "networkPrefix">,
+  identity: Pick<ObservedNetworkIdentity, "networkId" | "networkPrefix">,
+): boolean =>
+  pin.networkId === identity.networkId &&
+  pin.networkPrefix === identity.networkPrefix;
 
 const STORE_SCHEMA = "iroha.wallet.network-identity-pins.v1";
 const MAX_PINNED_ENDPOINTS = 64;
@@ -74,7 +141,8 @@ export class NetworkIdentityPinStore {
     if (existing) {
       if (
         pinMatchesIdentity(existing, identity) ||
-        !isTairaTestnetEndpoint(toriiUrl, identity.networkPrefix) ||
+        toriiUrl !== TAIRA_TORII_URL ||
+        identity.networkPrefix !== TAIRA_NETWORK_PREFIX ||
         existing.networkPrefix !== identity.networkPrefix
       ) {
         return existing;
@@ -106,7 +174,9 @@ export class NetworkIdentityPinStore {
     const toriiUrl = normalizeEndpointUrl(toriiUrlInput);
     const store = this.#load();
     const existing = store.pins.find((pin) => pin.toriiUrl === toriiUrl);
-    if (existing && pinMatchesIdentity(existing, identity)) {
+    if (!existing)
+      throw new Error("The endpoint has no existing pin to replace.");
+    if (pinMatchesIdentity(existing, identity)) {
       return existing;
     }
     const pin = this.#buildPin(toriiUrl, identity, "user-confirmed");
@@ -151,7 +221,7 @@ export class NetworkIdentityPinStore {
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(raw);
+      parsed = parseStrictJson(raw, "Network identity pins");
     } catch {
       throw new Error("Network identity pin store is not valid JSON.");
     }
@@ -178,6 +248,9 @@ export class NetworkIdentityPinStore {
 
   #save(store: StoreFile) {
     const serialized = `${JSON.stringify(store, null, 2)}\n`;
+    if (Buffer.byteLength(serialized, "utf8") > MAX_STORE_BYTES) {
+      throw new Error("Network identity pin store exceeds its size limit.");
+    }
     mkdirSync(dirname(this.#filePath), { recursive: true, mode: 0o700 });
     const temporaryPath = `${this.#filePath}.${process.pid}.tmp`;
     try {
@@ -188,53 +261,3 @@ export class NetworkIdentityPinStore {
     }
   }
 }
-
-/**
- * Resolve the pinned NetworkId for main-process signers (VPN canonical auth).
- * The endpoint must currently report the pinned identity through both public
- * sources. Official TAIRA resets are accepted automatically; other changed
- * identities require confirmation.
- */
-export const resolvePinnedNetworkIdInMain = async (
-  store: NetworkIdentityPinStore,
-  input: { toriiUrl: string; chainId: string; networkPrefix: number },
-  discover: (
-    toriiUrl: string,
-  ) => Promise<
-    | { status: "verified"; identity: ObservedNetworkIdentity }
-    | { status: "conflicting" | "incomplete" | "unreachable"; detail: string }
-  >,
-): Promise<string> => {
-  const toriiUrl = normalizeEndpointUrl(input.toriiUrl);
-  if (toriiUrl === TAIRA_TORII_URL && input.chainId !== TAIRA_CHAIN_ID) {
-    throw new Error(
-      "The configured chain ID does not match the TAIRA testnet.",
-    );
-  }
-  if (
-    toriiUrl === TAIRA_TORII_URL &&
-    !isTairaTestnetEndpoint(toriiUrl, input.networkPrefix)
-  ) {
-    throw new Error(
-      "The configured network prefix does not match the TAIRA testnet.",
-    );
-  }
-  const discovery = await discover(toriiUrl);
-  if (discovery.status !== "verified") {
-    throw new Error(
-      `Endpoint network identity is not verified: ${discovery.detail}`,
-    );
-  }
-  if (discovery.identity.networkPrefix !== input.networkPrefix) {
-    throw new Error(
-      `Endpoint network prefix ${discovery.identity.networkPrefix} differs from the configured prefix ${input.networkPrefix}.`,
-    );
-  }
-  const pin = store.pinFirstUse(toriiUrl, discovery.identity);
-  if (!pinMatchesIdentity(pin, discovery.identity)) {
-    throw new Error(
-      `This endpoint now reports network ${discovery.identity.networkId}, but this wallet trusted ${pin.networkId}. Confirm the new network identity in Settings first.`,
-    );
-  }
-  return pin.networkId;
-};

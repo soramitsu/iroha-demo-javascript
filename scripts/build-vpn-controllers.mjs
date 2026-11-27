@@ -11,6 +11,9 @@ import process from "node:process";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const irohaRoot = resolve(repoRoot, "../iroha");
+const cargoTargetDirectory = resolve(
+  process.env.CARGO_TARGET_DIR ?? join(repoRoot, "dist-native/cargo"),
+);
 const distRoot = resolve(repoRoot, "dist-native", "vpn");
 const macDistTarget = "darwin";
 const macHelperAppName = "SoraVpnController.app";
@@ -329,12 +332,29 @@ const assertMacSystemExtensionEntitlements = (targetPath) =>
 const assertMacPacketTunnelProviderMode = (targetPath, label, expectedValue) =>
   assertRequiredEntitlements(targetPath, label, [expectedValue]);
 
+const buildVpnControllerBinary = () => {
+  run(
+    "cargo",
+    [
+      "build",
+      "--locked",
+      "--release",
+      "--target-dir",
+      cargoTargetDirectory,
+      "-p",
+      "sora-vpn-helper",
+    ],
+    {
+      cwd: irohaRoot,
+      env: { NORITO_SKIP_BINDINGS_SYNC: "1" },
+    },
+  );
+  return join(cargoTargetDirectory, "release", "sora-vpn-controller");
+};
+
 const buildLinuxController = () => {
-  run("cargo", ["build", "--release", "-p", "sora-vpn-helper"], {
-    cwd: irohaRoot,
-  });
   copyBuiltBinary(
-    join(irohaRoot, "target", "release", "sora-vpn-controller"),
+    buildVpnControllerBinary(),
     join(distRoot, "linux", "sora-vpn-controller"),
   );
 };
@@ -381,16 +401,6 @@ const buildMacControllerApp = (signing) => {
     "Release",
     macHelperAppName,
   );
-};
-
-const buildMacPacketEngine = () => {
-  run("cargo", ["build", "--release", "-p", "sora-vpn-helper"], {
-    cwd: irohaRoot,
-    env: {
-      NORITO_SKIP_BINDINGS_SYNC: "1",
-    },
-  });
-  return join(irohaRoot, "target", "release", "sora-vpn-controller");
 };
 
 const buildMacPacketTunnelExtension = (signing) => {
@@ -545,7 +555,7 @@ if (platform === "linux") {
   const macConfig = resolveMacBundleConfig();
   const signing = resolveMacSigningConfig(macConfig);
   const builtControllerApp = buildMacControllerApp(signing);
-  const builtPacketEngine = buildMacPacketEngine();
+  const builtPacketEngine = buildVpnControllerBinary();
   const builtPacketTunnel = buildMacPacketTunnelExtension(signing);
   stageMacControllerApp({
     builtApp: builtControllerApp,

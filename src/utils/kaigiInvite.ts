@@ -1,35 +1,42 @@
 export const KAIGI_MEETING_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const KAIGI_INVITE_SECRET_BYTES = 24;
 export const KAIGI_INVITE_SECRET_BASE64URL_LENGTH = 32;
-const KAIGI_DOMAIN_LABEL_MAX_LENGTH = 63;
-const KAIGI_CALL_NAME_MAX_UTF8_BYTES = 255;
-const KAIGI_INVITE_MAX_LENGTH = 1_024;
+
+export const KAIGI_MEETING_PRIVACY = "transparent" as const;
+export const KAIGI_PEER_IDENTITY_REVEAL = "RevealAfterJoin" as const;
+
+export type KaigiMeetingPrivacy = typeof KAIGI_MEETING_PRIVACY;
+export type KaigiPeerIdentityReveal = typeof KAIGI_PEER_IDENTITY_REVEAL;
 
 export type KaigiInvite = {
   callId: string;
   inviteSecretBase64Url: string;
+  privacyMode: KaigiMeetingPrivacy;
+  peerIdentityReveal: KaigiPeerIdentityReveal;
+};
+
+export const requireCurrentKaigiMeetingProfile = (input: {
+  privacyMode: unknown;
+  peerIdentityReveal: unknown;
+}): {
+  privacyMode: KaigiMeetingPrivacy;
+  peerIdentityReveal: KaigiPeerIdentityReveal;
+} => {
+  if (
+    input.privacyMode !== KAIGI_MEETING_PRIVACY ||
+    input.peerIdentityReveal !== KAIGI_PEER_IDENTITY_REVEAL
+  ) {
+    throw new Error(
+      "Kaigi invite must use the transparent RevealAfterJoin meeting profile.",
+    );
+  }
+  return {
+    privacyMode: KAIGI_MEETING_PRIVACY,
+    peerIdentityReveal: KAIGI_PEER_IDENTITY_REVEAL,
+  };
 };
 
 const canonicalDomainLabelPattern = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/;
-const forbiddenKaigiNamePattern =
-  /[\p{Cc}\p{White_Space}@#$\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
-const utf8Encoder = new TextEncoder();
-
-const hasUnpairedSurrogate = (value: string): boolean => {
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (next < 0xdc00 || next > 0xdfff) {
-        return true;
-      }
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return true;
-    }
-  }
-  return false;
-};
 
 const requireExactString = (value: unknown, label: string): string => {
   if (typeof value !== "string" || !value) {
@@ -58,16 +65,9 @@ export const requireKaigiCallId = (
   const domainLabels = domainId.split(".");
   if (
     domainLabels.length !== 2 ||
-    domainLabels.some(
-      (part) =>
-        part.length > KAIGI_DOMAIN_LABEL_MAX_LENGTH ||
-        !canonicalDomainLabelPattern.test(part),
-    ) ||
+    domainLabels.some((part) => !canonicalDomainLabelPattern.test(part)) ||
     !callName ||
-    hasUnpairedSurrogate(callName) ||
-    callName.normalize("NFC") !== callName ||
-    utf8Encoder.encode(callName).byteLength > KAIGI_CALL_NAME_MAX_UTF8_BYTES ||
-    forbiddenKaigiNamePattern.test(callName)
+    /[\s@#$:]/u.test(callName)
   ) {
     throw new Error(
       `${label} must be in exact domain.dataspace:meeting format.`,
@@ -111,16 +111,22 @@ const fillCryptographicallyRandom = (bytes: Uint8Array): Uint8Array => {
   return crypto.getRandomValues(bytes);
 };
 
+const sanitizeCallNamePart = (value: string): string => {
+  const sanitized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return sanitized || "meeting";
+};
+
 const requireKaigiDomainId = (value: unknown): string => {
   const domainId = requireExactString(value, "domain");
   const labels = domainId.split(".");
   if (
     labels.length !== 2 ||
-    labels.some(
-      (part) =>
-        part.length > KAIGI_DOMAIN_LABEL_MAX_LENGTH ||
-        !canonicalDomainLabelPattern.test(part),
-    )
+    labels.some((part) => !canonicalDomainLabelPattern.test(part))
   ) {
     throw new Error("domain must be in exact domain.dataspace format.");
   }
@@ -141,31 +147,23 @@ export const createKaigiInviteSecretBase64Url = (): string =>
 
 export const buildKaigiCallId = (domain: string, meetingCode: string): string =>
   requireKaigiCallId(
-    `${requireKaigiDomainId(domain)}:kaigi-${requireExactString(
-      meetingCode,
-      "meetingCode",
+    `${requireKaigiDomainId(domain)}:${sanitizeCallNamePart(
+      `kaigi-${requireExactString(meetingCode, "meetingCode")}`,
     )}`,
   );
 
 export const deriveKaigiMeetingCode = (callId: string): string => {
   const normalized = requireKaigiCallId(callId);
   const callName = normalized.split(":")[1] ?? "";
-  if (!callName.startsWith("kaigi-") || callName.length === "kaigi-".length) {
-    throw new Error("callId is not an app-generated Kaigi meeting ID.");
-  }
-  return callName.slice("kaigi-".length);
+  return callName.replace(/^kaigi-/, "") || callName;
 };
 
 const requirePositiveInteger = (value: unknown, label: string): number => {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value <= 0 ||
-    value > Number.MAX_SAFE_INTEGER - KAIGI_MEETING_WINDOW_MS
-  ) {
-    throw new Error(`${label} must be a bounded positive safe integer.`);
+  const normalized = Number(value);
+  if (!Number.isInteger(normalized) || normalized <= 0) {
+    throw new Error(`${label} must be a positive integer.`);
   }
-  return value;
+  return normalized;
 };
 
 export const computeKaigiMeetingExpiryMs = (scheduledStartMs: number): number =>
@@ -180,6 +178,8 @@ export const buildKaigiInvite = (
   inviteSecretBase64Url: requireKaigiInviteSecretBase64Url(
     inviteSecretBase64Url,
   ),
+  privacyMode: KAIGI_MEETING_PRIVACY,
+  peerIdentityReveal: KAIGI_PEER_IDENTITY_REVEAL,
 });
 
 const buildKaigiInviteQuery = (invite: KaigiInvite): string => {
@@ -199,11 +199,7 @@ export const buildKaigiInviteDeepLink = (invite: KaigiInvite): string =>
 export const buildKaigiInviteHashRoute = (invite: KaigiInvite): string =>
   `/kaigi?${buildKaigiInviteQuery(invite)}`;
 
-const parseExactInviteQuery = (query: string): KaigiInvite | null => {
-  if (!query || query.length > KAIGI_INVITE_MAX_LENGTH) {
-    return null;
-  }
-  const params = new URLSearchParams(query);
+const parseExactInviteQuery = (params: URLSearchParams): KaigiInvite | null => {
   const entries = Array.from(params.entries());
   if (
     entries.length !== 2 ||
@@ -214,22 +210,17 @@ const parseExactInviteQuery = (query: string): KaigiInvite | null => {
     return null;
   }
   try {
-    const invite = buildKaigiInvite(
+    return buildKaigiInvite(
       params.get("call") ?? "",
       params.get("secret") ?? "",
     );
-    return buildKaigiInviteQuery(invite) === query ? invite : null;
   } catch {
     return null;
   }
 };
 
 export const parseKaigiInviteDeepLink = (input: string): KaigiInvite | null => {
-  if (
-    typeof input !== "string" ||
-    input.length > KAIGI_INVITE_MAX_LENGTH ||
-    !input.startsWith("iroha://kaigi/join?")
-  ) {
+  if (!input.startsWith("iroha://kaigi/join?")) {
     return null;
   }
   try {
@@ -245,26 +236,37 @@ export const parseKaigiInviteDeepLink = (input: string): KaigiInvite | null => {
     ) {
       return null;
     }
-    const invite = parseExactInviteQuery(url.search.slice(1));
-    return invite && buildKaigiInviteDeepLink(invite) === input ? invite : null;
+    return parseExactInviteQuery(url.searchParams);
   } catch {
     return null;
   }
 };
 
 const parseKaigiInviteHashRoute = (input: string): KaigiInvite | null => {
-  if (!input.startsWith("#") || input.length > KAIGI_INVITE_MAX_LENGTH) {
-    return null;
-  }
-  const hashRoute = input.slice(1);
+  const hashRoute = input.startsWith("#") ? input.slice(1) : input;
   if (!hashRoute.startsWith("/kaigi?") || hashRoute.includes("#")) {
     return null;
   }
   const query = hashRoute.slice("/kaigi?".length);
-  const invite = parseExactInviteQuery(query);
-  return invite && `#${buildKaigiInviteHashRoute(invite)}` === input
-    ? invite
-    : null;
+  return parseExactInviteQuery(new URLSearchParams(query));
+};
+
+const parseFullAppUrl = (input: string): KaigiInvite | null => {
+  try {
+    const url = new URL(input);
+    if (
+      !["http:", "https:", "iroha-app:", "file:"].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      !url.hash.startsWith("#/kaigi?")
+    ) {
+      return null;
+    }
+    return parseKaigiInviteHashRoute(url.hash);
+  } catch {
+    return null;
+  }
 };
 
 export const parseKaigiInviteInput = (input: string): KaigiInvite => {
@@ -275,7 +277,9 @@ export const parseKaigiInviteInput = (input: string): KaigiInvite => {
     );
   }
   const invite =
-    parseKaigiInviteDeepLink(raw) ?? parseKaigiInviteHashRoute(raw);
+    parseKaigiInviteDeepLink(raw) ??
+    parseKaigiInviteHashRoute(raw) ??
+    parseFullAppUrl(raw);
   if (!invite) {
     throw new Error(
       "Kaigi invite must be an exact call-and-secret meeting link.",
@@ -287,4 +291,4 @@ export const parseKaigiInviteInput = (input: string): KaigiInvite => {
 export const isKaigiMeetingExpired = (
   meeting: { expiresAtMs: number },
   nowMs = Date.now(),
-): boolean => nowMs >= meeting.expiresAtMs;
+): boolean => nowMs > meeting.expiresAtMs;

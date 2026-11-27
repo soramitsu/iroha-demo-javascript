@@ -1,25 +1,32 @@
-import { x25519 } from "@noble/curves/ed25519";
 import { defineStore } from "pinia";
-import type { KaigiSignalKeyPair } from "@/types/iroha";
+import {
+  deleteKaigiHostSessionSecret,
+  getKaigiHostSessionSecret,
+  isSecureVaultAvailable,
+  storeKaigiHostSessionSecret,
+} from "@/services/iroha";
+import type {
+  KaigiHostSessionSecretMaterial,
+  KaigiSignalKeyPair,
+} from "@/types/iroha";
 import {
   buildEndpointIdentityScope,
   type EndpointIdentityScope,
   type EndpointIdentityScopeInput,
 } from "@/utils/endpointScope";
-import { normalizeAccountIdLiteralForNetwork } from "@/utils/accountId";
 import {
-  computeKaigiMeetingExpiryMs,
-  deriveKaigiMeetingCode,
   requireKaigiCallId,
   requireKaigiInviteSecretBase64Url,
 } from "@/utils/kaigiInvite";
 
-export const KAIGI_STORAGE_KEY = "iroha-demo:kaigi:host-sessions:v1";
-const MAX_HOST_SESSIONS = 64;
-const RETIRED_KAIGI_STORAGE_KEYS = [
-  KAIGI_STORAGE_KEY,
+export const KAIGI_STORAGE_KEY = "iroha-demo:kaigi:host-sessions:v3";
+export const KAIGI_STORAGE_SCHEMA =
+  "iroha-demo-kaigi-host-sessions/v1" as const;
+const OBSOLETE_KAIGI_STORAGE_KEYS = [
   "iroha-demo:kaigi",
   "iroha-demo:kaigi:v2",
+  "iroha-demo:kaigi:host-sessions:v1",
+  "iroha-demo:kaigi:host-sessions:v2",
 ] as const;
 
 export type KaigiHostSessionRecord = {
@@ -34,311 +41,418 @@ export type KaigiHostSessionRecord = {
   expiresAtMs: number;
   title?: string;
   live: boolean;
-  privacyMode: "transparent";
+};
+
+export type KaigiHostSessionMetadata = Omit<
+  KaigiHostSessionRecord,
+  "inviteSecretBase64Url" | "hostKaigiKeys"
+> & {
+  secretId: string;
+  hostKaigiPublicKeyBase64Url: string;
 };
 
 type KaigiStoreState = {
   hydrated: boolean;
-  hostSessions: KaigiHostSessionRecord[];
+  hostSessions: KaigiHostSessionMetadata[];
 };
+
+type PersistedKaigiHostSession = Omit<KaigiHostSessionMetadata, "title"> & {
+  title: string | null;
+};
+
+type PersistedKaigiState = {
+  schema: typeof KAIGI_STORAGE_SCHEMA;
+  hostSessions: PersistedKaigiHostSession[];
+};
+
+const inMemorySecrets = new Map<string, KaigiHostSessionSecretMaterial>();
 
 const defaultState = (): KaigiStoreState => ({
   hydrated: false,
   hostSessions: [],
 });
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === "object" && !Array.isArray(value);
-
-const hasExactKeys = (
-  value: Record<string, unknown>,
-  required: readonly string[],
-  optional: readonly string[] = [],
-): boolean => {
-  const keys = Object.keys(value);
-  const allowed = new Set([...required, ...optional]);
-  return (
-    required.every((key) => Object.prototype.hasOwnProperty.call(value, key)) &&
-    keys.every((key) => allowed.has(key))
-  );
+const requireExactRecord = (
+  value: unknown,
+  expectedKeys: readonly string[],
+  label: string,
+): Record<string, unknown> => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const record = value as Record<string, unknown>;
+  const actualKeys = Object.keys(record).sort();
+  const canonicalKeys = [...expectedKeys].sort();
+  if (
+    actualKeys.length !== canonicalKeys.length ||
+    actualKeys.some((key, index) => key !== canonicalKeys[index])
+  ) {
+    throw new Error(`${label} has unsupported fields.`);
+  }
+  return record;
 };
 
-const requireCanonicalText = (
-  value: unknown,
-  label: string,
-  maxLength: number,
-): string => {
-  if (
-    typeof value !== "string" ||
-    !value ||
-    value.trim() !== value ||
-    value.normalize("NFC") !== value ||
-    value.length > maxLength ||
-    /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(value)
-  ) {
-    throw new Error(`${label} must be canonical text.`);
+const requireExactString = (value: unknown, label: string): string => {
+  if (typeof value !== "string" || !value || value.trim() !== value) {
+    throw new Error(`${label} must be an exact non-empty string.`);
   }
   return value;
 };
 
-const requireAccountId = (value: unknown, networkPrefix: number): string => {
-  const accountId = requireCanonicalText(value, "accountId", 1_024);
-  if (
-    normalizeAccountIdLiteralForNetwork(accountId, networkPrefix) !== accountId
-  ) {
-    throw new Error("accountId must be a canonical account literal.");
-  }
-  return accountId;
-};
-
-const requirePositiveSafeInteger = (value: unknown, label: string): number => {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+const requirePositiveInteger = (value: unknown, label: string): number => {
+  if (!Number.isSafeInteger(value) || (value as number) <= 0) {
     throw new Error(`${label} must be a positive safe integer.`);
   }
+  return value as number;
+};
+
+const requireSecretId = (value: unknown): string => {
+  if (typeof value !== "string" || !/^[0-9a-f]{32}$/.test(value)) {
+    throw new Error("secretId must be an exact 128-bit lowercase hex value.");
+  }
   return value;
 };
 
-const bytesToBase64Url = (bytes: Uint8Array): string => {
-  let binary = "";
-  bytes.forEach((value) => {
-    binary += String.fromCharCode(value);
-  });
-  return btoa(binary)
+const requireX25519KeyBase64Url = (value: unknown, label: string): string => {
+  const key = requireExactString(value, label);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key)) {
+    throw new Error(`${label} must be an unpadded base64url X25519 key.`);
+  }
+  const standard = key.replace(/-/g, "+").replace(/_/g, "/") + "=";
+  let bytes: string;
+  try {
+    bytes = atob(standard);
+  } catch {
+    throw new Error(`${label} must be an unpadded base64url X25519 key.`);
+  }
+  const canonical = btoa(bytes)
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
-    .replace(/=+$/u, "");
+    .replace(/=+$/g, "");
+  if (bytes.length !== 32 || canonical !== key) {
+    throw new Error(`${label} must be an unpadded base64url X25519 key.`);
+  }
+  return key;
 };
 
-const requireCanonicalKey = (value: unknown, label: string): Uint8Array => {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(value)) {
-    throw new Error(`${label} must encode exactly 32 bytes as base64url.`);
-  }
-  let bytes: Uint8Array;
-  try {
-    const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=");
-    bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  } catch {
-    throw new Error(`${label} must encode exactly 32 bytes as base64url.`);
-  }
-  if (bytes.length !== 32 || bytesToBase64Url(bytes) !== value) {
-    throw new Error(`${label} must encode exactly 32 bytes as base64url.`);
-  }
-  return bytes;
-};
-
-const requireEndpointScope = (value: unknown): EndpointIdentityScope => {
-  if (
-    !isPlainRecord(value) ||
-    !hasExactKeys(value, [
-      "origin",
-      "chainId",
-      "networkPrefix",
-      "genesisHash",
-      "storageSegment",
-    ])
-  ) {
-    throw new Error("endpointScope is invalid.");
-  }
-  const origin = requireCanonicalText(
-    value.origin,
-    "endpointScope.origin",
-    2_048,
+const normalizeEndpointScope = (value: unknown): EndpointIdentityScope => {
+  const record = requireExactRecord(
+    value,
+    ["origin", "networkId", "networkPrefix", "storageSegment"],
+    "endpointScope",
   );
-  const chainId = requireCanonicalText(
-    value.chainId,
-    "endpointScope.chainId",
-    256,
-  );
-  const genesisHash = requireCanonicalText(
-    value.genesisHash,
-    "endpointScope.genesisHash",
-    64,
-  );
-  const storageSegment = requireCanonicalText(
-    value.storageSegment,
-    "endpointScope.storageSegment",
-    4_096,
-  );
-  if (typeof value.networkPrefix !== "number") {
-    throw new Error("endpointScope.networkPrefix is invalid.");
-  }
-  const canonical = buildEndpointIdentityScope({
-    toriiUrl: origin,
-    observedChainId: chainId,
-    observedNetworkPrefix: value.networkPrefix,
-    observedGenesisHash: genesisHash,
+  const scope = buildEndpointIdentityScope({
+    toriiUrl: requireExactString(record.origin, "endpointScope.origin"),
+    observedNetworkId: requireExactString(
+      record.networkId,
+      "endpointScope.networkId",
+    ),
+    observedNetworkPrefix: record.networkPrefix as number,
   });
   if (
-    canonical.origin !== origin ||
-    canonical.chainId !== chainId ||
-    canonical.networkPrefix !== value.networkPrefix ||
-    canonical.genesisHash !== genesisHash ||
-    canonical.storageSegment !== storageSegment
+    record.networkPrefix !== scope.networkPrefix ||
+    record.storageSegment !== scope.storageSegment
   ) {
     throw new Error("endpointScope is not canonical.");
   }
-  return canonical;
+  return scope;
 };
 
-const normalizeHostSession = (value: unknown): KaigiHostSessionRecord => {
-  if (
-    !isPlainRecord(value) ||
-    !hasExactKeys(
-      value,
-      [
-        "endpointScope",
-        "accountId",
-        "callId",
-        "meetingCode",
-        "inviteSecretBase64Url",
-        "hostKaigiKeys",
-        "createdAtMs",
-        "scheduledStartMs",
-        "expiresAtMs",
-        "live",
-        "privacyMode",
-      ],
-      ["title"],
-    )
-  ) {
-    throw new Error("Kaigi host session has missing or unknown fields.");
+const normalizeTitle = (value: unknown): string | undefined => {
+  if (value === null || value === undefined) {
+    return undefined;
   }
-  if (
-    !isPlainRecord(value.hostKaigiKeys) ||
-    !hasExactKeys(value.hostKaigiKeys, [
-      "publicKeyBase64Url",
-      "privateKeyBase64Url",
-    ])
-  ) {
-    throw new Error("Kaigi host key pair is invalid.");
-  }
+  return requireExactString(value, "title");
+};
 
-  const endpointScope = requireEndpointScope(value.endpointScope);
-  const accountId = requireAccountId(
-    value.accountId,
-    endpointScope.networkPrefix,
+const normalizePersistedHostSession = (
+  value: unknown,
+): KaigiHostSessionMetadata => {
+  const record = requireExactRecord(
+    value,
+    [
+      "endpointScope",
+      "accountId",
+      "callId",
+      "meetingCode",
+      "secretId",
+      "hostKaigiPublicKeyBase64Url",
+      "createdAtMs",
+      "scheduledStartMs",
+      "expiresAtMs",
+      "title",
+      "live",
+    ],
+    "Kaigi host-session metadata",
   );
-  const callId = requireKaigiCallId(value.callId);
-  const meetingCode = requireCanonicalText(
-    value.meetingCode,
-    "meetingCode",
-    255,
-  );
-  if (deriveKaigiMeetingCode(callId) !== meetingCode) {
-    throw new Error("meetingCode must match callId.");
+  if (typeof record.live !== "boolean") {
+    throw new Error("live must be a boolean.");
   }
-  const inviteSecretBase64Url = requireKaigiInviteSecretBase64Url(
-    value.inviteSecretBase64Url,
-  );
-  const publicKeyBytes = requireCanonicalKey(
-    value.hostKaigiKeys.publicKeyBase64Url,
-    "hostKaigiKeys.publicKeyBase64Url",
-  );
-  const privateKeyBytes = requireCanonicalKey(
-    value.hostKaigiKeys.privateKeyBase64Url,
-    "hostKaigiKeys.privateKeyBase64Url",
-  );
-  if (
-    bytesToBase64Url(x25519.getPublicKey(privateKeyBytes)) !==
-    bytesToBase64Url(publicKeyBytes)
-  ) {
-    throw new Error("Kaigi host public and private keys do not match.");
-  }
-  const createdAtMs = requirePositiveSafeInteger(
-    value.createdAtMs,
-    "createdAtMs",
-  );
-  const scheduledStartMs = requirePositiveSafeInteger(
-    value.scheduledStartMs,
-    "scheduledStartMs",
-  );
-  const expiresAtMs = requirePositiveSafeInteger(
-    value.expiresAtMs,
-    "expiresAtMs",
-  );
-  if (
-    computeKaigiMeetingExpiryMs(scheduledStartMs) !== expiresAtMs ||
-    createdAtMs >= expiresAtMs
-  ) {
-    throw new Error("Kaigi host session timestamps are inconsistent.");
-  }
-  if (value.live !== true || value.privacyMode !== "transparent") {
-    throw new Error("Kaigi host session policy fields are invalid.");
-  }
-  const title = Object.prototype.hasOwnProperty.call(value, "title")
-    ? requireCanonicalText(value.title, "title", 256)
-    : undefined;
-
+  const title = normalizeTitle(record.title);
   return {
-    endpointScope,
-    accountId,
-    callId,
-    meetingCode,
-    inviteSecretBase64Url,
-    hostKaigiKeys: {
-      publicKeyBase64Url: bytesToBase64Url(publicKeyBytes),
-      privateKeyBase64Url: bytesToBase64Url(privateKeyBytes),
-    },
-    createdAtMs,
-    scheduledStartMs,
-    expiresAtMs,
+    endpointScope: normalizeEndpointScope(record.endpointScope),
+    accountId: requireExactString(record.accountId, "accountId"),
+    callId: requireKaigiCallId(record.callId),
+    meetingCode: requireExactString(record.meetingCode, "meetingCode"),
+    secretId: requireSecretId(record.secretId),
+    hostKaigiPublicKeyBase64Url: requireX25519KeyBase64Url(
+      record.hostKaigiPublicKeyBase64Url,
+      "hostKaigiPublicKeyBase64Url",
+    ),
+    createdAtMs: requirePositiveInteger(record.createdAtMs, "createdAtMs"),
+    scheduledStartMs: requirePositiveInteger(
+      record.scheduledStartMs,
+      "scheduledStartMs",
+    ),
+    expiresAtMs: requirePositiveInteger(record.expiresAtMs, "expiresAtMs"),
     ...(title ? { title } : {}),
-    live: true,
-    privacyMode: value.privacyMode,
+    live: record.live,
   };
 };
+
+const normalizeHostSessionSecret = (
+  value: KaigiHostSessionSecretMaterial,
+): KaigiHostSessionSecretMaterial => ({
+  inviteSecretBase64Url: requireKaigiInviteSecretBase64Url(
+    value.inviteSecretBase64Url,
+  ),
+  hostKaigiKeys: {
+    publicKeyBase64Url: requireX25519KeyBase64Url(
+      value.hostKaigiKeys?.publicKeyBase64Url,
+      "hostKaigiKeys.publicKeyBase64Url",
+    ),
+    privateKeyBase64Url: requireX25519KeyBase64Url(
+      value.hostKaigiKeys?.privateKeyBase64Url,
+      "hostKaigiKeys.privateKeyBase64Url",
+    ),
+  },
+});
+
+const normalizeHostSessionInput = (
+  value: KaigiHostSessionRecord,
+  secretId: string,
+): {
+  metadata: KaigiHostSessionMetadata;
+  secret: KaigiHostSessionSecretMaterial;
+} => {
+  const secret = normalizeHostSessionSecret({
+    inviteSecretBase64Url: value.inviteSecretBase64Url,
+    hostKaigiKeys: value.hostKaigiKeys,
+  });
+  const title = normalizeTitle(value.title);
+  if (typeof value.live !== "boolean") {
+    throw new Error("live must be a boolean.");
+  }
+  return {
+    metadata: {
+      endpointScope: normalizeEndpointScope(value.endpointScope),
+      accountId: requireExactString(value.accountId, "accountId"),
+      callId: requireKaigiCallId(value.callId),
+      meetingCode: requireExactString(value.meetingCode, "meetingCode"),
+      secretId: requireSecretId(secretId),
+      hostKaigiPublicKeyBase64Url: secret.hostKaigiKeys.publicKeyBase64Url,
+      createdAtMs: requirePositiveInteger(value.createdAtMs, "createdAtMs"),
+      scheduledStartMs: requirePositiveInteger(
+        value.scheduledStartMs,
+        "scheduledStartMs",
+      ),
+      expiresAtMs: requirePositiveInteger(value.expiresAtMs, "expiresAtMs"),
+      ...(title ? { title } : {}),
+      live: value.live,
+    },
+    secret,
+  };
+};
+
+const createSecretId = (): string => {
+  const bytes = new Uint8Array(16);
+  const crypto = globalThis.crypto;
+  if (!crypto?.getRandomValues) {
+    throw new Error("Cryptographically secure randomness is unavailable.");
+  }
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+};
+
+const serializeHostSession = (
+  metadata: KaigiHostSessionMetadata,
+): PersistedKaigiHostSession => ({
+  endpointScope: metadata.endpointScope,
+  accountId: metadata.accountId,
+  callId: metadata.callId,
+  meetingCode: metadata.meetingCode,
+  secretId: metadata.secretId,
+  hostKaigiPublicKeyBase64Url: metadata.hostKaigiPublicKeyBase64Url,
+  createdAtMs: metadata.createdAtMs,
+  scheduledStartMs: metadata.scheduledStartMs,
+  expiresAtMs: metadata.expiresAtMs,
+  title: metadata.title ?? null,
+  live: metadata.live,
+});
+
+const canUseSecureVault = async (): Promise<boolean> => {
+  try {
+    return await isSecureVaultAvailable();
+  } catch {
+    return false;
+  }
+};
+
+const sameHostSession = (
+  left: KaigiHostSessionMetadata,
+  right: Pick<
+    KaigiHostSessionMetadata,
+    "endpointScope" | "accountId" | "callId"
+  >,
+): boolean =>
+  left.endpointScope.storageSegment === right.endpointScope.storageSegment &&
+  left.accountId === right.accountId &&
+  left.callId === right.callId;
 
 export const useKaigiStore = defineStore("kaigi", {
   state: (): KaigiStoreState => defaultState(),
   actions: {
-    hydrate() {
+    async hydrate() {
       if (this.hydrated) {
         return;
       }
-      for (const retiredKey of RETIRED_KAIGI_STORAGE_KEYS) {
-        localStorage.removeItem(retiredKey);
+      for (const obsoleteKey of OBSOLETE_KAIGI_STORAGE_KEYS) {
+        localStorage.removeItem(obsoleteKey);
       }
-      this.hydrated = true;
+
+      let hostSessions: KaigiHostSessionMetadata[] = [];
+      const raw = localStorage.getItem(KAIGI_STORAGE_KEY);
+      if (raw) {
+        try {
+          const parsed = requireExactRecord(
+            JSON.parse(raw),
+            ["schema", "hostSessions"],
+            "Kaigi persisted state",
+          );
+          if (
+            parsed.schema !== KAIGI_STORAGE_SCHEMA ||
+            !Array.isArray(parsed.hostSessions)
+          ) {
+            throw new Error("Kaigi persisted state schema is unsupported.");
+          }
+          hostSessions = parsed.hostSessions.map(normalizePersistedHostSession);
+        } catch {
+          localStorage.removeItem(KAIGI_STORAGE_KEY);
+        }
+      }
+
+      inMemorySecrets.clear();
+      if (hostSessions.length && (await canUseSecureVault())) {
+        await Promise.all(
+          hostSessions.map(async (metadata) => {
+            try {
+              const secret = await getKaigiHostSessionSecret({
+                secretId: metadata.secretId,
+              });
+              if (!secret) {
+                return;
+              }
+              const normalized = normalizeHostSessionSecret(secret);
+              if (
+                normalized.hostKaigiKeys.publicKeyBase64Url ===
+                metadata.hostKaigiPublicKeyBase64Url
+              ) {
+                inMemorySecrets.set(metadata.secretId, normalized);
+              }
+            } catch {
+              // Keep non-secret resume metadata, but never use invalid vault data.
+            }
+          }),
+        );
+      }
+
+      this.$patch({
+        hydrated: true,
+        hostSessions,
+      });
     },
-    saveHostSession(session: KaigiHostSessionRecord) {
-      const normalized = normalizeHostSession(session);
-      const next = this.hostSessions.filter(
-        (entry) =>
-          !(
-            entry.endpointScope.storageSegment ===
-              normalized.endpointScope.storageSegment &&
-            entry.accountId === normalized.accountId &&
-            entry.callId === normalized.callId
-          ),
+    persist() {
+      const payload: PersistedKaigiState = {
+        schema: KAIGI_STORAGE_SCHEMA,
+        hostSessions: this.hostSessions.map(serializeHostSession),
+      };
+      localStorage.setItem(KAIGI_STORAGE_KEY, JSON.stringify(payload));
+    },
+    async saveHostSession(session: KaigiHostSessionRecord) {
+      await this.hydrate();
+      const endpointScope = normalizeEndpointScope(session.endpointScope);
+      const existing = this.hostSessions.find((entry) =>
+        sameHostSession(entry, {
+          endpointScope,
+          accountId: session.accountId,
+          callId: session.callId,
+        }),
       );
-      next.unshift(normalized);
-      this.hostSessions = next.slice(0, MAX_HOST_SESSIONS);
+      const { metadata, secret } = normalizeHostSessionInput(
+        session,
+        existing?.secretId ?? createSecretId(),
+      );
+
+      if (await canUseSecureVault()) {
+        await storeKaigiHostSessionSecret({
+          secretId: metadata.secretId,
+          material: secret,
+        });
+      }
+      inMemorySecrets.set(metadata.secretId, secret);
+      this.hostSessions = [
+        metadata,
+        ...this.hostSessions.filter(
+          (entry) => !sameHostSession(entry, metadata),
+        ),
+      ];
+      this.persist();
     },
-    removeHostSession(
+    async removeHostSession(
       endpointIdentity: EndpointIdentityScopeInput,
       accountId: string,
       callId: string,
     ) {
+      await this.hydrate();
       const scope = buildEndpointIdentityScope(endpointIdentity);
-      const canonicalAccountId = requireAccountId(
-        accountId,
-        scope.networkPrefix,
-      );
-      const canonicalCallId = requireKaigiCallId(callId);
-      this.hostSessions = this.hostSessions.filter(
+      const removed = this.hostSessions.filter(
         (entry) =>
-          !(
-            entry.endpointScope.storageSegment === scope.storageSegment &&
-            entry.accountId === canonicalAccountId &&
-            entry.callId === canonicalCallId
-          ),
+          entry.endpointScope.storageSegment === scope.storageSegment &&
+          entry.accountId === accountId &&
+          entry.callId === callId,
       );
-    },
-    pruneExpired(nowMs = Date.now()) {
-      const timestamp = requirePositiveSafeInteger(nowMs, "nowMs");
       this.hostSessions = this.hostSessions.filter(
-        (entry) => entry.expiresAtMs > timestamp,
+        (entry) => !removed.includes(entry),
       );
+      removed.forEach((entry) => inMemorySecrets.delete(entry.secretId));
+      this.persist();
+      if (removed.length && (await canUseSecureVault())) {
+        await Promise.all(
+          removed.map((entry) =>
+            deleteKaigiHostSessionSecret({ secretId: entry.secretId }),
+          ),
+        );
+      }
+    },
+    async pruneExpired(nowMs = Date.now()) {
+      await this.hydrate();
+      const expired = this.hostSessions.filter(
+        (entry) => entry.expiresAtMs <= nowMs,
+      );
+      this.hostSessions = this.hostSessions.filter(
+        (entry) => entry.expiresAtMs > nowMs,
+      );
+      expired.forEach((entry) => inMemorySecrets.delete(entry.secretId));
+      this.persist();
+      if (expired.length && (await canUseSecureVault())) {
+        await Promise.all(
+          expired.map((entry) =>
+            deleteKaigiHostSessionSecret({ secretId: entry.secretId }),
+          ),
+        );
+      }
     },
   },
   getters: {
@@ -349,24 +463,37 @@ export const useKaigiStore = defineStore("kaigi", {
         accountId: string,
         nowMs = Date.now(),
       ): KaigiHostSessionRecord | null => {
-        try {
-          const scope = buildEndpointIdentityScope(endpointIdentity);
-          const canonicalAccountId = requireAccountId(
-            accountId,
-            scope.networkPrefix,
-          );
-          const timestamp = requirePositiveSafeInteger(nowMs, "nowMs");
-          return (
-            state.hostSessions.find(
-              (entry) =>
-                entry.endpointScope.storageSegment === scope.storageSegment &&
-                entry.accountId === canonicalAccountId &&
-                entry.expiresAtMs > timestamp,
-            ) ?? null
-          );
-        } catch {
+        const scope = buildEndpointIdentityScope(endpointIdentity);
+        const metadata = state.hostSessions.find(
+          (entry) =>
+            entry.endpointScope.storageSegment === scope.storageSegment &&
+            entry.accountId === accountId &&
+            entry.expiresAtMs > nowMs,
+        );
+        if (!metadata) {
           return null;
         }
+        const secret = inMemorySecrets.get(metadata.secretId);
+        if (
+          !secret ||
+          secret.hostKaigiKeys.publicKeyBase64Url !==
+            metadata.hostKaigiPublicKeyBase64Url
+        ) {
+          return null;
+        }
+        return {
+          endpointScope: metadata.endpointScope,
+          accountId: metadata.accountId,
+          callId: metadata.callId,
+          meetingCode: metadata.meetingCode,
+          inviteSecretBase64Url: secret.inviteSecretBase64Url,
+          hostKaigiKeys: secret.hostKaigiKeys,
+          createdAtMs: metadata.createdAtMs,
+          scheduledStartMs: metadata.scheduledStartMs,
+          expiresAtMs: metadata.expiresAtMs,
+          ...(metadata.title ? { title: metadata.title } : {}),
+          live: metadata.live,
+        };
       },
   },
 });

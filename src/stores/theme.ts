@@ -1,106 +1,74 @@
 import { defineStore } from "pinia";
-import { parseJsonWithoutDuplicateObjectKeys } from "@/utils/json";
+import type { AppearancePreference, AppearanceState } from "@/types/appearance";
 
-export const THEME_STORAGE_KEY = "iroha-demo:theme";
-export const THEME_SCHEMA = "iroha-demo-theme";
-export const THEME_VERSION = 1 as const;
-
-const MAX_PERSISTED_THEME_LENGTH = 1_024;
-
-type Theme = "dark" | "light";
-
-type PersistedTheme = {
-  schema: typeof THEME_SCHEMA;
-  version: typeof THEME_VERSION;
-  theme: Theme;
-};
-
-const isTheme = (value: unknown): value is Theme =>
-  value === "dark" || value === "light";
-
-const parsePersistedTheme = (raw: string): PersistedTheme => {
-  if (raw.length > MAX_PERSISTED_THEME_LENGTH) {
-    throw new TypeError("Saved theme exceeds the supported size.");
-  }
-  const value = parseJsonWithoutDuplicateObjectKeys(raw, "Saved theme");
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("Saved theme must be an object.");
-  }
-  const keys = Object.keys(value).sort();
-  if (
-    keys.length !== 3 ||
-    keys[0] !== "schema" ||
-    keys[1] !== "theme" ||
-    keys[2] !== "version"
-  ) {
-    throw new TypeError("Saved theme contains missing or unknown fields.");
-  }
-  const payload = value as Record<string, unknown>;
-  if (
-    payload.schema !== THEME_SCHEMA ||
-    payload.version !== THEME_VERSION ||
-    !isTheme(payload.theme)
-  ) {
-    throw new TypeError(
-      "Saved theme schema, version, or value is unsupported.",
-    );
-  }
-  return {
-    schema: THEME_SCHEMA,
-    version: THEME_VERSION,
-    theme: payload.theme,
-  };
-};
-
-const readPersistedTheme = (): Theme | null => {
-  const raw = localStorage.getItem(THEME_STORAGE_KEY);
-  if (raw === null) {
-    return null;
-  }
-  try {
-    return parsePersistedTheme(raw).theme;
-  } catch {
-    localStorage.removeItem(THEME_STORAGE_KEY);
-    return null;
-  }
-};
-
-const persistTheme = (theme: Theme) => {
-  localStorage.setItem(
-    THEME_STORAGE_KEY,
-    JSON.stringify({
-      schema: THEME_SCHEMA,
-      version: THEME_VERSION,
-      theme,
-    } satisfies PersistedTheme),
-  );
-};
-
-const initialTheme = (): Theme => {
-  return readPersistedTheme() ?? "dark";
-};
-
+const subscriptions = new WeakMap<object, () => void>();
+// The first callback precedes a paint; the second confirms that themed frame
+// has had a chance to paint even while the native window remains hidden.
+const afterAppearancePaint = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
 export const useThemeStore = defineStore("theme", {
   state: () => ({
-    current: initialTheme(),
+    preference: "system" as AppearancePreference,
+    current: "light" as "light" | "dark",
+    hydrated: false,
+    saving: false,
+    error: "",
   }),
   actions: {
-    setTheme(theme: Theme) {
-      if (!isTheme(theme)) {
-        throw new TypeError("Unsupported theme.");
+    apply(state: AppearanceState) {
+      this.preference = state.preference;
+      this.current = state.effective;
+      document.documentElement.setAttribute("data-theme", state.effective);
+      document.documentElement.style.colorScheme = state.effective;
+    },
+    async setTheme(preference: AppearancePreference) {
+      this.saving = true;
+      this.error = "";
+      try {
+        this.apply(await window.iroha.setAppearance(preference));
+      } catch {
+        this.error = "Unable to save appearance. Try again.";
+      } finally {
+        this.saving = false;
       }
-      this.current = theme;
-      persistTheme(theme);
-      document.documentElement.setAttribute("data-theme", theme);
     },
-    toggle() {
-      this.setTheme(this.current === "dark" ? "light" : "dark");
-    },
-    hydrate() {
-      this.setTheme(
-        readPersistedTheme() ??
-          (isTheme(this.current) ? this.current : initialTheme()),
+    async hydrate() {
+      subscriptions.get(this)?.();
+      let changes = 0;
+      subscriptions.set(
+        this,
+        window.iroha.onAppearanceChanged((state) => {
+          changes += 1;
+          this.apply(state);
+        }),
       );
+      const state = await window.iroha.getAppearance();
+      if (!changes) this.apply(state);
+      let ready = false;
+      while (!ready) {
+        const applied: AppearanceState = {
+          preference: this.preference,
+          effective: this.current,
+        };
+        await afterAppearancePaint();
+        if (
+          applied.preference !== this.preference ||
+          applied.effective !== this.current
+        ) {
+          continue;
+        }
+        const beforeAck = changes;
+        const result = await window.iroha.appearanceReady(applied);
+        ready = result.ready;
+        if (!ready && beforeAck === changes) this.apply(result.state);
+      }
+      this.hydrated = true;
+    },
+    dispose() {
+      subscriptions.get(this)?.();
+      subscriptions.delete(this);
     },
   },
 });

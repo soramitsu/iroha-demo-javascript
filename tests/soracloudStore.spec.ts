@@ -1,171 +1,180 @@
-import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
+import { createPinia, setActivePinia } from "pinia";
 import {
-  getSoraCloudHfSharedLeaseStatus,
-  getSoraCloudStatus,
+  getSoraCloudHfLeaseStatus,
+  joinSoraCloudHfLease,
+  leaveSoraCloudHfLease,
+  renewSoraCloudHfLease,
 } from "@/services/iroha";
-import { SORACLOUD_STORAGE_KEY, useSoraCloudStore } from "@/stores/soracloud";
+import {
+  SORACLOUD_STORAGE_KEY,
+  useSoraCloudStore,
+  type SoraCloudHfLeaseJoinInput,
+  type SoraCloudHfLeaseReadInput,
+} from "@/stores/soracloud";
+import type { SoraCloudHfLeaseStatusResponseView } from "@/types/iroha";
 
 vi.mock("@/services/iroha", () => ({
-  getSoraCloudStatus: vi.fn(),
-  getSoraCloudHfSharedLeaseStatus: vi.fn(),
+  getSoraCloudHfLeaseStatus: vi.fn(),
+  joinSoraCloudHfLease: vi.fn(),
+  leaveSoraCloudHfLease: vi.fn(),
+  renewSoraCloudHfLease: vi.fn(),
 }));
 
-const unavailableStatus = () => ({
-  available: false as const,
-  statusCode: 404,
-  message: "This Torii endpoint does not expose the SoraCloud API yet.",
-  schemaVersion: null,
-  serviceCount: 0,
-  auditEventCount: 0,
-  services: [],
-  recentAuditEvents: [],
-  raw: null,
+const REVISION = "0123456789abcdef0123456789abcdef01234567";
+const readInput = (overrides = {}): SoraCloudHfLeaseReadInput => ({
+  toriiUrl: "https://taira.sora.org",
+  networkId:
+    "hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1#0000",
+  networkPrefix: 369,
+  accountId: "testu4soracloudwallet",
+  repoId: "openai/gpt-oss",
+  revision: REVISION,
+  storageClass: "warm",
+  leaseTermMs: 604_800_000,
+  ...overrides,
 });
 
-const missingLeaseStatus = () => ({
-  found: false,
-  statusCode: 404,
-  message: "The requested source was not found.",
-  source: null,
-  pool: null,
-  member: null,
-  latestAuditEvent: null,
-  auditEventCount: 0,
-  storageBaseFee: null,
-  raw: null,
+const joinInput = (overrides = {}): SoraCloudHfLeaseJoinInput => ({
+  ...readInput(),
+  chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+  serviceName: "gpt_oss_service",
+  apartmentName: null,
+  leaseAssetDefinitionId: "61CtjvNd9T3THAR65GsMVHr82Bjc",
+  baseFee: "1",
+  ...overrides,
 });
 
-describe("SoraCloud store", () => {
+const status = (accountId = readInput().accountId) =>
+  ({
+    schema_version: 1,
+    source: {
+      schema_version: 1,
+      source_id:
+        "hash:1111111111111111111111111111111111111111111111111111111111111111#0000",
+      repo_id: "openai/gpt-oss",
+      resolved_revision: REVISION,
+      created_at_ms: 1,
+      updated_at_ms: 1,
+    },
+    pool: null,
+    member: accountId
+      ? {
+          schema_version: 1,
+          pool_id:
+            "hash:2111111111111111111111111111111111111111111111111111111111111111#0000",
+          source_id:
+            "hash:1111111111111111111111111111111111111111111111111111111111111111#0000",
+          account_id: accountId,
+          status: { status: "Active", value: null },
+          joined_at_ms: 1,
+          updated_at_ms: 1,
+          total_paid: "1",
+          total_refunded: "0",
+          last_charge: "1",
+          service_bindings: ["gpt_oss_service"],
+          apartment_bindings: [],
+        }
+      : null,
+    latest_audit_event: null,
+    audit_event_count: 0,
+    storage_base_fee: "0",
+  }) as SoraCloudHfLeaseStatusResponseView;
+
+const submission = {
+  hash: "ab".repeat(32),
+  finality: {
+    status: "finalized" as const,
+    transactionHash: "ab".repeat(32),
+    blockHeight: 42,
+    blockHash: "cd".repeat(32),
+    finalizedBlockHeight: 42,
+  },
+};
+
+describe("SoraCloud lease store", () => {
   beforeEach(() => {
-    vi.mocked(getSoraCloudStatus).mockReset();
-    vi.mocked(getSoraCloudHfSharedLeaseStatus).mockReset();
-    localStorage.clear();
     setActivePinia(createPinia());
+    localStorage.clear();
+    vi.clearAllMocks();
+    vi.mocked(getSoraCloudHfLeaseStatus).mockResolvedValue(status());
+    vi.mocked(joinSoraCloudHfLease).mockResolvedValue(submission);
   });
 
-  it("maps an unavailable control-plane status without claiming an empty live list", async () => {
-    vi.mocked(getSoraCloudStatus).mockResolvedValue(unavailableStatus());
+  it("discards the retired local deployment cache on hydrate", () => {
+    localStorage.setItem(SORACLOUD_STORAGE_KEY, "legacy-deployments");
     const store = useSoraCloudStore();
-
-    await store.refresh({ toriiUrl: "https://taira.sora.org" });
-
-    expect(store.availability).toBe("unavailable");
-    expect(store.services).toEqual([]);
-    expect(store.error).toContain("does not expose");
-  });
-
-  it("stores only service records returned by the live bridge", async () => {
-    vi.mocked(getSoraCloudStatus).mockResolvedValue({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 1,
-      auditEventCount: 0,
-      services: [
-        {
-          id: "demo",
-          name: "demo",
-          status: "healthy",
-          currentVersion: "v1",
-          revisionCount: 1,
-          configEntryCount: 0,
-          secretEntryCount: 0,
-          routeHost: null,
-          publicUrls: [],
-          rolloutStage: null,
-          rolloutPercent: null,
-          leaseStatus: "Active",
-          leaseExpiresHeight: null,
-          remainingRuntimeBalanceNanos: null,
-          latestSequence: 1,
-          signedBy: null,
-          raw: {},
-        },
-      ],
-      recentAuditEvents: [],
-      raw: {},
-    });
-    const store = useSoraCloudStore();
-
-    await store.refresh({ toriiUrl: "https://taira.sora.org" });
-
-    expect(store.availability).toBe("available");
-    expect(store.services.map((service) => service.name)).toEqual(["demo"]);
-  });
-
-  it("forwards the exact shared-lease status query, including the full revision", async () => {
-    vi.mocked(getSoraCloudHfSharedLeaseStatus).mockResolvedValue(
-      missingLeaseStatus(),
-    );
-    const store = useSoraCloudStore();
-    const revision = "12".repeat(20);
-
-    await store.refreshHfSharedLeaseStatus({
-      toriiUrl: "https://taira.sora.org",
-      repoId: "OpenAI/Demo",
-      revision,
-      storageClass: "warm",
-      leaseTermMs: 86_400_000,
-      accountId: "test-account",
-    });
-
-    expect(getSoraCloudHfSharedLeaseStatus).toHaveBeenCalledWith({
-      toriiUrl: "https://taira.sora.org",
-      repoId: "OpenAI/Demo",
-      revision,
-      storageClass: "warm",
-      leaseTermMs: 86_400_000,
-      accountId: "test-account",
-    });
-    expect(store.hfSharedLeaseStatus?.found).toBe(false);
-    expect(store.availability).not.toBe("unavailable");
-  });
-
-  it("keeps shared-lease read failures independent from live services", async () => {
-    vi.mocked(getSoraCloudHfSharedLeaseStatus).mockRejectedValue(
-      new Error("status route unavailable"),
-    );
-    const store = useSoraCloudStore();
-
-    await expect(
-      store.refreshHfSharedLeaseStatus({
-        toriiUrl: "https://taira.sora.org",
-        repoId: "OpenAI/Demo",
-        revision: "34".repeat(20),
-        storageClass: "hot",
-        leaseTermMs: 3_600_000,
-      }),
-    ).rejects.toThrow("status route unavailable");
-
-    expect(store.hfSharedLeaseStatus).toBeNull();
-    expect(store.hfSharedLeaseStatusError).toBe("status route unavailable");
-    expect(store.availability).toBe("unknown");
-  });
-
-  it("clears endpoint-bound projections when the endpoint or wallet changes", async () => {
-    vi.mocked(getSoraCloudStatus).mockResolvedValue(unavailableStatus());
-    const store = useSoraCloudStore();
-    store.hfSharedLeaseStatus = missingLeaseStatus();
-    store.hfSharedLeaseStatusError = "old";
-
-    await store.refresh({
-      toriiUrl: "https://minamoto.sora.org",
-      accountId: "account-b",
-    });
-
-    expect(store.hfSharedLeaseStatus).toBeNull();
-    expect(store.hfSharedLeaseStatusError).toBe("");
-    expect(store.activeToriiUrl).toBe("https://minamoto.sora.org");
-    expect(store.activeAccountId).toBe("account-b");
-  });
-
-  it("discards the retired persisted cache without migration", () => {
-    localStorage.setItem(SORACLOUD_STORAGE_KEY, JSON.stringify({ fake: true }));
-    const store = useSoraCloudStore();
-
     store.hydrate();
-
+    expect(store.hydrated).toBe(true);
     expect(localStorage.getItem(SORACLOUD_STORAGE_KEY)).toBeNull();
+  });
+
+  it("loads only the exact authenticated lease selector", async () => {
+    const store = useSoraCloudStore();
+    const input = readInput();
+    await store.refreshLeaseStatus(input);
+    expect(getSoraCloudHfLeaseStatus).toHaveBeenCalledWith(readInput());
+    expect(store.status?.source.repo_id).toBe("openai/gpt-oss");
+    expect(store.error).toBe("");
+  });
+
+  it("drops a stale status response when lease coordinates change", async () => {
+    let resolveFirst!: (value: SoraCloudHfLeaseStatusResponseView) => void;
+    vi.mocked(getSoraCloudHfLeaseStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(status("testu4newwallet"));
+    const store = useSoraCloudStore();
+    const first = store.refreshLeaseStatus(readInput());
+    const secondInput = readInput({ accountId: "testu4newwallet" });
+    await store.refreshLeaseStatus(secondInput);
+    resolveFirst(status());
+    await first;
+    expect(store.status?.member?.account_id).toBe("testu4newwallet");
+  });
+
+  it("joins with both stable chainId and exact NetworkId, then refreshes", async () => {
+    const store = useSoraCloudStore();
+    const input = joinInput();
+    const result = await store.joinLease(input);
+    expect(joinSoraCloudHfLease).toHaveBeenCalledWith(input);
+    expect(getSoraCloudHfLeaseStatus).toHaveBeenCalledWith(readInput());
+    expect(result).toEqual(submission);
+    expect(store.lastMutation).toEqual(submission);
+    expect(store.mutationError).toBe("");
+  });
+
+  it("rejects aliases and mutable revisions before calling the bridge", async () => {
+    const store = useSoraCloudStore();
+    await expect(
+      store.joinLease(
+        joinInput({
+          revision: "main",
+          leaseAssetDefinitionId: "xor#universal",
+        }),
+      ),
+    ).rejects.toThrow(/revision|asset definition/);
+    expect(joinSoraCloudHfLease).not.toHaveBeenCalled();
+  });
+
+  it("keeps leave and renew fail-closed until typed SDK codecs exist", async () => {
+    const store = useSoraCloudStore();
+    await expect(
+      store.leaveLease({
+        ...readInput(),
+        chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+        serviceName: "gpt_oss_service",
+        apartmentName: null,
+      }),
+    ).rejects.toThrow(/no typed HF lease leave\/renew provenance/);
+    await expect(store.renewLease(joinInput())).rejects.toThrow(
+      /no typed HF lease leave\/renew provenance/,
+    );
+    expect(leaveSoraCloudHfLease).not.toHaveBeenCalled();
+    expect(renewSoraCloudHfLease).not.toHaveBeenCalled();
   });
 });

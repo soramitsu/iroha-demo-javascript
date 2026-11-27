@@ -57,8 +57,23 @@
           ></span>
           <span>{{ t("Upload QR image") }}</span>
         </button>
+        <button
+          type="button"
+          class="header-connect-button secondary"
+          :disabled="connectBusy"
+          @click="connectScanner.start"
+        >
+          {{ cameraScanning ? t("Stop scanner") : t("Scan QR Code") }}
+        </button>
+        <video
+          v-if="cameraScanning"
+          ref="videoRef"
+          autoplay
+          muted
+          playsinline
+        />
         <input
-          ref="connectScanner.fileInputRef"
+          ref="fileInputRef"
           type="file"
           accept="image/png,image/jpeg,image/webp"
           class="sr-only"
@@ -87,7 +102,7 @@
           <span class="kv-value">{{ session.connection.chainId }}</span>
         </div>
         <div class="kv monospace">
-          <span class="kv-label">NetworkId</span>
+          <span class="kv-label">{{ t("NetworkId") }}</span>
           <span class="kv-value">{{ scannedConnectSession.networkId }}</span>
         </div>
         <div v-if="scannedConnectSession.node" class="kv monospace">
@@ -251,9 +266,7 @@ import {
   base64ToBytes,
   bytesToBase64,
   decodeConnectFrame,
-  readIrohaConnectSessionRelayFrame,
-  decodeConnectCiphertextFrameSummary,
-  IROHA_CONNECT_MAX_FRAME_BYTES,
+  readIrohaConnectRelayFrame,
   type ConnectPermissions,
 } from "@/utils/soraswapConnectWire";
 
@@ -312,6 +325,7 @@ const currentConnectContextKey = computed(() =>
   JSON.stringify([
     session.connection.toriiUrl,
     session.connection.chainId,
+    session.connection.networkId,
     session.connection.networkPrefix,
     activeConnectAccountId.value,
   ]),
@@ -323,6 +337,7 @@ const requireMatchingConnectNetwork = async (
   const inspection = await inspectEndpoint({
     toriiUrl: session.connection.toriiUrl,
     chainId: session.connection.chainId,
+    networkId: session.connection.networkId,
     networkPrefix: session.connection.networkPrefix,
   });
   return validateIrohaConnectNetworkClaim(
@@ -587,7 +602,7 @@ const queueConnectSigningRequest = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
   request: Extract<
-    ReturnType<typeof processIrohaConnectFrame>,
+    Awaited<ReturnType<typeof processIrohaConnectFrame>>,
     { kind: "request" }
   >,
 ) => {
@@ -689,7 +704,7 @@ const approveOpenConnectFrame = async (
 const handleProcessedConnectFrame = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
-  processed: ReturnType<typeof processIrohaConnectFrame>,
+  processed: Awaited<ReturnType<typeof processIrohaConnectFrame>>,
 ) => {
   requireCurrentScannedConnection(socket);
   if (processed.kind === "response") {
@@ -715,18 +730,9 @@ const handleScannedConnectMessage = async (
 ) => {
   try {
     requireCurrentScannedConnection(socket);
-    // Ordinary ceiling unless this approved session has no request awaiting
-    // the user; preload repeats the corridor checks and authenticates it.
-    const bytes = await readIrohaConnectSessionRelayFrame(event.data, {
-      sid: parsed.sid,
-      approved: scannedConnectApproved,
-      requestPending: Boolean(pendingConnectRequest.value),
-    });
+    const bytes = await readIrohaConnectRelayFrame(event.data);
     requireCurrentScannedConnection(socket);
-    const frame =
-      bytes.length > IROHA_CONNECT_MAX_FRAME_BYTES
-        ? decodeConnectCiphertextFrameSummary(bytes)
-        : decodeConnectFrame(bytes);
+    const frame = decodeConnectFrame(bytes);
     if (frame.sid !== parsed.sid || frame.direction !== "app_to_wallet") {
       throw new Error(
         "IrohaConnect relay sent a frame with invalid session or direction.",
@@ -745,14 +751,16 @@ const handleScannedConnectMessage = async (
       if (!scannedConnectBoundarySessionToken) {
         throw new Error("IrohaConnect preload session is unavailable.");
       }
-      handleProcessedConnectFrame(
-        socket,
-        parsed,
-        processIrohaConnectFrame({
-          sessionToken: scannedConnectBoundarySessionToken,
-          frameBase64: bytesToBase64(bytes),
-        }),
-      );
+      // A raw request first reads the account's registered signing key, so
+      // this connection may already be gone when the frame is processed.
+      const processed = await processIrohaConnectFrame({
+        sessionToken: scannedConnectBoundarySessionToken,
+        frameBase64: bytesToBase64(bytes),
+      });
+      if (socket !== scannedConnectSocket) {
+        return;
+      }
+      handleProcessedConnectFrame(socket, parsed, processed);
       return;
     }
     if (frame.seq !== scannedConnectExpectedAppSequence) {
@@ -990,6 +998,14 @@ const beginConnectPairing = (payload: string) => {
 const connectScanner = useQrScanner(beginConnectPairing, { translate: t });
 
 let deepLinkTakeInFlight = false;
+const { fileInputRef, videoRef, scanning: cameraScanning } = connectScanner;
+const openCameraScanner = () => {
+  if (panelRef.value && !connectBusy.value) {
+    panelRef.value.open = true;
+    if (!cameraScanning.value) void connectScanner.start();
+  }
+};
+
 const takePendingDeepLink = async () => {
   if (!session.hasAccount || deepLinkTakeInFlight) {
     return;
@@ -1061,6 +1077,7 @@ watch(
 );
 
 onMounted(() => {
+  window.addEventListener("iroha-connect:open-scanner", openCameraScanner);
   window.addEventListener(
     IROHA_CONNECT_DEEP_LINK_EVENT,
     handleDeepLinkAvailable,
@@ -1069,6 +1086,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("iroha-connect:open-scanner", openCameraScanner);
   window.removeEventListener(
     IROHA_CONNECT_DEEP_LINK_EVENT,
     handleDeepLinkAvailable,

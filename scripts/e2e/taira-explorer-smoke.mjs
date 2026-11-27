@@ -7,7 +7,6 @@ const explorerRoot = String(
 ).replace(/\/+$/, "");
 const txHashes = String(process.env.EXPLORER_TX_HASHES ?? "")
   .split(/[,\s]+/)
-  .map((hash) => hash.trim())
   .filter(Boolean);
 
 if (!txHashes.length) {
@@ -20,7 +19,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage();
   for (const hash of txHashes) {
-    if (!/^[0-9a-f]{64}$/i.test(hash)) {
+    if (!/^[0-9a-f]{64}$/.test(hash)) {
       throw new Error(`Invalid transaction hash: ${hash}`);
     }
     const url = `${explorerRoot}/transactions/${hash}`;
@@ -45,9 +44,7 @@ try {
         timeout: 30_000,
       });
     const bodyText = await page.locator("body").innerText({ timeout: 10_000 });
-    if (
-      !/(Shield|ZkTransfer|Unshield|Transfer|Register|Mint|Burn)/.test(bodyText)
-    ) {
+    if (!/(Transfer|Register|Mint|Burn)/.test(bodyText)) {
       throw new Error(`Explorer page ${url} did not render instructions.`);
     }
     console.log(`ok ${url}`);

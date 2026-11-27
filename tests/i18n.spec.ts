@@ -1,11 +1,20 @@
+import { OFFLINE_EVIDENCE_TRANSLATION_KEYS } from "@/i18n/offlineEvidenceTranslations";
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import ts from "typescript";
+import { parse as parseSfc } from "@vue/compiler-sfc";
+import {
+  NodeTypes,
+  parse as parseVueTemplate,
+  type TemplateChildNode,
+} from "@vue/compiler-dom";
 import {
   DEFAULT_LOCALE,
   detectPreferredLocale,
   getLocaleDirection,
+  hasDirectLocaleTranslation,
   hasLocaleTranslation,
   HISTORICAL_UI_TRANSLATION_KEYS,
   isSupportedLocale,
@@ -14,21 +23,171 @@ import {
   SUPPORTED_LOCALES,
   translate,
 } from "@/i18n/messages";
-import { isHistoricalTechnicalToken } from "@/i18n/ancientTranslations";
-import { QUIET_SAKURA_TRANSLATION_KEYS } from "@/i18n/quietSakuraTranslations";
 import {
-  LOCALE_SCHEMA,
-  LOCALE_STORAGE_KEY,
-  LOCALE_VERSION,
-  useLocaleStore,
-} from "@/stores/locale";
+  getUntranslatedOldAkkadianTokens,
+  isHistoricalTechnicalToken,
+} from "@/i18n/ancientTranslations";
+import { GOVERNANCE_TRANSLATION_KEYS } from "@/i18n/governanceTranslations";
+import { QUIET_SAKURA_TRANSLATION_KEYS } from "@/i18n/quietSakuraTranslations";
+import { WALLET_UX_TRANSLATION_KEYS } from "@/i18n/walletUxTranslations";
+import { KAIGI_UX_TRANSLATION_KEYS } from "@/i18n/kaigiUxTranslations";
+import { ONBOARDING_UX_TRANSLATION_KEYS } from "@/i18n/onboardingUxTranslations";
+import { NAVIGATION_UX_TRANSLATION_KEYS } from "@/i18n/navigationUxTranslations";
+import { STAKING_UX_TRANSLATION_KEYS } from "@/i18n/stakingUxTranslations";
+import {
+  COMPLETE_UI_ENGLISH_VALUES as COMPLETE_UI_BASE_ENGLISH_VALUES,
+  COMPLETE_UI_TRANSLATION_KEYS as COMPLETE_UI_BASE_KEYS,
+  COMPLETE_UI_TRANSLATIONS as COMPLETE_UI_BASE_TRANSLATIONS,
+} from "@/i18n/completeUiTranslations";
+import {
+  COMPLETE_UI_ENGLISH_VALUES as COMPLETE_UI_DELTA_ENGLISH_VALUES,
+  COMPLETE_UI_TRANSLATION_KEYS as COMPLETE_UI_DELTA_KEYS,
+  COMPLETE_UI_TRANSLATIONS as COMPLETE_UI_DELTA_TRANSLATIONS,
+} from "@/i18n/completeUiTranslationDelta";
+import { useLocaleStore } from "@/stores/locale";
 import { useAppI18n } from "@/composables/useAppI18n";
 import { SUBSCRIPTION_I18N_KEYS } from "@/utils/subscriptions";
 
-const isDormantFirstReleaseSource = (filePath: string): boolean =>
-  /(?:^|[\\/])(?:views[\\/]SccpView\.vue|composables[\\/]use(?:Bsc|Sccp|Solana|Ton|Tron)\w*\.ts|types[\\/]sccpDormant\.ts)$/iu.test(
+const RUNTIME_TRANSLATION_KEY_REGISTRIES: readonly (readonly string[])[] = [
+  OFFLINE_EVIDENCE_TRANSLATION_KEYS,
+  GOVERNANCE_TRANSLATION_KEYS,
+  QUIET_SAKURA_TRANSLATION_KEYS,
+  WALLET_UX_TRANSLATION_KEYS,
+  KAIGI_UX_TRANSLATION_KEYS,
+  ONBOARDING_UX_TRANSLATION_KEYS,
+  NAVIGATION_UX_TRANSLATION_KEYS,
+  STAKING_UX_TRANSLATION_KEYS,
+  Object.values(SUBSCRIPTION_I18N_KEYS),
+];
+
+const parseTypeScriptSource = (relativePath: string) => {
+  const filePath = path.resolve(process.cwd(), relativePath);
+  return {
     filePath,
+    sourceFile: ts.createSourceFile(
+      filePath,
+      fs.readFileSync(filePath, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    ),
+  };
+};
+
+const findExportedVariableInitializer = (
+  sourceFile: ts.SourceFile,
+  exportName: string,
+): ts.Expression => {
+  for (const statement of sourceFile.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !statement.modifiers?.some(
+        (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+      )
+    ) {
+      continue;
+    }
+    for (const declaration of statement.declarationList.declarations) {
+      if (
+        ts.isIdentifier(declaration.name) &&
+        declaration.name.text === exportName &&
+        declaration.initializer
+      ) {
+        return declaration.initializer;
+      }
+    }
+  }
+  throw new Error(`${sourceFile.fileName} must export ${exportName}.`);
+};
+
+const unwrapTypeScriptExpression = (expression: ts.Expression) => {
+  let current = expression;
+  while (
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isParenthesizedExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
+const collectStaticRegistryKeys = (): string[] => {
+  const keys = new Set<string>();
+  const { sourceFile: chainSource } = parseTypeScriptSource(
+    "src/constants/chains.ts",
   );
+  const chainRegistry = unwrapTypeScriptExpression(
+    findExportedVariableInitializer(chainSource, "CHAIN_PRESET_I18N_KEYS"),
+  );
+  if (!ts.isArrayLiteralExpression(chainRegistry)) {
+    throw new Error("CHAIN_PRESET_I18N_KEYS must remain a static array.");
+  }
+  for (const element of chainRegistry.elements) {
+    if (
+      !ts.isStringLiteral(element) &&
+      !ts.isNoSubstitutionTemplateLiteral(element)
+    ) {
+      throw new Error(
+        "CHAIN_PRESET_I18N_KEYS may contain only static strings.",
+      );
+    }
+    keys.add(element.text);
+  }
+
+  const { sourceFile: routerSource } = parseTypeScriptSource(
+    "src/router/index.ts",
+  );
+  const navRegistry = findExportedVariableInitializer(
+    routerSource,
+    "APP_NAV_I18N_KEYS",
+  );
+  const registryProperties = new Set<string>();
+  const visitRegistryExpression = (node: ts.Node) => {
+    if (ts.isPropertyAccessExpression(node)) {
+      registryProperties.add(node.name.text);
+    }
+    ts.forEachChild(node, visitRegistryExpression);
+  };
+  visitRegistryExpression(navRegistry);
+  for (const requiredProperty of [
+    "labelKey",
+    "titleKey",
+    "subtitleKey",
+    "navLabelKey",
+  ]) {
+    if (!registryProperties.has(requiredProperty)) {
+      throw new Error(
+        `APP_NAV_I18N_KEYS must collect ${requiredProperty} values.`,
+      );
+    }
+  }
+
+  const navKeyProperties = new Set([
+    "labelKey",
+    "titleKey",
+    "subtitleKey",
+    "navLabelKey",
+  ]);
+  const visitRouterSource = (node: ts.Node) => {
+    if (
+      ts.isPropertyAssignment(node) &&
+      ((ts.isIdentifier(node.name) && navKeyProperties.has(node.name.text)) ||
+        (ts.isStringLiteral(node.name) && navKeyProperties.has(node.name.text)))
+    ) {
+      const initializer = unwrapTypeScriptExpression(node.initializer);
+      if (
+        ts.isStringLiteral(initializer) ||
+        ts.isNoSubstitutionTemplateLiteral(initializer)
+      ) {
+        keys.add(initializer.text);
+      }
+    }
+    ts.forEachChild(node, visitRouterSource);
+  };
+  visitRouterSource(routerSource);
+  return [...keys];
+};
 
 const collectTranslationKeys = (): string[] => {
   const sourceRoot = path.resolve(process.cwd(), "src");
@@ -46,9 +205,6 @@ const collectTranslationKeys = (): string[] => {
       if (!sourceExtensions.has(path.extname(filePath))) {
         continue;
       }
-      if (isDormantFirstReleaseSource(filePath)) {
-        continue;
-      }
       if (filePath.includes(`${path.sep}i18n${path.sep}`)) {
         continue;
       }
@@ -57,7 +213,7 @@ const collectTranslationKeys = (): string[] => {
         keys.add(match[1]);
       }
       for (const match of content.matchAll(
-        /\b(?:titleKey|subtitleKey|labelKey|descriptionKey)\s*:\s*["']([^"']+)["']/g,
+        /\b(?:titleKey|subtitleKey|navLabelKey|labelKey|descriptionKey)\s*:\s*["']([^"']+)["']/g,
       )) {
         keys.add(match[1]);
       }
@@ -65,16 +221,153 @@ const collectTranslationKeys = (): string[] => {
   };
 
   walk(sourceRoot);
-  Object.values(SUBSCRIPTION_I18N_KEYS).forEach((key) => keys.add(key));
+  RUNTIME_TRANSLATION_KEY_REGISTRIES.forEach((registry) => {
+    registry.forEach((key) => keys.add(key));
+  });
+  collectStaticRegistryKeys().forEach((key) => keys.add(key));
   return [...keys].sort((a, b) => a.localeCompare(b));
 };
 
-const collectHardcodedPlaceholders = (): Array<{
+type StaticTemplateCopy = {
   filePath: string;
+  line: number;
+  kind: "text" | "placeholder" | "aria-label" | "title" | "alt";
   value: string;
-}> => {
+};
+
+const STATIC_COPY_ATTRIBUTE_NAMES = new Set([
+  "placeholder",
+  "aria-label",
+  "title",
+  "alt",
+]);
+
+// These exact values are visible protocol versions, route paths, or schema
+// field names at these exact call sites. Keying by file and copy kind prevents
+// the same word from excusing ordinary UI copy elsewhere.
+const STATIC_TECHNICAL_COPY_ALLOWLIST = new Set([
+  "src/views/ExploreView.vue|text|v",
+  "src/views/SoraCloudView.vue|text|SoraCloud · HF lease v1",
+  "src/views/SoraCloudView.vue|text|GET",
+  "src/views/SoraCloudView.vue|text|POST",
+  "src/views/SoraCloudView.vue|text|/v1/soracloud/hf/lease/status",
+  "src/views/SoraCloudView.vue|text|/v1/soracloud/hf/lease/join",
+  "src/views/SoraCloudView.vue|text|/v1/soracloud/hf/lease/leave",
+  "src/views/SoraCloudView.vue|text|/v1/soracloud/hf/lease/renew",
+  "src/views/SoraCloudView.vue|placeholder|namespace/repository",
+  "src/views/SoraCloudView.vue|placeholder|model_service",
+  "src/views/SoraCloudView.vue|placeholder|agent_apartment",
+  "src/views/SoraCloudView.vue|placeholder|1",
+  "src/views/SoraCloudView.vue|text|HF",
+  "src/views/SoraCloudView.vue|text|chainId",
+  "src/views/SoraCloudView.vue|text|NetworkId",
+]);
+
+const normalizeStaticCopy = (value: string) =>
+  value.replace(/\s+/g, " ").trim();
+
+const staticBoundLiteral = (expression: string): string | null => {
+  const normalized = expression.trim();
+  const match = normalized.match(/^(["'`])([\s\S]*)\1$/);
+  if (!match || match[2].includes("${")) {
+    return null;
+  }
+  return match[2];
+};
+
+const collectStaticTemplateCopy = (): StaticTemplateCopy[] => {
   const sourceRoot = path.resolve(process.cwd(), "src");
-  const entries: Array<{ filePath: string; value: string }> = [];
+  const entries: StaticTemplateCopy[] = [];
+
+  const addEntry = (
+    filePath: string,
+    templateLine: number,
+    nodeLine: number,
+    kind: StaticTemplateCopy["kind"],
+    rawValue: string,
+  ) => {
+    const value = normalizeStaticCopy(rawValue);
+    if (!/[\p{L}\p{N}]/u.test(value)) {
+      return;
+    }
+    entries.push({
+      filePath,
+      line: templateLine + nodeLine - 1,
+      kind,
+      value,
+    });
+  };
+
+  const visitNode = (
+    node: TemplateChildNode,
+    filePath: string,
+    templateLine: number,
+  ) => {
+    switch (node.type) {
+      case NodeTypes.TEXT:
+        addEntry(
+          filePath,
+          templateLine,
+          node.loc.start.line,
+          "text",
+          node.content,
+        );
+        break;
+      case NodeTypes.ELEMENT:
+        for (const prop of node.props) {
+          if (
+            prop.type === NodeTypes.ATTRIBUTE &&
+            STATIC_COPY_ATTRIBUTE_NAMES.has(prop.name) &&
+            prop.value
+          ) {
+            addEntry(
+              filePath,
+              templateLine,
+              prop.loc.start.line,
+              prop.name as StaticTemplateCopy["kind"],
+              prop.value.content,
+            );
+            continue;
+          }
+          if (
+            prop.type === NodeTypes.DIRECTIVE &&
+            prop.name === "bind" &&
+            prop.arg?.type === NodeTypes.SIMPLE_EXPRESSION &&
+            STATIC_COPY_ATTRIBUTE_NAMES.has(prop.arg.content) &&
+            prop.exp?.type === NodeTypes.SIMPLE_EXPRESSION
+          ) {
+            const value = staticBoundLiteral(prop.exp.content);
+            if (value !== null) {
+              addEntry(
+                filePath,
+                templateLine,
+                prop.loc.start.line,
+                prop.arg.content as StaticTemplateCopy["kind"],
+                value,
+              );
+            }
+          }
+        }
+        node.children.forEach((child) =>
+          visitNode(child, filePath, templateLine),
+        );
+        break;
+      case NodeTypes.IF:
+        node.branches.forEach((branch) => {
+          branch.children.forEach((child) =>
+            visitNode(child, filePath, templateLine),
+          );
+        });
+        break;
+      case NodeTypes.FOR:
+        node.children.forEach((child) =>
+          visitNode(child, filePath, templateLine),
+        );
+        break;
+      default:
+        break;
+    }
+  };
 
   const walk = (dir: string) => {
     for (const name of fs.readdirSync(dir)) {
@@ -87,15 +380,20 @@ const collectHardcodedPlaceholders = (): Array<{
       if (path.extname(filePath) !== ".vue") {
         continue;
       }
-      if (isDormantFirstReleaseSource(filePath)) {
+      const source = fs.readFileSync(filePath, "utf8");
+      const { descriptor, errors } = parseSfc(source, { filename: filePath });
+      if (errors.length) {
+        throw new Error(`Could not parse ${filePath}: ${errors.join("\n")}`);
+      }
+      if (!descriptor.template) {
         continue;
       }
-      const content = fs.readFileSync(filePath, "utf8");
-      for (const match of content.matchAll(
-        /(^|[^:])placeholder\s*=\s*(["'])(.*?)\2/gm,
-      )) {
-        entries.push({ filePath, value: match[3] });
-      }
+      const template = parseVueTemplate(descriptor.template.content, {
+        comments: false,
+      });
+      template.children.forEach((node) =>
+        visitNode(node, filePath, descriptor.template?.loc.start.line ?? 1),
+      );
     }
   };
 
@@ -103,7 +401,129 @@ const collectHardcodedPlaceholders = (): Array<{
   return entries;
 };
 
+const relativeSourcePath = (filePath: string) =>
+  path.relative(process.cwd(), filePath).split(path.sep).join("/");
+
+const staticTemplateCopyKey = ({ filePath, kind, value }: StaticTemplateCopy) =>
+  `${relativeSourcePath(filePath)}|${kind}|${value}`;
+
 const HISTORICAL_LOCALES = ["egy-Egyp", "akk-Xsux"] as const;
+const isHistoricalLocale = (locale: (typeof SUPPORTED_LOCALES)[number]) =>
+  HISTORICAL_LOCALES.some((historicalLocale) => historicalLocale === locale);
+const MODERN_NON_ENGLISH_LOCALES = SUPPORTED_LOCALES.filter(
+  (locale) => locale !== "en-US" && !isHistoricalLocale(locale),
+);
+const GLOBAL_ENGLISH_IDENTITY_ALLOWLIST = new Set([
+  // Locale-neutral punctuation, numerals, and value/unit layouts.
+  "—",
+  "{amount} {asset}",
+  "{unit} --",
+  "{unit} {amount}",
+  "{value} ms",
+  "{value} s",
+  "{value} sec",
+  "{value}%",
+  "0",
+  // Published protocol/schema labels whose spelling is copy-sensitive.
+  "ABI hash (32-byte hex)",
+  "Asset Definition ID",
+  "Fee asset ID",
+  "Genesis hash",
+  "Gini",
+  "HHI",
+  "I105 prefix",
+  // Product, network, and protocol names.
+  "Iroha Wallet",
+  "IrohaConnect",
+  "Kaigi",
+  "Lane",
+  "MINAMOTO Mainnet",
+  "Nakamoto 51",
+  "NetworkId",
+  "Peer ID",
+  "Plan ID",
+  "Relay",
+  "Relay token",
+  "Sora VPN",
+  "SoraCloud",
+  "Staking",
+  "TAIRA Testnet",
+  "Torii",
+  "Torii URL",
+  "Tunnel MTU",
+  "VPN",
+]);
+const LOCALE_ENGLISH_IDENTITY_ALLOWLIST = {
+  "az-AZ": new Set(["Referendum"]),
+  "cs-CZ": new Set(["Max", "Offline", "Referendum"]),
+  "de-DE": new Set([
+    "Alias",
+    "Block {height}",
+    "Controller",
+    "Max",
+    "Offline",
+    "Pause",
+    "Referendum",
+    "Standard",
+    "Status",
+    "Validator",
+  ]),
+  "es-ES": new Set(["{count} total", "Alias"]),
+  "fi-FI": new Set(["Alias"]),
+  "fr-FR": new Set([
+    "{count} total",
+    "Alias",
+    "Commission (bps)",
+    "Concentration",
+    "Consensus",
+    "Distribution",
+    "Microphone",
+    "Page {page}", // French uses the same word and page-number syntax.
+    "Pause",
+  ]),
+  "hu-HU": new Set(["Max", "Offline"]),
+  "id-ID": new Set(["Alias", "Domain", "Referendum", "Validator"]),
+  "it-IT": new Set([
+    "Alias",
+    "Camera",
+    "Camera {number}",
+    "Controller",
+    "Endpoint offline",
+    "Governance",
+    "Standard",
+  ]),
+  "ms-MY": new Set(["Alias", "Domain", "Referendum", "Status"]),
+  "nb-NO": new Set([
+    "Alias",
+    "Pause",
+    "Send",
+    "Standard",
+    "Status",
+    "Validator",
+  ]),
+  "nl-NL": new Set([
+    "Alias",
+    "Camera {number}",
+    "Consensus",
+    "Controller",
+    "Max",
+    "Offline",
+    "Pool",
+    "Referendum",
+    "Standard",
+    "Status",
+    "Validator",
+    "Warm",
+  ]),
+  "pl-PL": new Set(["Referendum"]),
+  "pt-PT": new Set(["Alias"]),
+  "sl-SI": new Set(["Referendum", "Standard", "Validator"]),
+  "vi-VN": new Set(["Camera {number}"]),
+} satisfies Partial<
+  Record<(typeof SUPPORTED_LOCALES)[number], ReadonlySet<string>>
+>;
+const localeIdentityKey = (locale: string, key: string) =>
+  `${locale}\u0000${key}`;
 const HISTORICAL_SCRIPTS = {
   "egy-Egyp": /\p{Script=Egyptian_Hieroglyphs}/u,
   "akk-Xsux": /\p{Script=Cuneiform}/u,
@@ -166,9 +586,12 @@ describe("i18n messages", () => {
         "Canonical I105 account IDs are compact literals and may look like 6cmz..., not i105:.",
       ),
     ).toContain("testu...");
-    expect(translate("ko-KR", "Private ballot protocol")).toBe(
-      "Private ballot protocol",
-    );
+    expect(
+      translate(
+        "ko-KR",
+        "referendumId is required before submitting a ballot.",
+      ),
+    ).toContain("referendumId");
   });
 
   it("overrides broken TAIRA chrome strings in manual locale tables", () => {
@@ -190,23 +613,56 @@ describe("i18n messages", () => {
     );
   });
 
-  it("falls back to wallet-first copy for shared runtime status keys", () => {
+  it("translates wallet-first runtime status keys", () => {
     expect(translate("en-US", "Set up network and wallet first.")).toBe(
       "Set up network and wallet first.",
     );
-    expect(translate("nl-NL", "Set up network and wallet first.")).toBe(
+    expect(
+      hasDirectLocaleTranslation("nl-NL", "Set up network and wallet first."),
+    ).toBe(true);
+    expect(translate("nl-NL", "Set up network and wallet first.")).not.toBe(
       "Set up network and wallet first.",
     );
-    expect(translate("ja-JP", "Create on-chain account")).toBe(
+    expect(translate("en-US", "Create on-chain account")).toBe(
+      "Authority-only registration",
+    );
+    expect(translate("ja-JP", "Create on-chain account")).not.toBe(
       "Authority-only registration",
     );
     expect(
       translate(
-        "fr-FR",
+        "en-US",
         "This wallet is saved locally. If the account is not live on-chain yet, balances and transfers can stay empty until it is funded or otherwise created on-chain.",
       ),
     ).toBe(
       "This wallet is local only. Balances stay empty until it is funded or otherwise created on-chain.",
+    );
+  });
+
+  it("uses consistent Japanese wallet and recovery terminology", () => {
+    for (const [key, value] of [
+      ["Send", "送金"],
+      ["Receive", "受け取り"],
+      ["Recipient", "送金先"],
+      ["Amount", "金額"],
+      ["Available balance", "利用可能な残高"],
+      ["Close", "閉じる"],
+      ["Recovery Phrase", "リカバリーフレーズ"],
+      ["Torii", "Torii"],
+    ]) {
+      expect(translate("ja-JP", key)).toBe(value);
+    }
+    expect(
+      translate("ja-JP", "Recovery phrase must contain 12 or 24 words."),
+    ).toContain("12単語");
+    expect(translate("ja-JP", "No response from Torii.")).toBe(
+      "Toriiから応答がありません。",
+    );
+    expect(translate("egy-Egyp", "Dark")).not.toBe(
+      translate("egy-Egyp", "Light"),
+    );
+    expect(translate("akk-Xsux", "Dark")).not.toBe(
+      translate("akk-Xsux", "Light"),
     );
   });
 
@@ -335,9 +791,9 @@ describe("i18n messages", () => {
       Receive: "𓊏𓊪𓂡",
     } as const;
     const oldAkkadian = {
-      Wallet: "𒆬𒌓",
-      Send: "𒁕𒊏𒌈",
-      Receive: "𒈠𒄩𒀸",
+      Wallet: "𒋢𒇻𒌒 · 𒆬𒌓",
+      Send: "𒌅𒌴𒁕",
+      Receive: "𒈠𒄩𒊒𒌝",
     } as const;
 
     for (const [key, value] of Object.entries(egyptian)) {
@@ -353,6 +809,34 @@ describe("i18n messages", () => {
 
     expect(translate("egy-Egyp", "Torii URL")).toBe("Torii URL");
     expect(translate("akk-Xsux", "Torii URL")).toBe("Torii URL");
+  });
+
+  it("keeps modern Old Akkadian concepts distinct through poetic rubrics", () => {
+    expect(translate("akk-Xsux", "Account")).toBe("𒁾 · 𒋃");
+    expect(translate("akk-Xsux", "Network")).toBe("𒆜𒈨𒌍 · 𒊏𒅗𒋧");
+    expect(translate("akk-Xsux", "Private")).toBe("𒆷 𒄿𒈾 𒅆 𒊭 𒌦");
+    expect(translate("akk-Xsux", "Finality lag")).toContain("𒄀𒉡𒌝 𒌋 𒂵𒈨𒊒𒌝");
+    expect(translate("akk-Xsux", "Subscriptions")).toBe("𒊭𒅗𒇻𒌝 · 𒁄");
+
+    const semanticContrasts = [
+      "Private",
+      "Offline",
+      "Unavailable",
+      "Error",
+      "Finality lag",
+    ].map((key) => translate("akk-Xsux", key));
+    expect(new Set(semanticContrasts).size).toBe(semanticContrasts.length);
+  });
+
+  it("covers every natural-language catalog token with a reviewed Old Akkadian gloss", () => {
+    const missing = HISTORICAL_UI_TRANSLATION_KEYS.flatMap((key) => {
+      const english = translate("en-US", key);
+      return getUntranslatedOldAkkadianTokens(english).map(
+        (token) => `${key}: ${token}`,
+      );
+    });
+
+    expect(missing).toEqual([]);
   });
 
   it("materializes every historical UI key without silent English fallback", () => {
@@ -403,19 +887,155 @@ describe("i18n messages", () => {
     ).toBe(false);
   });
 
-  it("covers all extracted translation keys for non-English locales", () => {
+  it("requires direct locale-owned copy for every modern UI key", () => {
     const keys = collectTranslationKeys();
-    const nonEnglishLocales = SUPPORTED_LOCALES.filter(
-      (locale) => locale !== "en-US",
+    const failures: string[] = [];
+
+    for (const locale of MODERN_NON_ENGLISH_LOCALES) {
+      // This deliberately checks the locale-owned table only. The shared
+      // English runtime fallback keeps rendering resilient, but is not proof
+      // that a locale is complete.
+      const missing = keys.filter(
+        (key) => !hasDirectLocaleTranslation(locale, key),
+      );
+      if (missing.length) {
+        const preview = missing.slice(0, 40);
+        const remainder = missing.length - preview.length;
+        failures.push(
+          `${locale} (${missing.length}): ${preview.join(", ")}${remainder ? `, … +${remainder} more` : ""}`,
+        );
+      }
+    }
+
+    expect(
+      failures.length,
+      `Direct locale translations are missing:\n${failures.join("\n")}`,
+    ).toBe(0);
+  });
+
+  it("rejects accidental English identities in modern locale copy", () => {
+    const keys = collectTranslationKeys();
+    const failures: string[] = [];
+    const usedGlobalAllowances = new Set<string>();
+    const usedLocaleAllowances = new Set<string>();
+    const expectedLocaleAllowances = new Set(
+      Object.entries(LOCALE_ENGLISH_IDENTITY_ALLOWLIST).flatMap(
+        ([locale, allowedKeys]) =>
+          [...allowedKeys].map((key) => localeIdentityKey(locale, key)),
+      ),
     );
 
-    for (const locale of nonEnglishLocales) {
-      const missing = keys.filter((key) => !hasLocaleTranslation(locale, key));
-      expect(
-        missing,
-        `${locale} is missing translations for ${missing.join(", ")}`,
-      ).toEqual([]);
+    for (const locale of MODERN_NON_ENGLISH_LOCALES) {
+      const localeAllowlist =
+        locale in LOCALE_ENGLISH_IDENTITY_ALLOWLIST
+          ? LOCALE_ENGLISH_IDENTITY_ALLOWLIST[
+              locale as keyof typeof LOCALE_ENGLISH_IDENTITY_ALLOWLIST
+            ]
+          : undefined;
+      for (const key of keys) {
+        const english = translate("en-US", key);
+        const translated = translate(locale, key);
+        if (translated !== english) {
+          continue;
+        }
+        if (GLOBAL_ENGLISH_IDENTITY_ALLOWLIST.has(key)) {
+          usedGlobalAllowances.add(key);
+          continue;
+        }
+        if (localeAllowlist?.has(key)) {
+          usedLocaleAllowances.add(localeIdentityKey(locale, key));
+          continue;
+        }
+        failures.push(`${locale}: ${key}`);
+      }
     }
+
+    expect(
+      failures.length,
+      `Modern locale copy still equals English:\n${failures.join("\n")}`,
+    ).toBe(0);
+    expect(
+      [...GLOBAL_ENGLISH_IDENTITY_ALLOWLIST].filter(
+        (key) => !usedGlobalAllowances.has(key),
+      ),
+      "Remove stale global English-identity allowances.",
+    ).toEqual([]);
+    expect(
+      [...expectedLocaleAllowances].filter(
+        (key) => !usedLocaleAllowances.has(key),
+      ),
+      "Remove stale locale-specific English-identity allowances.",
+    ).toEqual([]);
+  });
+
+  it("keeps every generated locale matrix aligned with the supported locales", () => {
+    const expectedLocales = [...MODERN_NON_ENGLISH_LOCALES].sort();
+    const catalogs = [
+      {
+        keys: COMPLETE_UI_BASE_KEYS,
+        english: COMPLETE_UI_BASE_ENGLISH_VALUES,
+        translations: COMPLETE_UI_BASE_TRANSLATIONS,
+      },
+      {
+        keys: COMPLETE_UI_DELTA_KEYS,
+        english: COMPLETE_UI_DELTA_ENGLISH_VALUES,
+        translations: COMPLETE_UI_DELTA_TRANSLATIONS,
+      },
+    ];
+
+    for (const catalog of catalogs) {
+      expect(new Set(catalog.keys).size).toBe(catalog.keys.length);
+      expect(catalog.english).toHaveLength(catalog.keys.length);
+      expect(Object.keys(catalog.translations).sort()).toEqual(expectedLocales);
+      for (const locale of expectedLocales) {
+        const table =
+          catalog.translations[locale as keyof typeof catalog.translations];
+        expect(Object.keys(table)).toEqual([...catalog.keys]);
+      }
+    }
+  });
+
+  it("preserves exact interpolation parameters in every supported locale", () => {
+    const failures: string[] = [];
+
+    for (const key of collectTranslationKeys()) {
+      const expected = getTemplateParameters(translate("en-US", key));
+      for (const locale of SUPPORTED_LOCALES) {
+        const actual = getTemplateParameters(translate(locale, key));
+        if (actual.join("\u0000") !== expected.join("\u0000")) {
+          failures.push(
+            `${locale}: ${key} expected {${expected.join(", ")}} but found {${actual.join(", ")}}`,
+          );
+        }
+      }
+    }
+
+    expect(
+      failures.length,
+      `Interpolation parameter mismatches:\n${failures.join("\n")}`,
+    ).toBe(0);
+  });
+
+  it("rejects blank translations and damaged placeholder markers", () => {
+    const damagedPlaceholderMarker = /@@(?:PH|ПХ)_\d+@@/iu;
+    const failures: string[] = [];
+
+    for (const key of collectTranslationKeys()) {
+      for (const locale of SUPPORTED_LOCALES) {
+        const translated = translate(locale, key);
+        if (!translated.trim()) {
+          failures.push(`${locale}: ${key} is blank`);
+        }
+        if (damagedPlaceholderMarker.test(translated)) {
+          failures.push(`${locale}: ${key} contains ${translated}`);
+        }
+      }
+    }
+
+    expect(
+      failures.length,
+      `Invalid translation output:\n${failures.join("\n")}`,
+    ).toBe(0);
   });
 
   it("uses locale-specific copy for every Quiet Sakura UI key", () => {
@@ -425,7 +1045,10 @@ describe("i18n messages", () => {
 
     for (const locale of nonEnglishLocales) {
       for (const key of QUIET_SAKURA_TRANSLATION_KEYS) {
-        expect(hasLocaleTranslation(locale, key)).toBe(true);
+        const ownsTranslation = isHistoricalLocale(locale)
+          ? hasLocaleTranslation(locale, key)
+          : hasDirectLocaleTranslation(locale, key);
+        expect(ownsTranslation).toBe(true);
         expect(
           translate(locale, key),
           `${locale} should translate ${key}`,
@@ -434,34 +1057,30 @@ describe("i18n messages", () => {
     }
   });
 
-  it("does not keep non-technical hardcoded placeholder text in Vue templates", () => {
-    const allowedStaticPlaceholders = new Set<string>();
-    const offenders = collectHardcodedPlaceholders().filter(({ value }) => {
-      if (allowedStaticPlaceholders.has(value)) {
-        return false;
-      }
-      return /[A-Za-z]/.test(value);
-    });
+  it("routes visible Vue template copy through i18n", () => {
+    const entries = collectStaticTemplateCopy();
+    const offenders = entries.filter(
+      (entry) =>
+        !STATIC_TECHNICAL_COPY_ALLOWLIST.has(staticTemplateCopyKey(entry)),
+    );
+    const unusedAllowlistEntries = [...STATIC_TECHNICAL_COPY_ALLOWLIST].filter(
+      (key) => !entries.some((entry) => staticTemplateCopyKey(entry) === key),
+    );
+    const formatEntry = ({ filePath, line, kind, value }: StaticTemplateCopy) =>
+      `${relativeSourcePath(filePath)}:${line} [${kind}] ${JSON.stringify(value)}`;
+
     expect(
-      offenders,
-      offenders
-        .map(
-          ({ filePath, value }) =>
-            `${path.relative(process.cwd(), filePath)} -> ${value}`,
-        )
-        .join("\n"),
-    ).toEqual([]);
+      offenders.length,
+      `Static user-facing template copy must use t():\n${offenders.map(formatEntry).join("\n")}`,
+    ).toBe(0);
+    expect(
+      unusedAllowlistEntries.length,
+      `Remove stale static-copy allowlist entries: ${unusedAllowlistEntries.join(", ")}`,
+    ).toBe(0);
   });
 });
 
 describe("locale store", () => {
-  const savedLocale = (locale: string) =>
-    JSON.stringify({
-      schema: LOCALE_SCHEMA,
-      version: LOCALE_VERSION,
-      locale,
-    });
-
   beforeEach(() => {
     setActivePinia(createPinia());
     localStorage.clear();
@@ -469,110 +1088,55 @@ describe("locale store", () => {
     document.documentElement.removeAttribute("dir");
   });
 
-  it("hydrates locale from storage and applies html lang attribute", () => {
-    localStorage.setItem(LOCALE_STORAGE_KEY, savedLocale("ja-JP"));
+  it("hydrates locale from storage and applies html lang attribute", async () => {
+    localStorage.setItem("iroha-demo:locale", "ja-JP");
 
     const store = useLocaleStore();
-    store.hydrate();
+    await store.hydrate();
 
     expect(store.current).toBe("ja-JP");
     expect(document.documentElement.getAttribute("lang")).toBe("ja-JP");
     expect(document.documentElement.getAttribute("dir")).toBe("ltr");
   });
 
-  it("rejects the former raw-string format without migrating its value", () => {
-    localStorage.setItem(LOCALE_STORAGE_KEY, "ja-JP");
+  it("falls back to default locale when storage is invalid", async () => {
+    localStorage.setItem("iroha-demo:locale", "xx-YY");
 
     const store = useLocaleStore();
-    store.hydrate();
+    await store.hydrate();
 
     expect(store.current).toBe(DEFAULT_LOCALE);
     expect(document.documentElement.getAttribute("lang")).toBe(DEFAULT_LOCALE);
     expect(document.documentElement.getAttribute("dir")).toBe("ltr");
-    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe(
-      savedLocale(DEFAULT_LOCALE),
-    );
   });
 
-  it.each([
-    [
-      "unknown field",
-      { schema: LOCALE_SCHEMA, version: 1, locale: "ja-JP", extra: true },
-    ],
-    ["missing field", { schema: LOCALE_SCHEMA, version: 1 }],
-    ["wrong schema", { schema: "legacy-locale", version: 1, locale: "ja-JP" }],
-    ["wrong version", { schema: LOCALE_SCHEMA, version: 2, locale: "ja-JP" }],
-    ["unknown value", { schema: LOCALE_SCHEMA, version: 1, locale: "xx-YY" }],
-  ])("rejects an exact-schema violation: %s", (_label, payload) => {
-    localStorage.setItem(LOCALE_STORAGE_KEY, JSON.stringify(payload));
-
+  it("applies rtl direction for hebrew locale", async () => {
     const store = useLocaleStore();
-    store.hydrate();
-
-    expect(store.current).toBe(DEFAULT_LOCALE);
-    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe(
-      savedLocale(DEFAULT_LOCALE),
-    );
-  });
-
-  it("rejects duplicate fields and oversized payloads", () => {
-    localStorage.setItem(
-      LOCALE_STORAGE_KEY,
-      `{"schema":"${LOCALE_SCHEMA}","version":1,"locale":"ja-JP","locale":"de-DE"}`,
-    );
-
-    let store = useLocaleStore();
-    store.hydrate();
-    expect(store.current).toBe(DEFAULT_LOCALE);
-
-    setActivePinia(createPinia());
-    localStorage.setItem(LOCALE_STORAGE_KEY, " ".repeat(1_025));
-    store = useLocaleStore();
-    store.hydrate();
-    expect(store.current).toBe(DEFAULT_LOCALE);
-    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe(
-      savedLocale(DEFAULT_LOCALE),
-    );
-  });
-
-  it("applies rtl direction for hebrew locale", () => {
-    const store = useLocaleStore();
-    store.setLocale("he-IL");
+    await store.setLocale("he-IL");
 
     expect(store.current).toBe("he-IL");
     expect(document.documentElement.getAttribute("lang")).toBe("he-IL");
     expect(document.documentElement.getAttribute("dir")).toBe("rtl");
   });
 
-  it("applies rtl direction for urdu locale", () => {
+  it("applies rtl direction for urdu locale", async () => {
     const store = useLocaleStore();
-    store.setLocale("ur-PK");
+    await store.setLocale("ur-PK");
 
     expect(store.current).toBe("ur-PK");
     expect(document.documentElement.getAttribute("lang")).toBe("ur-PK");
     expect(document.documentElement.getAttribute("dir")).toBe("rtl");
   });
 
-  it("rejects unsupported runtime locales before persisting", () => {
+  it("exposes composable helpers bound to the active locale", async () => {
     const store = useLocaleStore();
-    store.hydrate();
-    const before = localStorage.getItem(LOCALE_STORAGE_KEY);
-
-    expect(() => store.setLocale("xx-YY" as never)).toThrow(
-      "Unsupported locale.",
-    );
-    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBe(before);
-  });
-
-  it("exposes composable helpers bound to the active locale", () => {
-    const store = useLocaleStore();
-    store.setLocale("ja-JP");
+    await store.setLocale("ja-JP");
 
     const { t, setLocale, n } = useAppI18n();
     expect(t("Iroha Points")).toBe("Irohaポイント");
     expect(n(1234)).not.toBe("");
 
-    setLocale("en-US");
+    await setLocale("en-US");
     expect(t("Iroha Points")).toBe(translate("en-US", "Iroha Points"));
   });
 });

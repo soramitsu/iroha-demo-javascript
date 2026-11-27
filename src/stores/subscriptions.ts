@@ -47,10 +47,10 @@ export type SubscriptionDataContext = {
   toriiUrl: string;
   accountId: string;
   chainId: string;
+  networkId: string;
   networkPrefix: number;
-  observedChainId: string;
+  observedNetworkId: string;
   observedNetworkPrefix: number | null;
-  observedGenesisHash: string;
   identityStatus: string;
 };
 
@@ -116,6 +116,10 @@ const normalizeSubscriptionContext = (
   if (!toriiUrl) {
     throw new Error("Torii endpoint is required for subscription data.");
   }
+  const networkId = input.networkId.trim();
+  if (!networkId) {
+    throw new Error("NetworkId is required for subscription data.");
+  }
   const chainId = input.chainId.trim();
   if (!chainId) {
     throw new Error("Chain id is required for subscription data.");
@@ -123,7 +127,7 @@ const normalizeSubscriptionContext = (
   if (
     !Number.isInteger(input.networkPrefix) ||
     input.networkPrefix < 0 ||
-    input.networkPrefix > 0x3fff
+    input.networkPrefix > 0xffff
   ) {
     throw new Error("Network prefix is invalid for subscription data.");
   }
@@ -131,24 +135,20 @@ const normalizeSubscriptionContext = (
     input.observedNetworkPrefix !== null &&
     (!Number.isInteger(input.observedNetworkPrefix) ||
       input.observedNetworkPrefix < 0 ||
-      input.observedNetworkPrefix > 0x3fff)
+      input.observedNetworkPrefix > 0xffff)
   ) {
     throw new Error(
       "Observed network prefix is invalid for subscription data.",
     );
   }
-  const observedGenesisHash = input.observedGenesisHash.trim();
-  if (observedGenesisHash && !/^[0-9a-f]{64}$/u.test(observedGenesisHash)) {
-    throw new Error("Observed genesis hash is invalid for subscription data.");
-  }
   return {
     toriiUrl,
     accountId: input.accountId.trim(),
     chainId,
+    networkId,
     networkPrefix: input.networkPrefix,
-    observedChainId: input.observedChainId.trim(),
+    observedNetworkId: input.observedNetworkId.trim(),
     observedNetworkPrefix: input.observedNetworkPrefix,
-    observedGenesisHash,
     identityStatus: input.identityStatus.trim(),
   };
 };
@@ -160,10 +160,10 @@ const contextsMatch = (
   left?.toriiUrl === right?.toriiUrl &&
   left?.accountId === right?.accountId &&
   left?.chainId === right?.chainId &&
+  left?.networkId === right?.networkId &&
   left?.networkPrefix === right?.networkPrefix &&
-  left?.observedChainId === right?.observedChainId &&
+  left?.observedNetworkId === right?.observedNetworkId &&
   left?.observedNetworkPrefix === right?.observedNetworkPrefix &&
-  left?.observedGenesisHash === right?.observedGenesisHash &&
   left?.identityStatus === right?.identityStatus;
 
 const subscriptionMutationKey = (
@@ -174,10 +174,10 @@ const subscriptionMutationKey = (
     context.toriiUrl,
     context.accountId,
     context.chainId,
+    context.networkId,
     context.networkPrefix,
-    context.observedChainId,
+    context.observedNetworkId,
     context.observedNetworkPrefix,
-    context.observedGenesisHash,
     context.identityStatus,
     subscriptionId,
   ]);
@@ -243,7 +243,6 @@ const assertSuccessfulSubscriptionResult = (
 };
 
 const SUBSCRIPTION_PAGE_SIZE = 100;
-const SUBSCRIPTION_MAX_ITEMS = 10_000;
 
 const loadAllSubscriptionRecords = async (context: SubscriptionDataContext) => {
   const items: SubscriptionListItemView[] = [];
@@ -259,9 +258,6 @@ const loadAllSubscriptionRecords = async (context: SubscriptionDataContext) => {
     if (
       !Number.isSafeInteger(page.total) ||
       page.total < 0 ||
-      page.total > SUBSCRIPTION_MAX_ITEMS ||
-      !Array.isArray(page.items) ||
-      page.items.length > SUBSCRIPTION_PAGE_SIZE ||
       (expectedTotal !== null && page.total !== expectedTotal)
     ) {
       throw new Error("Subscription pagination returned an invalid total.");
@@ -299,9 +295,6 @@ const loadAllSubscriptionPlans = async (context: SubscriptionDataContext) => {
     if (
       !Number.isSafeInteger(page.total) ||
       page.total < 0 ||
-      page.total > SUBSCRIPTION_MAX_ITEMS ||
-      !Array.isArray(page.items) ||
-      page.items.length > SUBSCRIPTION_PAGE_SIZE ||
       (expectedTotal !== null && page.total !== expectedTotal)
     ) {
       throw new Error(
@@ -666,6 +659,7 @@ export const useSubscriptionStore = defineStore("subscriptions", {
         const result = await reconcileSubscriptionMutation({
           toriiUrl: context.toriiUrl,
           chainId: context.chainId,
+          networkId: context.networkId,
           networkPrefix: context.networkPrefix,
           accountId: context.accountId,
           subscriptionId: current.subscriptionId,

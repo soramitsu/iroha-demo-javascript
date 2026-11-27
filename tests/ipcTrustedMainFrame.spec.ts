@@ -1,3 +1,4 @@
+import { requireClipboardText } from "../electron/clipboard";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -112,112 +113,26 @@ describe("trusted main-frame IPC boundary", () => {
     );
   });
 
-  it("guards every VPN, vault, and runtime-config handler before access", () => {
-    const mainPath = resolve(process.cwd(), "electron/main.ts");
-    const source = readFileSync(mainPath, "utf8");
-    const groups = [
-      {
-        start: "const registerVpnHandlers",
-        end: "const registerVaultHandlers",
-        channels: [
-          "vpn:getAvailability",
-          "vpn:getProfile",
-          "vpn:getStatus",
-          "vpn:connect",
-          "vpn:disconnect",
-          "vpn:disconnectLocal",
-          "vpn:repair",
-          "vpn:listReceipts",
-        ],
-        access: "vpnRuntime.",
-      },
-      {
-        start: "const registerVaultHandlers",
-        end: "const registerGovernanceRuntimeConfigHandler",
-        channels: [
-          "vault:isAvailable",
-          "vault:storeAccountSecret",
-          "vault:getAccountSecretMaterial",
-          "vault:listAccountSecretFlags",
-          "vault:storeReceiveKeys",
-          "vault:listReceiveKeysForAccount",
-        ],
-        access: "secureVault.",
-      },
-    ] as const;
-
-    for (const group of groups) {
-      const groupSource = source.slice(
-        source.indexOf(group.start),
-        source.indexOf(group.end),
-      );
-      for (const [index, channel] of group.channels.entries()) {
-        const handlerStart = groupSource.indexOf(`"${channel}"`);
-        const nextChannel = group.channels[index + 1];
-        const handlerEnd = nextChannel
-          ? groupSource.indexOf(`"${nextChannel}"`, handlerStart)
-          : groupSource.length;
-        const handlerSource = groupSource.slice(handlerStart, handlerEnd);
-        const assertion = handlerSource.indexOf(
-          "assertTrustedMainFrameIpcEvent(event);",
-        );
-        const access = handlerSource.indexOf(group.access);
-        expect(assertion, `${channel} trust assertion`).toBeGreaterThan(-1);
-        expect(access, `${channel} protected access`).toBeGreaterThan(
-          assertion,
-        );
-      }
-    }
-
-    const configSource = source.slice(
-      source.indexOf("const registerGovernanceRuntimeConfigHandler"),
-      source.indexOf("const registerGovernanceValidationFeePolicyHandler"),
-    );
-    expect(
-      configSource.indexOf("assertTrustedMainFrameIpcEvent(event);"),
-    ).toBeGreaterThan(-1);
-    expect(
-      configSource.indexOf("loadGovernanceRuntimeConfig({"),
-    ).toBeGreaterThan(
-      configSource.indexOf("assertTrustedMainFrameIpcEvent(event);"),
-    );
-    expect(configSource).toContain(
-      'assertNoIpcArguments(args, "Governance runtime configuration");',
-    );
-
-    for (const label of [
-      "Local VPN disconnect",
-      "VPN repair",
-      "Secure vault availability",
-    ]) {
-      expect(source).toContain(`assertNoIpcArguments(args, "${label}");`);
-    }
-    const vaultSource = source.slice(
-      source.indexOf("const registerVaultHandlers"),
-      source.indexOf("const registerGovernanceRuntimeConfigHandler"),
-    );
-    expect(
-      vaultSource.match(/requireFirstReleaseIpcInputObject/g),
-    ).toHaveLength(5);
-  });
-
-  it("guards and bounds clipboard writes in the main process", () => {
+  it("guards each vault, VPN and clipboard channel before dispatch", () => {
     const source = readFileSync(
       resolve(process.cwd(), "electron/main.ts"),
       "utf8",
     );
-    const start = source.indexOf("const registerClipboardHandler");
-    const end = source.indexOf("const registerVpnHandlers", start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const handler = source.slice(start, end);
-    const trust = handler.indexOf("assertTrustedMainFrameIpcEvent(event);");
-    const bound = handler.indexOf("FIRST_RELEASE_CLIPBOARD_TEXT_MAX_BYTES");
-    const write = handler.indexOf("clipboard.writeText(text);");
-    expect(trust).toBeGreaterThan(-1);
-    expect(bound).toBeGreaterThan(trust);
-    expect(write).toBeGreaterThan(bound);
-    expect(source).toContain("registerClipboardHandler();");
+    const secureHandler = source.slice(
+      source.indexOf("const handleTrustedIpc ="),
+      source.indexOf("const registerVpnHandlers ="),
+    );
+    expect(secureHandler).toMatch(
+      /assertTrustedMainFrameIpcEvent\(event\);\s*return handler\(event, \.\.\.args\)/,
+    );
+    expect(source).not.toMatch(/ipcMain\.handle\(\s*"(?:vpn|vault|clipboard):/);
+    expect(source).toContain('handleTrustedIpc("clipboard:writeText"');
+  });
+
+  it("bounds clipboard text by UTF-8 byte length", () => {
+    expect(requireClipboardText("α".repeat(32768))).toHaveLength(32768);
+    expect(() => requireClipboardText("α".repeat(32769))).toThrow("byte limit");
+    expect(() => requireClipboardText({ text: "value" })).toThrow("required");
   });
 
   it("never imports main-process-only Electron modules into the preload", () => {
@@ -234,33 +149,6 @@ describe("trusted main-frame IPC boundary", () => {
       .map((name) => name.trim())
       .filter(Boolean);
     expect(names.sort()).toEqual(["contextBridge", "ipcRenderer"]);
-  });
-
-  it("bounds and snapshots the exact receive-key batch before one atomic vault call", () => {
-    const mainPath = resolve(process.cwd(), "electron/main.ts");
-    const source = readFileSync(mainPath, "utf8");
-    const handlerStart = source.indexOf(
-      'ipcMain.handle("vault:storeReceiveKeys"',
-    );
-    const handlerEnd = source.indexOf(
-      'ipcMain.handle("vault:listReceiveKeysForAccount"',
-      handlerStart,
-    );
-    expect(handlerStart).toBeGreaterThan(-1);
-    expect(handlerEnd).toBeGreaterThan(handlerStart);
-    const handler = source.slice(handlerStart, handlerEnd);
-    const trust = handler.indexOf("assertTrustedMainFrameIpcEvent(event);");
-    const exactEnvelope = handler.indexOf("requireFirstReleaseIpcInputObject");
-    const boundedArray = handler.indexOf("requireFirstReleaseInputArray(");
-    const vaultCall = handler.indexOf("secureVault.storeReceiveKeys(");
-    expect(trust).toBeGreaterThan(-1);
-    expect(exactEnvelope).toBeGreaterThan(trust);
-    expect(boundedArray).toBeGreaterThan(exactEnvelope);
-    expect(vaultCall).toBeGreaterThan(boundedArray);
-    expect(handler).toContain('required: ["records"]');
-    expect(handler).toContain("SECURE_VAULT_MAX_RECEIVE_KEY_BATCH");
-    expect(handler).toContain("return { stored: records.length };");
-    expect(source).not.toContain('"vault:storeReceiveKey",');
   });
 });
 

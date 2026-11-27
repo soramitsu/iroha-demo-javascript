@@ -1,6 +1,6 @@
-import {
+import type {
   BrowserMultiFormatReader,
-  type IScannerControls,
+  IScannerControls,
 } from "@zxing/browser";
 import { nextTick, onBeforeUnmount, ref } from "vue";
 import { toUserFacingErrorMessage } from "@/utils/errorMessage";
@@ -22,7 +22,6 @@ export const useQrScanner = (
   options: UseQrScannerOptions = {},
 ) => {
   const t: Translate = options.translate ?? ((key) => key);
-  const reader = new BrowserMultiFormatReader();
   const scanning = ref(false);
   const screenScanning = ref(false);
   const message = ref("");
@@ -30,6 +29,33 @@ export const useQrScanner = (
   const fileInputRef = ref<HTMLInputElement | null>(null);
   let controls: IScannerControls | null = null;
   let scannerRunId = 0;
+  let disposed = false;
+  let readerPromise: Promise<BrowserMultiFormatReader> | null = null;
+
+  const getReader = () => {
+    if (disposed) {
+      return Promise.reject(new Error("QR scanner has been disposed."));
+    }
+    if (readerPromise) {
+      return readerPromise;
+    }
+
+    const loadPromise = import("@zxing/browser").then(
+      ({ BrowserMultiFormatReader: Reader }) => {
+        if (disposed) {
+          throw new Error("QR scanner has been disposed.");
+        }
+        return new Reader();
+      },
+    );
+    readerPromise = loadPromise;
+    void loadPromise.catch(() => {
+      if (readerPromise === loadPromise) {
+        readerPromise = null;
+      }
+    });
+    return loadPromise;
+  };
 
   const cameraConstraints: MediaStreamConstraints = {
     video: {
@@ -78,6 +104,10 @@ export const useQrScanner = (
       return;
     }
     try {
+      const reader = await getReader();
+      if (runId !== scannerRunId || disposed) {
+        return;
+      }
       let shouldStop = false;
       let scannerControls: IScannerControls | null = null;
       const requestStop = () => {
@@ -110,6 +140,9 @@ export const useQrScanner = (
         stop();
       }
     } catch (error) {
+      if (disposed || runId !== scannerRunId) {
+        return;
+      }
       scanning.value = false;
       message.value = toUserFacingErrorMessage(
         error,
@@ -191,10 +224,17 @@ export const useQrScanner = (
         throw new Error(t("Unable to capture a screen frame."));
       }
       context.drawImage(screenVideo, 0, 0, canvas.width, canvas.height);
+      const reader = await getReader();
+      if (disposed) {
+        return;
+      }
       const result = reader.decodeFromCanvas(canvas);
       onDecoded(result.getText());
       message.value = t("QR decoded successfully.");
     } catch (error) {
+      if (disposed) {
+        return;
+      }
       const name = String((error as Error | undefined)?.name ?? "");
       if (name === "NotFoundException") {
         message.value = t("No QR code found on the selected screen.");
@@ -230,7 +270,14 @@ export const useQrScanner = (
     const url = URL.createObjectURL(file);
     message.value = t("Processing image...");
     try {
+      const reader = await getReader();
+      if (disposed) {
+        return;
+      }
       const result = await reader.decodeFromImageUrl(url);
+      if (disposed) {
+        return;
+      }
       if (result) {
         onDecoded(result.getText());
         message.value = t("QR decoded successfully.");
@@ -238,6 +285,9 @@ export const useQrScanner = (
         message.value = t("Unable to read QR from image.");
       }
     } catch (error) {
+      if (disposed) {
+        return;
+      }
       message.value = toUserFacingErrorMessage(
         error,
         t("Unable to decode the selected image."),
@@ -248,7 +298,13 @@ export const useQrScanner = (
     }
   };
 
-  onBeforeUnmount(stop);
+  const dispose = () => {
+    disposed = true;
+    stop();
+    readerPromise = null;
+  };
+
+  onBeforeUnmount(dispose);
 
   return {
     scanning,

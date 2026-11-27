@@ -1,971 +1,887 @@
 <template>
   <section class="send-shell">
     <header class="send-header">
-      <p class="send-account-copy">
-        <span>{{ t("From") }}</span>
-        <strong>
-          {{
-            activeAccount?.displayName ||
-            activeAccount?.i105AccountId ||
-            activeAccount?.accountId ||
-            t("Configure account first")
-          }}
-        </strong>
-      </p>
+      <div>
+        <p class="section-label">{{ t("From") }}</p>
+        <h2>{{ activeAccountLabel }}</h2>
+      </div>
+      <div v-if="!review" class="send-tools">
+        <AppButton variant="secondary" @click="toggleScanner">{{
+          t("Scan payment QR")
+        }}</AppButton>
+        <AppButton variant="ghost" @click="scanner.openFilePicker">{{
+          t("Upload QR image")
+        }}</AppButton>
+        <input
+          ref="scannerFileInputRef"
+          type="file"
+          accept="image/*"
+          class="sr-only"
+          :aria-label="t('Upload QR image')"
+          @change="scanner.decodeFile"
+        />
+      </div>
     </header>
-
-    <div class="send-layout">
-      <aside class="send-context">
-        <div class="send-balance">
-          <span class="send-balance-label">{{ t("Available balance") }}</span>
-          <strong class="send-balance-value">{{ activeAssetBalance }}</strong>
-          <span class="send-balance-asset">{{ activeAssetLabel }}</span>
-          <p
-            v-if="sendAssetsError"
-            class="send-balance-error"
-            data-testid="send-assets-error"
-            role="alert"
-          >
-            {{ sendAssetsError }}
-          </p>
+    <QrScannerSheet
+      :open="scannerSheetOpen"
+      :title="t('Scan payment QR')"
+      :description="t('Scan a wallet address QR.')"
+      :close-label="t('Cancel')"
+      @close="closeScanner"
+    >
+      <div class="scanner-frame active">
+        <div class="scanner">
+          <video ref="scannerVideoRef" autoplay muted playsinline></video>
         </div>
-        <details class="technical-details compact send-source-details">
-          <summary>{{ t("Payment details") }}</summary>
-          <dl class="send-data-list">
-            <div>
-              <dt>{{ t("From") }}</dt>
-              <dd>
-                {{ activeAccountDisplayId || t("Configure account first") }}
-              </dd>
-            </div>
-            <div>
-              <dt>{{ t("Asset") }}</dt>
-              <dd>{{ activeAssetLabel }}</dd>
-              <dd v-if="activeAssetAlias" class="send-kpi-sub">
-                {{ activeAssetCanonicalLabel }}
-              </dd>
-            </div>
-          </dl>
-        </details>
+      </div>
+    </QrScannerSheet>
+    <div class="send-layout">
+      <aside class="send-balance-card">
+        <p class="section-label">{{ t("Available balance") }}</p>
+        <strong>{{ displayQuantity(activeAssetBalance) }}</strong>
+        <span>{{ activeAssetLabel }}</span>
+        <p v-if="assetsError" class="helper error" role="alert">
+          {{ assetsError }}
+        </p>
       </aside>
-
-      <div class="send-form-pane">
-        <template v-if="!reviewing">
-          <div class="form-grid send-form">
+      <section class="send-form-card">
+        <form v-if="!review" @submit.prevent="openReview">
+          <div class="form-grid">
+            <label>
+              {{ t("Asset") }}
+              <select
+                v-model="selectedAssetDefinitionId"
+                :disabled="preparing || assetsLoading"
+                data-testid="send-asset-select"
+              >
+                <option
+                  v-for="asset in assetOptions"
+                  :key="asset.id"
+                  :value="asset.id"
+                >
+                  {{ asset.label }}
+                </option>
+              </select>
+            </label>
             <label>
               {{ t("Recipient") }}
               <input
                 v-model="form.destination"
                 data-testid="destination-account-input"
+                autocomplete="off"
+                spellcheck="false"
+                required
+                aria-describedby="send-recipient-hint"
               />
-              <span
-                v-if="destinationResolutionMessage"
-                class="field-feedback recipient-resolution"
-                :class="{ error: destinationResolution.error }"
-              >
-                {{ destinationResolutionMessage }}
-              </span>
+              <span id="send-recipient-hint" class="helper">{{
+                t("Paste a wallet address or enter a registered alias.")
+              }}</span>
             </label>
             <label>
               {{ t("Amount") }}
               <input
                 v-model="form.quantity"
-                type="number"
-                min="0"
-                step="0.01"
+                type="text"
+                inputmode="decimal"
+                data-testid="send-amount-input"
+                required
+                aria-required="true"
+                :aria-describedby="
+                  amountValidationMessage ? 'send-amount-feedback' : undefined
+                "
+                :aria-invalid="amountValidationMessage ? 'true' : undefined"
+                @blur="amountTouched = true"
               />
+              <span
+                v-if="amountValidationMessage"
+                id="send-amount-feedback"
+                class="field-feedback error"
+                data-testid="send-amount-feedback"
+                role="alert"
+                >{{ amountValidationMessage }}</span
+              >
             </label>
-            <label>
-              {{ t("Memo (optional)") }}
-              <input
-                v-model="form.memo"
-                data-testid="send-memo-input"
-                maxlength="1024"
-              />
-            </label>
+            <label
+              >{{ t("Memo (optional)")
+              }}<input v-model="form.memo" maxlength="256"
+            /></label>
           </div>
-
-          <p class="transaction-fee-note">
-            <span>{{ t("Fee") }}</span>
-            <strong>{{ formatTransactionFee(null, t) }}</strong>
+          <p class="helper">
+            {{
+              t(
+                "Your network fee and maximum total will appear before you send.",
+              )
+            }}
           </p>
           <p
             v-if="!networkWriteSupported"
-            class="helper send-note"
+            class="helper"
             data-testid="send-write-prerequisite"
-            role="status"
           >
             {{ networkWritePrerequisite }}
           </p>
-          <div class="actions send-primary-actions">
-            <button
-              data-testid="send-review-button"
-              data-ui-primary-action
-              :disabled="sending || !isValid"
-              @click="openReview"
+          <p v-if="scannerMessage" class="helper">{{ scannerMessage }}</p>
+          <div class="send-actions">
+            <AppButton
+              v-if="pendingRecoveryFailed"
+              variant="secondary"
+              data-testid="send-pending-retry"
+              @click="recoverPendingPayment(currentContext, reviewGeneration)"
+              >{{ t("Try again") }}</AppButton
             >
-              {{ t("Review") }}
-            </button>
+            <AppButton
+              v-if="preparing"
+              variant="secondary"
+              @click="cancelReview"
+              >{{ t("Cancel") }}</AppButton
+            >
+            <AppButton
+              type="submit"
+              data-testid="send-review-button"
+              :loading="preparing || recoveringPending"
+              :disabled="
+                preparing ||
+                recoveringPending ||
+                pendingRecoveryFailed ||
+                !isValid
+              "
+              >{{
+                preparing
+                  ? t("Checking recipient and fee…")
+                  : recoveringPending
+                    ? t("Please wait…")
+                    : t("Review payment")
+              }}</AppButton
+            >
+          </div>
+        </form>
+        <template v-else>
+          <header class="review-header">
+            <p class="section-label">
+              {{ pendingHash ? t("Payment submitted") : t("Review payment") }}
+            </p>
+            <h2>
+              {{ displayQuantity(review.transfer.quantity) }}
+              {{
+                formatAssetDefinitionLabel(review.transfer.assetDefinitionId)
+              }}
+            </h2>
+          </header>
+          <MetricList :items="reviewItems" />
+          <dl class="send-fee-summary">
+            <template
+              v-for="(line, index) in review.feeLines"
+              :key="`${line.kind}:${line.assetDefinitionId}:${index}`"
+            >
+              <dt>
+                {{ t("Maximum network fee") }}
+                <span class="helper">{{
+                  line.kind === "nexus" ? t("Network") : t("Execution")
+                }}</span>
+              </dt>
+              <dd>
+                {{ displayQuantity(line.maximumAmount) }}
+                {{ formatAssetDefinitionLabel(line.assetDefinitionId) }}
+              </dd>
+            </template>
+            <template v-if="!review.feeLines.length"
+              ><dt>{{ t("Maximum network fee") }}</dt>
+              <dd>{{ displayQuantity("0") }}</dd></template
+            >
+            <template
+              v-for="line in review.maximumDebits"
+              :key="line.assetDefinitionId"
+            >
+              <dt class="send-total">{{ t("Maximum total debit") }}</dt>
+              <dd class="send-total">
+                {{ displayQuantity(line.maximumAmount) }}
+                {{ formatAssetDefinitionLabel(line.assetDefinitionId) }}
+              </dd>
+            </template>
+          </dl>
+          <p class="helper">
+            {{
+              t(
+                "These are the maximum amounts you authorize. The final fee may be lower.",
+              )
+            }}
+          </p>
+          <TechnicalDisclosure :summary="t('Payment details')">
+            <MetricList
+              :items="[
+                { label: t('NetworkId'), value: review.context.networkId },
+                { label: t('Torii endpoint'), value: review.context.toriiUrl },
+                {
+                  label: t('Asset ID'),
+                  value: review.transfer.assetDefinitionId,
+                },
+              ]"
+            />
+          </TechnicalDisclosure>
+          <p v-if="reviewExpired && !pendingHash" class="helper" role="status">
+            {{ t("Review timed out. Review this payment again.") }}
+          </p>
+          <div class="send-actions split">
+            <AppButton
+              v-if="!pendingHash"
+              variant="secondary"
+              :disabled="sending"
+              @click="cancelReview"
+              >{{ t("Edit payment") }}</AppButton
+            >
+            <AppButton
+              v-if="reviewExpired && !pendingHash"
+              data-testid="send-review-again-button"
+              :loading="preparing"
+              @click="openReview"
+              >{{ t("Review again") }}</AppButton
+            >
+            <AppButton
+              v-else
+              data-testid="send-confirm-button"
+              :loading="sending"
+              :disabled="sending"
+              @click="handleSend"
+              >{{
+                pendingHash ? t("Check payment status") : t("Confirm and send")
+              }}</AppButton
+            >
           </div>
         </template>
-
-        <section v-else class="send-review" :aria-label="t('Review')">
-          <header class="send-review-header">
-            <p class="send-review-kicker">{{ t("Review") }}</p>
-            <h2>{{ t("Send") }}</h2>
-          </header>
-          <dl class="send-review-list">
-            <div>
-              <dt>{{ t("Recipient") }}</dt>
-              <dd>{{ reviewDestinationLabel }}</dd>
-            </div>
-            <div>
-              <dt>{{ t("Amount") }}</dt>
-              <dd>{{ normalizedQuantity }} {{ activeAssetLabel }}</dd>
-            </div>
-            <div v-if="form.memo">
-              <dt>{{ t("Memo (optional)") }}</dt>
-              <dd>{{ form.memo }}</dd>
-            </div>
-            <div>
-              <dt>{{ t("Fee") }}</dt>
-              <dd>{{ formatTransactionFee(null, t) }}</dd>
-            </div>
-          </dl>
-          <div class="actions send-review-actions">
-            <button
-              type="button"
-              class="secondary"
-              :disabled="sending"
-              @click="reviewing = false"
-            >
-              {{ t("Back") }}
-            </button>
-            <button
-              data-testid="send-confirm-button"
-              data-ui-primary-action
-              :disabled="sending || !isValid"
-              @click="handleSend"
-            >
-              {{ sending ? t("Submitting…") : t("Send") }}
-            </button>
-          </div>
-        </section>
-
-        <div class="send-feedback">
-          <p
-            v-if="statusMessage"
-            class="helper send-note send-status"
-            :class="'send-status-' + statusTone"
-            :role="statusTone === 'error' ? 'alert' : 'status'"
-            :aria-live="statusTone === 'error' ? 'assertive' : 'polite'"
-          >
-            {{ statusMessage }}
+        <InlineAlert
+          v-if="statusMessage"
+          :tone="statusTone"
+          :title="statusTitle"
+          ><p>{{ statusMessage }}</p></InlineAlert
+        >
+        <div v-if="pendingHash" class="send-pending-hash">
+          <p class="helper">
+            {{
+              t(
+                "Payment status is still being confirmed. Checking again will not send another payment.",
+              )
+            }}
           </p>
+          <p class="mono">{{ pendingHash }}</p>
         </div>
-      </div>
+      </section>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { readWalletHoldings } from "@/utils/walletHoldings";
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import {
+  AppButton,
+  InlineAlert,
+  MetricList,
+  QrScannerSheet,
+  TechnicalDisclosure,
+} from "@/components/ui";
 import { useAppI18n } from "@/composables/useAppI18n";
+import { useQrScanner } from "@/composables/useQrScanner";
 import {
   fetchAccountAssets,
-  resolveAccountAlias,
-  transferAsset,
+  getPendingAssetTransfer,
+  prepareAssetTransfer,
+  confirmAssetTransfer,
+  cancelAssetTransfer,
 } from "@/services/iroha";
 import { useEndpointStore } from "@/stores/endpoint";
 import { useSessionStore } from "@/stores/session";
-import { getPublicAccountId } from "@/utils/accountId";
+import type { AccountAssetsResponse } from "@/types/iroha";
+import type {
+  AssetTransferContext,
+  PreparedAssetTransfer,
+} from "@/types/assetTransfer";
+import { CHAIN_PRESETS } from "@/constants/chains";
+import { getAccountDisplayLabel, getPublicAccountId } from "@/utils/accountId";
 import {
   extractAssetDefinitionId,
   formatAssetDefinitionLabel,
-  resolveToriiXorAsset,
+  resolveWalletAsset,
 } from "@/utils/assetId";
 import { toUserFacingErrorMessage } from "@/utils/errorMessage";
 import {
-  appendTransactionFee,
-  formatTransactionFee,
-} from "@/utils/transactionFee";
+  compareCanonicalQuantities,
+  formatDisplayQuantity,
+  parseCanonicalQuantity,
+  type CanonicalQuantity,
+} from "@/utils/quantity";
+import { appendTransactionFee } from "@/utils/transactionFee";
 import { assertFinalizedSubmissionResult } from "@/utils/transactionFinality";
-import type { AccountAssetsResponse } from "@/types/iroha";
 
 const session = useSessionStore();
-const endpointStore = useEndpointStore();
+const endpoint = useEndpointStore();
+const { t, localeStore } = useAppI18n();
 const activeAccount = computed(() => session.activeAccount);
-const { t } = useAppI18n();
-const activeAccountDisplayId = computed(() =>
+const activeAccountId = computed(() =>
   getPublicAccountId(activeAccount.value, session.connection.networkPrefix),
 );
-const requestAccountId = computed(
-  () => activeAccountDisplayId.value || activeAccount.value?.accountId || "",
+const activeAccountLabel = computed(() =>
+  getAccountDisplayLabel(
+    activeAccount.value,
+    t("Configure account first"),
+    session.connection.networkPrefix,
+  ),
 );
-const sendAssets = ref<AccountAssetsResponse["items"]>([]);
-const sendAssetsState = ref<"idle" | "loading" | "ready" | "error">("idle");
-const sendAssetsError = ref("");
-let sendAssetsRequestSequence = 0;
-const form = reactive({
-  destination: "",
-  quantity: "0",
-  memo: "",
-});
+const currentContext = computed<AssetTransferContext>(() => ({
+  toriiUrl: session.connection.toriiUrl,
+  chainId: session.connection.chainId,
+  networkId: session.connection.networkId,
+  networkPrefix: session.connection.networkPrefix,
+  accountId: activeAccountId.value,
+}));
+const displayQuantity = (value: string) =>
+  formatDisplayQuantity(value, localeStore.current);
+const form = reactive({ destination: "", quantity: "", memo: "" });
+const assets = ref<AccountAssetsResponse["items"]>([]);
+const assetsError = ref("");
+const assetsLoading = ref(false);
+const review = ref<PreparedAssetTransfer | null>(null);
+const preparing = ref(false);
+const recoveringPending = ref(false);
+const pendingRecoveryFailed = ref(false);
 const sending = ref(false);
-const reviewing = ref(false);
+const pendingHash = ref("");
+const reviewExpired = ref(false);
 const statusMessage = ref("");
-const statusTone = ref<"neutral" | "success" | "error">("neutral");
-const destinationResolution = reactive({
-  input: "",
-  toriiUrl: "",
-  networkPrefix: null as number | null,
-  accountId: "",
-  alias: "",
-  resolved: false,
-  resolving: false,
-  error: "",
+const statusTitle = ref("");
+const statusTone = ref<"success" | "danger" | "neutral">("neutral");
+const amountTouched = ref(false);
+let assetRequestGeneration = 0;
+let reviewGeneration = 0;
+let reviewTimer: ReturnType<typeof setTimeout> | undefined;
+const requestedAsset =
+  new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("asset") ??
+  "";
+const selectedAssetDefinitionId = ref(requestedAsset);
+const assetOptions = computed(() =>
+  assets.value
+    .filter((asset) => asset.scope === "global")
+    .map((asset) => ({
+      id: extractAssetDefinitionId(asset.asset),
+      label: formatAssetDefinitionLabel(asset.asset),
+    })),
+);
+const activeAsset = computed(() =>
+  selectedAssetDefinitionId.value
+    ? (assets.value.find(
+        (asset) =>
+          asset.scope === "global" &&
+          extractAssetDefinitionId(asset.asset) ===
+            selectedAssetDefinitionId.value,
+      ) ?? null)
+    : resolveWalletAsset(assets.value, session.connection.assetDefinitionId),
+);
+const activeAssetDefinitionId = computed(() =>
+  extractAssetDefinitionId(activeAsset.value?.asset),
+);
+const activeAssetLabel = computed(() =>
+  formatAssetDefinitionLabel(activeAssetDefinitionId.value, t("—")),
+);
+const activeAssetBalance = computed(
+  () =>
+    activeAsset.value?.quantity ??
+    (assetsLoading.value
+      ? t("Refreshing…")
+      : assetsError.value
+        ? t("Unavailable")
+        : t("—")),
+);
+const normalizedQuantity = computed(() => form.quantity);
+const parsedQuantity = computed<CanonicalQuantity | null>(() => {
+  try {
+    return form.quantity ? parseCanonicalQuantity(form.quantity) : null;
+  } catch {
+    return null;
+  }
 });
-let destinationResolveTimer: ReturnType<typeof setTimeout> | null = null;
-let destinationResolveSequence = 0;
-
-const normalizedQuantity = computed(() => String(form.quantity).trim());
-const destinationValue = computed(() => form.destination.trim());
-const destinationResolutionMatchesContext = computed(
-  () =>
-    destinationResolution.input === destinationValue.value &&
-    destinationResolution.toriiUrl === session.connection.toriiUrl &&
-    destinationResolution.networkPrefix === session.connection.networkPrefix,
-);
-const destinationResolutionIsUsable = computed(
-  () =>
-    destinationResolutionMatchesContext.value &&
-    !destinationResolution.resolving &&
-    !destinationResolution.error &&
-    Boolean(destinationResolution.accountId),
-);
-const resolvedDestinationAccountId = computed(() =>
-  destinationResolutionIsUsable.value ? destinationResolution.accountId : "",
-);
-const destinationAccountIdForSubmit = computed(
-  () => resolvedDestinationAccountId.value || destinationValue.value,
-);
-const reviewDestinationLabel = computed(
-  () => destinationAccountIdForSubmit.value || destinationValue.value,
-);
-const destinationResolutionMessage = computed(() => {
-  if (!destinationResolutionMatchesContext.value) {
-    return "";
+const parsedBalance = computed<CanonicalQuantity | null>(() => {
+  try {
+    return activeAsset.value
+      ? parseCanonicalQuantity(activeAsset.value.quantity)
+      : null;
+  } catch {
+    return null;
   }
-  if (destinationResolution.resolving) {
-    return t("Resolving recipient…");
+});
+const scannerSheetOpen = ref(false);
+const scanner = useQrScanner(
+  (payload) => {
+    form.destination = payload.trim();
+    closeScanner();
+  },
+  { translate: t },
+);
+const scannerVideoRef = scanner.videoRef;
+const scannerFileInputRef = scanner.fileInputRef;
+const scannerMessage = scanner.message;
+const amountValidationMessage = computed(() => {
+  if (!normalizedQuantity.value) {
+    return amountTouched.value
+      ? t("{label} must be greater than zero.", { label: t("Amount") })
+      : "";
   }
-  if (destinationResolution.error) {
-    return destinationResolution.error;
+  if (!parsedQuantity.value) {
+    try {
+      parseCanonicalQuantity(normalizedQuantity.value);
+    } catch (cause) {
+      return t(toUserFacingErrorMessage(cause, t("Transaction failed.")));
+    }
   }
-  if (destinationResolution.resolved && destinationResolution.accountId) {
-    return t("Alias {alias} resolves to {accountId}.", {
-      alias: destinationResolution.alias || destinationResolution.input,
-      accountId: destinationResolution.accountId,
-    });
+  if (!parsedQuantity.value || parsedQuantity.value.mantissa <= 0n) {
+    return t("{label} must be greater than zero.", { label: t("Amount") });
+  }
+  if (assetsLoading.value) return t("Refreshing…");
+  if (assetsError.value) return assetsError.value;
+  if (!activeAsset.value || !parsedBalance.value) {
+    return t("No assets found for this account.");
   }
   if (
-    destinationResolution.accountId &&
-    destinationResolution.accountId !== destinationResolution.input
+    compareCanonicalQuantities(parsedQuantity.value, parsedBalance.value) > 0
   ) {
-    return t("Recipient normalized to {accountId}.", {
-      accountId: destinationResolution.accountId,
+    return t("Amount exceeds available {label} ({amount} {symbol}).", {
+      label: activeAssetLabel.value,
+      amount: activeAssetBalance.value,
+      symbol: activeAssetLabel.value,
     });
   }
   return "";
 });
-const resolvedAssetDefinitionId = computed(
-  () =>
-    extractAssetDefinitionId(session.connection.assetDefinitionId).trim() ||
-    session.connection.assetDefinitionId.trim(),
-);
-const activeAsset = computed(() =>
-  resolveToriiXorAsset(sendAssets.value, [
-    resolvedAssetDefinitionId.value,
-    session.connection.assetDefinitionId,
-  ]),
-);
-const activeAssetId = computed(
-  () => activeAsset.value?.asset_id || resolvedAssetDefinitionId.value,
-);
-const activeAssetAlias = computed(() =>
-  String(activeAsset.value?.asset_alias ?? activeAsset.value?.asset_name ?? "")
-    .trim()
-    .replace(/^@/, ""),
-);
-const activeAssetCanonicalLabel = computed(() =>
-  formatAssetDefinitionLabel(activeAssetId.value, t("—")),
-);
-const activeAssetLabel = computed(
-  () => activeAssetAlias.value || activeAssetCanonicalLabel.value,
-);
-const activeAssetBalance = computed(() => {
-  if (sendAssetsState.value === "error") {
-    return t("Unavailable");
-  }
-  if (sendAssetsState.value !== "ready") {
-    return t("—");
-  }
-  return activeAsset.value?.quantity ?? "0";
-});
-const sendAssetsReady = computed(() => sendAssetsState.value === "ready");
-const isAmountValid = computed(() => Number(form.quantity) > 0);
-const isMemoValid = computed(() => {
-  if (!form.memo) return true;
-  if (
-    form.memo.trim() !== form.memo ||
-    form.memo.normalize("NFC") !== form.memo
-  ) {
-    return false;
-  }
-  for (const character of form.memo) {
-    const codePoint = character.codePointAt(0);
-    if (codePoint === undefined || codePoint <= 0x1f || codePoint === 0x7f) {
-      return false;
-    }
-  }
-  return (
-    !/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(form.memo) &&
-    new TextEncoder().encode(form.memo).byteLength <= 1_024
-  );
-});
-const isDestinationValid = computed(() => {
-  if (!destinationValue.value) {
-    return false;
-  }
-  return !(
-    destinationResolutionMatchesContext.value && destinationResolution.error
-  );
-});
 const networkWriteSupported = computed(
   () =>
-    endpointStore.writeAllowed &&
-    endpointStore.inspection?.features.assetTransfers.supported === true,
+    endpoint.writeAllowed &&
+    endpoint.inspection?.features.assetTransfers.supported === true,
 );
 const networkWritePrerequisite = computed(() => {
-  if (endpointStore.state === "checking") {
+  if (endpoint.state === "checking") {
     return t("Wait for endpoint capability inspection to finish.");
   }
-  if (!endpointStore.writeAllowed) {
+  if (!endpoint.writeAllowed) {
     return (
-      endpointStore.diagnostic ||
+      endpoint.diagnostic ||
       t("Writes are blocked until the endpoint identity is verified.")
     );
   }
   return t(
-    "This endpoint does not advertise the required asset transfer operations.",
+    "This endpoint does not advertise the required asset transfer operation.",
   );
 });
-
-const cancelDestinationResolution = () => {
-  if (destinationResolveTimer) {
-    clearTimeout(destinationResolveTimer);
-    destinationResolveTimer = null;
-  }
-  destinationResolveSequence += 1;
-};
-
-const resetDestinationResolution = () => {
-  destinationResolution.input = "";
-  destinationResolution.toriiUrl = "";
-  destinationResolution.networkPrefix = null;
-  destinationResolution.accountId = "";
-  destinationResolution.alias = "";
-  destinationResolution.resolved = false;
-  destinationResolution.resolving = false;
-  destinationResolution.error = "";
-};
-
-const resolveDestinationNow = async (input = destinationValue.value) => {
-  const destination = input.trim();
-  cancelDestinationResolution();
-  const sequence = destinationResolveSequence;
-  const toriiUrl = session.connection.toriiUrl;
-  const networkPrefix = session.connection.networkPrefix;
-  if (!destination) {
-    resetDestinationResolution();
-    return "";
-  }
-  destinationResolution.input = destination;
-  destinationResolution.toriiUrl = toriiUrl;
-  destinationResolution.networkPrefix = networkPrefix;
-  destinationResolution.accountId = "";
-  destinationResolution.alias = "";
-  destinationResolution.resolved = false;
-  destinationResolution.resolving = true;
-  destinationResolution.error = "";
-  try {
-    const result = await resolveAccountAlias({
-      toriiUrl,
-      alias: destination,
-      networkPrefix,
-    });
-    if (
-      sequence !== destinationResolveSequence ||
-      destinationValue.value !== destination ||
-      session.connection.toriiUrl !== toriiUrl ||
-      session.connection.networkPrefix !== networkPrefix
-    ) {
-      return "";
-    }
-    destinationResolution.input = destination;
-    destinationResolution.accountId = result.accountId;
-    destinationResolution.alias = result.alias || destination;
-    destinationResolution.resolved = result.resolved;
-    destinationResolution.error = "";
-    return result.accountId;
-  } catch (error) {
-    if (
-      sequence !== destinationResolveSequence ||
-      destinationValue.value !== destination ||
-      session.connection.toriiUrl !== toriiUrl ||
-      session.connection.networkPrefix !== networkPrefix
-    ) {
-      return "";
-    }
-    destinationResolution.input = destination;
-    destinationResolution.accountId = "";
-    destinationResolution.alias = destination;
-    destinationResolution.resolved = false;
-    destinationResolution.error = toUserFacingErrorMessage(
-      error,
-      t("Unable to resolve recipient."),
-    );
-    return "";
-  } finally {
-    if (
-      sequence === destinationResolveSequence &&
-      destinationResolution.input === destination &&
-      destinationResolution.toriiUrl === toriiUrl &&
-      destinationResolution.networkPrefix === networkPrefix
-    ) {
-      destinationResolution.resolving = false;
-    }
-  }
-};
-
-const scheduleDestinationResolution = () => {
-  cancelDestinationResolution();
-  const destination = destinationValue.value;
-  if (!destination) {
-    resetDestinationResolution();
-    return;
-  }
-  destinationResolution.input = destination;
-  destinationResolution.toriiUrl = session.connection.toriiUrl;
-  destinationResolution.networkPrefix = session.connection.networkPrefix;
-  destinationResolution.accountId = "";
-  destinationResolution.alias = "";
-  destinationResolution.resolved = false;
-  destinationResolution.resolving = true;
-  destinationResolution.error = "";
-  destinationResolveTimer = setTimeout(() => {
-    void resolveDestinationNow(destination);
-  }, 350);
-};
-
-watch(destinationValue, scheduleDestinationResolution);
-
-watch(
-  [() => session.connection.toriiUrl, () => session.connection.networkPrefix],
-  () => {
-    reviewing.value = false;
-    scheduleDestinationResolution();
-  },
-  { flush: "sync" },
-);
-
-watch(
-  () => [form.destination, form.quantity, form.memo],
-  () => {
-    reviewing.value = false;
-  },
-);
-
-const refreshSendAssets = async () => {
-  const toriiUrl = session.connection.toriiUrl;
-  const accountId = requestAccountId.value;
-  const requestSequence = sendAssetsRequestSequence + 1;
-  sendAssetsRequestSequence = requestSequence;
-  if (!toriiUrl || !accountId) {
-    sendAssets.value = [];
-    sendAssetsState.value = "idle";
-    sendAssetsError.value = "";
-    return;
-  }
-  sendAssetsState.value = "loading";
-  sendAssetsError.value = "";
-  try {
-    const result = await fetchAccountAssets({
-      toriiUrl,
-      accountId,
-      networkPrefix: session.connection.networkPrefix,
-      limit: 200,
-    });
-    if (
-      requestSequence !== sendAssetsRequestSequence ||
-      session.connection.toriiUrl !== toriiUrl ||
-      requestAccountId.value !== accountId
-    ) {
-      return;
-    }
-    sendAssets.value = result.items;
-    sendAssetsState.value = "ready";
-  } catch (error) {
-    if (
-      requestSequence !== sendAssetsRequestSequence ||
-      session.connection.toriiUrl !== toriiUrl ||
-      requestAccountId.value !== accountId
-    ) {
-      return;
-    }
-    console.warn("Failed to load send asset balance", error);
-    sendAssetsState.value = "error";
-    sendAssetsError.value = toUserFacingErrorMessage(error, t("Unavailable"));
-  }
-};
-
-watch(
-  [() => session.connection.toriiUrl, requestAccountId],
-  () => {
-    void refreshSendAssets();
-  },
-  { immediate: true },
-);
-
-onBeforeUnmount(() => {
-  cancelDestinationResolution();
-});
-
 const isValid = computed(() =>
   Boolean(
-    networkWriteSupported.value &&
-      sendAssetsReady.value &&
-      session.hasAccount &&
-      activeAccount.value &&
-      resolvedAssetDefinitionId.value &&
-      isAmountValid.value &&
-      isMemoValid.value &&
-      isDestinationValid.value,
+    activeAccount.value &&
+      activeAccountId.value &&
+      activeAssetDefinitionId.value &&
+      activeAsset.value &&
+      form.destination.trim() &&
+      parsedQuantity.value &&
+      parsedQuantity.value.mantissa > 0n &&
+      !amountValidationMessage.value &&
+      networkWriteSupported.value,
   ),
 );
 
-const openReview = async () => {
-  if (!networkWriteSupported.value) {
-    statusMessage.value = networkWritePrerequisite.value;
-    statusTone.value = "error";
-    return;
+const refreshAssets = async () => {
+  const toriiUrl = session.connection.toriiUrl;
+  const accountId = activeAccountId.value;
+  const generation = ++assetRequestGeneration;
+  assets.value = [];
+  assetsError.value = "";
+  assetsLoading.value = false;
+  if (!toriiUrl || !accountId) return;
+  assetsLoading.value = true;
+  try {
+    const networkId = session.connection.networkId;
+    const networkPrefix = session.connection.networkPrefix;
+    const result = await readWalletHoldings(
+      (page) =>
+        fetchAccountAssets({
+          toriiUrl,
+          networkId,
+          accountId,
+          networkPrefix,
+          ...page,
+        }),
+      () => generation === assetRequestGeneration,
+    );
+    if (generation !== assetRequestGeneration) return;
+    assets.value = result;
+  } catch (cause) {
+    if (generation !== assetRequestGeneration) return;
+    assetsError.value = t(
+      toUserFacingErrorMessage(cause, t("Unable to load wallet balances.")),
+    );
+  } finally {
+    if (generation === assetRequestGeneration) assetsLoading.value = false;
   }
-  if (!sendAssetsReady.value) {
-    statusMessage.value = sendAssetsError.value || t("Unavailable");
-    statusTone.value = "error";
-    return;
-  }
-  if (!isValid.value || !session.connection.toriiUrl || !activeAccount.value) {
-    statusMessage.value = t("Configure Torii + account first.");
-    statusTone.value = "error";
-    return;
-  }
-  const resolvedDestination = await resolveDestinationNow();
-  if (!resolvedDestination) {
-    statusMessage.value =
-      destinationResolution.error || t("Unable to resolve recipient.");
-    statusTone.value = "error";
-    return;
-  }
+};
+
+const reviewItems = computed(() =>
+  review.value
+    ? [
+        { label: t("From"), value: review.value.context.accountId },
+        {
+          label: t("Recipient"),
+          value: review.value.transfer.destinationAccountId,
+        },
+        {
+          label: t("Network"),
+          value:
+            CHAIN_PRESETS.find(
+              (preset) =>
+                preset.connection.toriiUrl === review.value?.context.toriiUrl &&
+                preset.connection.chainId === review.value?.context.chainId &&
+                preset.connection.networkPrefix ===
+                  review.value?.context.networkPrefix,
+            )?.label ?? review.value.context.toriiUrl,
+        },
+        {
+          label: t("Memo (optional)"),
+          value: review.value.transfer.memo || t("—"),
+        },
+      ]
+    : [],
+);
+
+const cancelReview = () => {
+  reviewGeneration += 1;
+  cancelAssetTransfer(
+    review.value ? { reviewToken: review.value.reviewToken } : {},
+  );
+  clearTimeout(reviewTimer);
+  review.value = null;
+  reviewExpired.value = false;
+  preparing.value = false;
+  recoveringPending.value = false;
+  pendingRecoveryFailed.value = false;
+  sending.value = false;
   statusMessage.value = "";
-  statusTone.value = "neutral";
-  reviewing.value = true;
+};
+const adoptReview = (prepared: PreparedAssetTransfer) => {
+  clearTimeout(reviewTimer);
+  review.value = prepared;
+  reviewExpired.value = Date.now() >= prepared.reviewExpiresAtMs;
+  reviewTimer = setTimeout(
+    () => {
+      reviewExpired.value = true;
+    },
+    Math.max(0, prepared.reviewExpiresAtMs - Date.now()),
+  );
+  void nextTick(() =>
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="send-confirm-button"]')
+      ?.focus(),
+  );
+};
+const openReview = async () => {
+  if (
+    !isValid.value ||
+    preparing.value ||
+    recoveringPending.value ||
+    pendingRecoveryFailed.value ||
+    sending.value ||
+    pendingHash.value
+  )
+    return;
+  cancelReview();
+  const generation = reviewGeneration;
+  preparing.value = true;
+  try {
+    const prepared = await prepareAssetTransfer({
+      ...currentContext.value,
+      assetDefinitionId: activeAssetDefinitionId.value,
+      destinationAccountId: form.destination.trim(),
+      quantity: normalizedQuantity.value,
+      ...(form.memo.trim() ? { memo: form.memo.trim() } : {}),
+    });
+    if (generation !== reviewGeneration) {
+      cancelAssetTransfer({ reviewToken: prepared.reviewToken });
+      return;
+    }
+    adoptReview(prepared);
+  } catch (cause) {
+    if (generation !== reviewGeneration) return;
+    statusTone.value = "danger";
+    statusTitle.value = t("Payment review unavailable");
+    statusMessage.value = t(
+      t(
+        toUserFacingErrorMessage(
+          cause,
+          t("Unable to check the recipient and network fee."),
+        ),
+      ),
+    );
+  } finally {
+    if (generation === reviewGeneration) preparing.value = false;
+  }
 };
 
 const handleSend = async () => {
-  if (!reviewing.value) {
+  const prepared = review.value;
+  if (!prepared || sending.value || (!pendingHash.value && reviewExpired.value))
     return;
-  }
-  if (!networkWriteSupported.value) {
-    statusMessage.value = networkWritePrerequisite.value;
-    statusTone.value = "error";
-    return;
-  }
-  if (!sendAssetsReady.value) {
-    statusMessage.value = sendAssetsError.value || t("Unavailable");
-    statusTone.value = "error";
-    return;
-  }
-  if (!isValid.value || !session.connection.toriiUrl || !activeAccount.value) {
-    statusMessage.value = t("Configure Torii + account first.");
-    statusTone.value = "error";
-    return;
-  }
-  if (!destinationResolutionIsUsable.value) {
-    await resolveDestinationNow();
-  }
-  if (!destinationResolutionIsUsable.value) {
-    statusMessage.value =
-      destinationResolution.error || t("Unable to resolve recipient.");
-    statusTone.value = "error";
-    return;
-  }
-
-  const account = activeAccount.value;
+  const generation = reviewGeneration;
   sending.value = true;
   statusMessage.value = "";
-  statusTone.value = "neutral";
   try {
-    const result = await transferAsset({
-      toriiUrl: session.connection.toriiUrl,
-      chainId: session.connection.chainId,
-      assetDefinitionId: resolvedAssetDefinitionId.value,
-      accountId: account.accountId,
-      destinationAccountId: destinationAccountIdForSubmit.value,
-      networkPrefix: session.connection.networkPrefix,
-      quantity: normalizedQuantity.value,
-      ...(form.memo ? { memo: form.memo } : {}),
+    const outcome = await confirmAssetTransfer({
+      reviewToken: prepared.reviewToken,
+      expectedContext: currentContext.value,
     });
-    assertFinalizedSubmissionResult(result);
-    const successMessage = t("Transaction finalized on-chain: {hash}", {
-      hash: result.hash,
-    });
-    statusMessage.value = appendTransactionFee(
-      successMessage +
-        " · " +
-        t("Block {height}", {
-          height: result.finality.blockHeight,
+    if (generation !== reviewGeneration) return;
+    if (outcome.kind === "review_changed") {
+      adoptReview(outcome.review);
+      statusTone.value = "neutral";
+      statusTitle.value = t("Network fee updated");
+      statusMessage.value = t(
+        "Review the updated maximum amounts before confirming again.",
+      );
+    } else if (outcome.kind === "pending") {
+      pendingHash.value = outcome.transactionHash;
+      statusTone.value = "neutral";
+      statusTitle.value = t("Waiting for confirmation");
+      statusMessage.value = t(
+        "Your payment has a transaction reference. Its final status is not available yet.",
+      );
+    } else if (outcome.kind === "rejected") {
+      pendingHash.value = "";
+      cancelReview();
+      statusTone.value = "danger";
+      statusTitle.value = t("Payment rejected");
+      statusMessage.value = outcome.message;
+    } else {
+      assertFinalizedSubmissionResult(outcome.result);
+      pendingHash.value = "";
+      cancelReview();
+      const completionGeneration = reviewGeneration;
+      form.quantity = "";
+      amountTouched.value = false;
+      form.memo = "";
+      await nextTick();
+      if (completionGeneration !== reviewGeneration) return;
+      statusTone.value = "success";
+      statusTitle.value = t("Transfer finalized");
+      statusMessage.value = appendTransactionFee(
+        t("Transfer finalized in block {height}: {hash}", {
+          height: outcome.result.finality.blockHeight,
+          hash: outcome.result.hash,
         }),
-      result.feeQuote,
-      t,
+        outcome.result,
+        t,
+      );
+      await refreshAssets();
+    }
+  } catch (cause) {
+    if (generation !== reviewGeneration) return;
+    statusTone.value = "danger";
+    statusTitle.value = t("Payment confirmation unavailable");
+    statusMessage.value = t(
+      t(
+        toUserFacingErrorMessage(
+          cause,
+          t("Review this payment again before sending."),
+        ),
+      ),
     );
-    statusTone.value = "success";
-    reviewing.value = false;
-    void refreshSendAssets();
-  } catch (error) {
-    statusMessage.value = toUserFacingErrorMessage(
-      error,
-      t("Transaction failed."),
-    );
-    statusTone.value = "error";
+    if (!pendingHash.value) reviewExpired.value = true;
   } finally {
-    sending.value = false;
+    if (generation === reviewGeneration) sending.value = false;
   }
 };
+const toggleScanner = async () => {
+  scannerSheetOpen.value = true;
+  await scanner.start();
+};
+const closeScanner = () => {
+  scannerSheetOpen.value = false;
+  scanner.stop();
+};
+const recoverPendingPayment = async (
+  context: AssetTransferContext,
+  generation: number,
+) => {
+  if (!context.accountId) return;
+  recoveringPending.value = true;
+  pendingRecoveryFailed.value = false;
+  statusMessage.value = "";
+  try {
+    const pending = await getPendingAssetTransfer(context);
+    if (generation !== reviewGeneration || !pending) return;
+    pendingHash.value = pending.transactionHash;
+    adoptReview(pending.review);
+    statusTone.value = "neutral";
+    statusTitle.value = t("Waiting for confirmation");
+    statusMessage.value = t(
+      "Payment status is still being confirmed. Checking again will not send another payment.",
+    );
+  } catch (cause) {
+    if (generation !== reviewGeneration) return;
+    pendingRecoveryFailed.value = true;
+    statusTone.value = "danger";
+    statusTitle.value = t("Payment confirmation unavailable");
+    statusMessage.value = t(
+      toUserFacingErrorMessage(cause, t("Payment confirmation unavailable")),
+    );
+  } finally {
+    if (generation === reviewGeneration) recoveringPending.value = false;
+  }
+};
+watch(
+  () =>
+    JSON.stringify([
+      currentContext.value,
+      session.connection.assetDefinitionId,
+    ]),
+  () => {
+    cancelReview();
+    const generation = reviewGeneration;
+    pendingHash.value = "";
+    selectedAssetDefinitionId.value = requestedAsset;
+    // A slow or unavailable balance read must not hide a submitted payment.
+    void refreshAssets();
+    void recoverPendingPayment({ ...currentContext.value }, generation);
+  },
+  { immediate: true },
+);
+watch(
+  () => JSON.stringify([form, selectedAssetDefinitionId.value]),
+  () => {
+    if (!pendingHash.value && (review.value || preparing.value)) cancelReview();
+  },
+);
+watch(assets, () => {
+  if (
+    !assets.value.some(
+      (asset) =>
+        asset.scope === "global" &&
+        extractAssetDefinitionId(asset.asset) ===
+          selectedAssetDefinitionId.value,
+    )
+  ) {
+    selectedAssetDefinitionId.value = extractAssetDefinitionId(
+      resolveWalletAsset(assets.value, session.connection.assetDefinitionId)
+        ?.asset,
+    );
+  }
+});
+onBeforeUnmount(() => {
+  cancelReview();
+  scanner.stop();
+});
 </script>
+
 <style scoped>
 .send-shell {
   display: grid;
-  gap: 24px;
-  min-width: 0;
+  gap: var(--space-5);
+  max-width: 1080px;
+  margin-inline: auto;
 }
 
-.send-header {
+.send-header,
+.send-tools,
+.send-actions {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--color-border);
+  gap: var(--space-3);
 }
 
-.send-account-copy {
-  display: grid;
-  gap: 3px;
+.send-header h2,
+.send-header p,
+.review-header h2,
+.review-header p,
+.send-balance-card p {
   margin: 0;
-  min-width: 0;
-}
-
-.send-account-copy span {
-  color: var(--color-text-muted);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.send-account-copy strong {
-  overflow-wrap: anywhere;
-  unicode-bidi: plaintext;
 }
 
 .send-layout {
   display: grid;
-  grid-template-columns: minmax(220px, 0.72fr) minmax(360px, 1.28fr);
-  gap: clamp(28px, 5vw, 72px);
-  align-items: start;
-  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
 }
 
-.send-context,
-.send-form-pane {
-  display: grid;
-  gap: 16px;
-  align-content: start;
-  min-width: 0;
-}
-
-.send-context {
-  position: sticky;
-  top: 20px;
-}
-
-.send-balance {
-  display: grid;
-  gap: 6px;
-  padding: 8px 0 22px;
+.send-balance-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding-block: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border);
 }
-
-.send-balance-label {
-  color: var(--color-text-muted);
-  font-size: 0.74rem;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+.send-balance-card strong {
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  line-height: 1.2;
 }
-
-.send-balance-value {
-  font-size: clamp(2.2rem, 5vw, 3.6rem);
-  font-weight: 650;
-  letter-spacing: -0.055em;
-  line-height: 0.95;
-}
-
-.send-balance-asset {
-  color: var(--color-text-muted);
-  overflow-wrap: anywhere;
-  unicode-bidi: plaintext;
-}
-
-.send-balance-error {
-  margin: 6px 0 0;
-  color: var(--color-danger);
-  font-size: 0.78rem;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.send-kpi-sub {
+.send-form-card {
   min-width: 0;
-  color: var(--color-text-muted);
-  font-size: 0.78rem;
-  overflow-wrap: anywhere;
-  unicode-bidi: plaintext;
-}
-
-.send-source-details {
-  margin-top: 0;
-  background: transparent;
-}
-
-.send-data-list,
-.send-review-list {
   display: grid;
-  gap: 0;
-  margin-block: 0;
+  gap: var(--space-4);
 }
-
-.send-data-list > div,
-.send-review-list > div {
-  display: grid;
-  grid-template-columns: minmax(88px, 0.42fr) minmax(0, 1fr);
-  gap: 16px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.send-data-list > div:last-child,
-.send-review-list > div:last-child {
-  border-bottom: 0;
-}
-
-.send-data-list dt,
-.send-review-list dt {
-  color: var(--color-text-muted);
-  font-size: 0.78rem;
-}
-
-.send-data-list dd,
-.send-review-list dd {
-  margin: 0;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  text-align: end;
-  unicode-bidi: plaintext;
-}
-
-.send-form {
-  gap: 18px;
-}
-
-.send-form label,
-.send-form input {
+.send-form-card label {
   min-width: 0;
 }
-
-.send-form input {
+.send-form-card :is(input, select, textarea) {
+  min-width: 0;
   width: 100%;
 }
 
-.send-form-pane {
-  padding: clamp(20px, 3vw, 32px);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-panel);
-  background: var(--frost-panel-raised);
-  box-shadow: var(--shadow-raised);
-  -webkit-backdrop-filter: var(--frost-filter-panel);
-  backdrop-filter: var(--frost-filter-panel);
+.send-actions {
+  justify-content: flex-end;
+}
+
+.send-actions.split {
+  justify-content: space-between;
+}
+
+.send-fee-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  margin: 0;
+}
+.send-fee-summary dd {
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+.send-total {
+  font-weight: 600;
+  padding-block-start: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+.send-pending-hash,
+.send-balance-card strong {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.send-form-card form {
+  display: grid;
+  gap: var(--space-4);
 }
 
 .field-feedback {
-  color: var(--color-text-muted);
-  font-size: 0.78rem;
-  font-weight: 500;
-  line-height: 1.45;
   overflow-wrap: anywhere;
-}
-
-.field-feedback.error {
-  color: var(--color-danger);
-}
-
-.send-feedback {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-
-.send-note {
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface-soft);
-  max-width: 100%;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  word-break: break-word;
-}
-
-.send-status {
-  color: var(--color-text-muted);
-}
-
-.send-status-success {
-  color: var(--color-success);
-  border-color: color-mix(in srgb, currentColor 38%, var(--color-border));
-  background: color-mix(in srgb, currentColor 8%, transparent);
-  box-shadow: inset 3px 0 0 currentColor;
-}
-
-.send-status-error {
-  color: var(--color-danger);
-  border-color: color-mix(in srgb, currentColor 38%, var(--color-border));
-  background: color-mix(in srgb, currentColor 8%, transparent);
-  box-shadow: inset 3px 0 0 currentColor;
-}
-
-.recipient-resolution {
-  word-break: break-all;
   unicode-bidi: plaintext;
 }
 
-.recipient-resolution.error {
+.error {
   color: var(--color-danger);
 }
 
-.send-primary-actions button {
-  width: 100%;
-}
-
-.send-review {
-  display: grid;
-  gap: 20px;
-  animation: send-reveal 160ms ease-out;
-}
-
-.send-review-header {
-  display: grid;
-  gap: 6px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.send-review-kicker {
-  margin: 0;
-  color: var(--color-accent);
-  font-size: 0.72rem;
-  font-weight: 750;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-}
-
-.send-review-header h2 {
-  margin: 0;
-  font-size: clamp(1.35rem, 3vw, 1.8rem);
-}
-
-.send-review-actions {
-  display: grid;
-  grid-template-columns: auto minmax(160px, 1fr);
-}
-
-@keyframes send-reveal {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@media (max-width: 960px) {
-  .send-layout {
-    grid-template-columns: 1fr;
-    gap: 24px;
-  }
-
-  .send-context {
-    position: static;
-    grid-template-columns: minmax(0, 1fr) minmax(240px, 0.8fr);
-    align-items: start;
-  }
-}
-
 @media (max-width: 760px) {
-  .send-header {
-    gap: 14px;
-    align-items: flex-start;
+  .send-header,
+  .send-tools,
+  .send-actions,
+  .send-actions.split {
+    align-items: stretch;
     flex-direction: column;
   }
 
-  .send-context {
+  .send-layout {
     grid-template-columns: 1fr;
-    order: 2;
-  }
-
-  .send-form-pane {
-    order: 1;
-    padding: 18px;
-    border-radius: 18px;
-  }
-
-  .send-note {
-    padding: 10px 12px;
-  }
-
-  .send-review-actions {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .send-review {
-    animation: none;
   }
 }
 </style>

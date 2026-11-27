@@ -9,6 +9,7 @@ export type SubscriptionStatus =
   | "unknown";
 
 export type SubscriptionPricingKind = "fixed" | "usage" | "unknown";
+export type SubscriptionInvoiceStatus = "paid" | "failed" | "unknown";
 
 type LocalizeFn = (
   key: string,
@@ -17,6 +18,12 @@ type LocalizeFn = (
 type FormatNumberFn = (value: number) => string;
 
 export const SUBSCRIPTION_I18N_KEYS = {
+  unit: "unit",
+  units: "units",
+  monthly: "Monthly",
+  quarterly: "Quarterly",
+  yearly: "Yearly",
+  unknown: "Unknown",
   usageBased: "Usage based",
   unitDash: "{unit} --",
   unitAmount: "{unit} {amount}",
@@ -71,6 +78,21 @@ export const normalizeSubscriptionStatus = (
     default:
       return "unknown";
   }
+};
+
+export const normalizeSubscriptionInvoiceStatus = (
+  value: unknown,
+): SubscriptionInvoiceStatus => {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 2 ||
+    value.value !== null
+  ) {
+    return "unknown";
+  }
+  return value.status === "paid" || value.status === "failed"
+    ? value.status
+    : "unknown";
 };
 
 export const subscriptionStatusFromItem = (
@@ -196,7 +218,7 @@ export const formatPlanPricing = (
       return localize(SUBSCRIPTION_I18N_KEYS.unitPerUsage, {
         unit,
         amount: unitPrice,
-        usage: unitKey || localize("unit"),
+        usage: unitKey || localize(SUBSCRIPTION_I18N_KEYS.unit),
       });
     }
     default:
@@ -212,25 +234,25 @@ export const formatPlanCadence = (
   const cadence = isRecord(billing.cadence) ? billing.cadence : {};
   const kind = cadence.kind;
   if (kind === "monthly_calendar") {
-    return localize("Monthly");
+    return localize(SUBSCRIPTION_I18N_KEYS.monthly);
   }
   if (kind !== "fixed_period") {
-    return localize("Unknown");
+    return localize(SUBSCRIPTION_I18N_KEYS.unknown);
   }
   const detail = isRecord(cadence.detail) ? cadence.detail : {};
   const periodMs = detail.period_ms;
   if (!Number.isSafeInteger(periodMs) || (periodMs as number) <= 0) {
-    return localize("Unknown");
+    return localize(SUBSCRIPTION_I18N_KEYS.unknown);
   }
   const days = Math.round((periodMs as number) / 86_400_000);
   if (days >= 27 && days <= 31) {
-    return localize("Monthly");
+    return localize(SUBSCRIPTION_I18N_KEYS.monthly);
   }
   if (days >= 89 && days <= 92) {
-    return localize("Quarterly");
+    return localize(SUBSCRIPTION_I18N_KEYS.quarterly);
   }
   if (days >= 365 && days <= 366) {
-    return localize("Yearly");
+    return localize(SUBSCRIPTION_I18N_KEYS.yearly);
   }
   return localize(SUBSCRIPTION_I18N_KEYS.fixedPeriodDays, { count: days });
 };

@@ -1,0 +1,3891 @@
+Electron wallet takeover
+Repository: soramitsu/iroha-demo-javascript
+Base HEAD: 72b4b94e1bbf186e6ff02af5470105f934ed7204
+
+This patch applies to that commit with the existing uncommitted SDK migration
+and wallet edits in place. Run the following commands in the wallet checkout.
+
+    git apply --check patches/2026-11-19-wallet-takeover.patch
+    git apply patches/2026-11-19-wallet-takeover.patch
+    npm run verify
+
+The checkout used to produce this patch already contains the changes. There,
+git apply --reverse --check patches/2026-11-19-wallet-takeover.patch verifies
+that the patch can be removed without modifying any files.
+
+SHA-256 before and after each affected path. A dash means absent.
+4e7ea241c2ece4a97bdc44e930430a02d5cccd9c3fe1d2ee7eba7871ba91f607 53a8f17fef356a89b8507ec22c54f2a2e551d1eecb6463d939614fa09bdf3cdb docs/testnet-testing.md
+583c3b4810b9c32729bb0a8416e35186be81b14d518f3065fbae76f02e3fb815 400b7b14a46126313f81e81cdf799e46cdc0fbfe2b129c9e4b629927e170fd86 electron/endpointInspector.ts
+3a3f23313ffc3cf72c34918d7ed57204de4db62b7f069643028ed4c097d2168f 295f1fb0d38909352230539861ce380cc8501a3f51272cbcba514e960ac7a7ca electron/governanceCapabilities.ts
+6d32e1886c48a7ab29c57cd372832bdd05ec6ad64ef4ce2b22478f09464c2659 61070bbc3495f2c1941daa030b7604bd93344513cf5d25b65b32698049155e05 electron/nodeFetch.ts
+84e47d10b580ee150c76d9c667fa6d63d67029db801181f2292da8693299db95 b88cd1e514a719c2ba43cf65c610c63d4437799e202ead51ba2ae9d99affe94f electron/preload-utils.ts
+5a0867139a5c4981a88a96e21b58829ebaa9347d3d34131c16d3d7fe5eab9f61 4625deadac36c08edf7825a9b29db841ecc3a12c8a4b91fc1d1e36b1490ab977 electron/preload.ts
+ba911cbf183d9fb56092aa984ba55a2792a3504954a6d8a803529b7f832b2790 5402f1deb4420966c406680ac4cc49495facebe25ab41e647c183bd6acd2c2bb package.json
+9ee84fd8c792a54ea850772793877b70ccfd620f45ea7d735bccf0bfba11a26c 7e3a49aa88c806ea0d4783d4efd9584f95d1e5805052cd8808b3a6c21281624e scripts/e2e/current-read-api-fixture.mjs
+- c1c059f4622682b23eea8a3ac02376a470fa7fad5c47a5dfa3d84e2753845f7c scripts/e2e/isolated-electron.cjs
+- 5c6faf0f2e0677ba9ce66785e9f63e19da11eb75b448abb23777bdfa4b4292ca scripts/e2e/kaigi-local-smoke.mjs
+- 64367ee7bb7ddce78a0bdc411d9c8c951acbc6c5fb85eab17e3fa09762ae7176 scripts/e2e/kaigi-torii-fixture.mjs
+3dec52e160ff251dd827e655a75cf1bbf0d7f49a792534958eaa907aadb9e7b0 276d0715fedb93d8f269184bfb1624a81a1145e1cfceea4f7f98df83dba67fae scripts/e2e/testnet-preflight.mjs
+2fd12a92f7446e23e095f6657422e417435ed0b572f0de960b2031d701628809 cb63396e9e9652cc6e991fbbf23a8dda2a5ed3ee14edf30d83144255fff7d850 scripts/e2e/wallet-local-smoke.mjs
+8aed12e8a02cb5c39f75a959a77da92c4a51430b2f51499d1b8f8e8f9138dcde f3d36cada7811cf5ee79a873dcb28898777044646100cb70afc06dddc73c7d0d src/i18n/runtime/ar-SA.ts
+8afb17c92836db139580982444bbb2493a3c3baccbd003c4c79a3961011275ce bd5d611e0550e6f8999505a4ecffff8ed45475732095547f74a96d1a05373fb1 src/i18n/runtime/az-AZ.ts
+94e1cdb2f06f2b8ab854f6f4a8b7764db1ac50e2b098b500fcd21d6129d34814 42bb7829d79287db13230eabbf570d56a36b41a37094fa327a0978b31f8434ed src/i18n/runtime/ca-ES.ts
+0e9676aed49b1e3641d2b687ca669a60ef34ff45a85d49bc0be24e9b2635d803 374efc9d7bea7eebc206c27f5d51271991ffa12f8cf55fcb06afaaa118b05d52 src/i18n/runtime/cs-CZ.ts
+569f48edede64df311bb1d0cb6091e1199ee687bc4471809db7ad56c0fa7ace6 c0c0e14ad0f41da0f8d6b7b5a1a1a594c20b5c9e03fc5456aeb8cf4d41ffbe0f src/i18n/runtime/de-DE.ts
+a7142522564e637423f2c39ef75020ff8ed8f7d43dd3739245ebb034b20ed363 8898ea637945c0d6cd52cb14fb37b657f6cac45b8c0eda63bebd521471c85a9a src/i18n/runtime/es-ES.ts
+dc5d5a496c28f22af04abc8abf4fd12991de602ab4f17091560c681579ebd901 8428fa340dacba7e47f02c94a7311d1e5731d1436785d2c5b57021ddf9d7bd88 src/i18n/runtime/fa-IR.ts
+d85c87a18cff8fd94074b83993bcb1a417091c6727cbaa2aba85ebc4b2883fa9 91818914ba7061eb1fd947f94ef992662a45310eba1f70cad149794d1bec5ae6 src/i18n/runtime/fi-FI.ts
+d67c271563b99c41a59c4ef7396b7351dac36f5222dcad9bc3b1620285dae178 9d13e7401a575f408dcc17f42bd8bf5e498ae9f3bcf0a74bb5881cf842259beb src/i18n/runtime/fr-FR.ts
+4e12f71e57baa1f8148ff3ecc971f6d00a6b0d30d7851e3ce69723fb325ddd7d ecfefeaaf0af6868d670586fb103a600239a49788bac0e9f51165e9963db11eb src/i18n/runtime/he-IL.ts
+e451db61ed7eb1f49ef6f08293b0225effdd2b142b0a71d87cdbdb324cca2fbc 5a5d0bff5c66e3e6d16c092e9fee1808683ddcfcb3eb1d2c7a24475e20e4ba0d src/i18n/runtime/hi-IN.ts
+ced3264cb3f46307382f18ccd802b46930d626dbcf6c5904761ae40c67e1a1fa 13ab75c0df6c8149738d24ea9e0c1279236e2c8f69e6f77ecd774c0c9ed459e3 src/i18n/runtime/hu-HU.ts
+b6d934c3f24256f7bef58fdeb417e362cc85ff23f9a643d0822f6b55fba05197 9054e2496fc843c9bf9da0475aecaf84f9758000abea8452788a8c637af7ccd6 src/i18n/runtime/id-ID.ts
+f44bf50957f1862a528c54990c348a60948bfe2560cada32c0d1a2e3c9817d54 cdbbec5572085ab15c3118a5d737e98edefdf33cd7aa51093467c0d6d3b4f65a src/i18n/runtime/it-IT.ts
+07c735b7839a92d92d9aa86d338611ae9c4682540893c0e9991d3171ea12bd07 8ffec29329d93f5ef25999bee1a6ec374c70dd1c76b899fa96b87fd2221cad1c src/i18n/runtime/ja-JP.ts
+e91f31e757859aae56f8de1790c1717284cde85a7a49d35c1fab2d8b5dd10904 5458ccfc118a6ee9711320b83e1cde79e3859e140c6884e056cea6568304b4df src/i18n/runtime/ko-KR.ts
+0c023a2a6ec39257f2cb28a168add68fe317a41c53e05c80b22dc25251395f12 775a1069181d3b902308362a4f99ed5cd57a714e4cadf4e2a16011028292dd91 src/i18n/runtime/ms-MY.ts
+2b6400b970a76c0d7b0f5335d5a8723b288f862abb730016988d368724603fa6 13e271b4e8d2323435039df9da4a63ef15a5a1b4a313947540b6d85710e9a281 src/i18n/runtime/nb-NO.ts
+4e6ffa07885a7c52e0e46f4684086eb7082a02ed71f73212876300e2322fba7d 4a7635abae3a9503d8e8fc1beadf6a2d4a74ce3bae1b931494091ebb762b1b81 src/i18n/runtime/nl-NL.ts
+a14b69e2ad64cb0e9c6363eacb3d9afa7bbaca27d79fbdc80f9673db882f4245 dba2305a93809c12f1d5afbdb3f9412850157d99a46b0bf63ca99c5896e7b905 src/i18n/runtime/pl-PL.ts
+ed9044e451d35203e3b166283a01eb674c45d0084551d389ba13a8e23b092a2d 08bee553ce1d3c74c1fd49ba838907acb8705633a06f66d0e8c29aaf419c8707 src/i18n/runtime/pt-PT.ts
+0400d2b9c1bc6190836fcb90333305d258ef43dd30a47577d4a5a11e5162c994 ccaaec361c516b302d9b726dcfb36c07ee3ae53b4ff627aab7bfa1227a492afe src/i18n/runtime/ru-RU.ts
+1abb77edc47a23134e81fbd07ab52a075d3a11286959319903da26170da60abe 9953f831e1035d33dd1e8f8b24d6d66f6b7f90b76b2f82d451e54e8e759498e1 src/i18n/runtime/sl-SI.ts
+9e7cf191c276ae3844c052e1363ccb761a6d75f6284cb4b0003a79b3540f8d15 ce517eba22e72834e7934b312ba370bb5be17a7a249c656d568ac671f61b3b9c src/i18n/runtime/sr-RS.ts
+435ec43d13f6a4797995477b4a931f05b1c8e01732c0ab273985be929eb1cc34 d3bd37568fbadc612d049222b82f2c53d4ef22a8ad4239cdba23c636ee727c7d src/i18n/runtime/tr-TR.ts
+197da58de6698009665ace1687f2cfb101e765f3bb754ff09e004e0ee7988ba2 32b6cb23bea632aff14b58952686a731e1dc262d88b588b18e4149998866e971 src/i18n/runtime/uk-UA.ts
+8a7d2f0dbd7151fe15019792e950c3678aa270363c8728291bf9d328ea911302 07eaa3ace2b4f8643840082ae4c634b593c97b8e2625e48683503ce843a3ed29 src/i18n/runtime/ur-PK.ts
+d998c37d6211c54409e949fc9b276d60a47ca22c67e6c11830b276eef90d385b 468f32a0291b3be764970cb8ddb9a4061ba15073887cdeb79c78667a7cb5c0d6 src/i18n/runtime/vi-VN.ts
+792a8227da7d041762d493dc90801a8494a38cbe6aa3606fbb6a74a613ebfdde 78c17ef1ed257e02689d36146b5a8d7e390d0fd30e5d2513750b17965b057453 src/i18n/runtime/zh-CN.ts
+16a78d1372cd222e386d122c58e39e11c875c5518d2f31afbd81239e2834c4dc bc7b1cff79e0a567d16554c05269145818247f37981402967957906df397814e src/i18n/runtime/zh-TW.ts
+af5b63c88813b6c0fdc92f82c5bee8691aa3142ed9ae3e097db27f0b990eadfb f059d3dd47a553c7718634af45679492be6a5180e96bbf7d86fff0af9ae03a58 src/i18n/sharedTermCorrections.ts
+02b8e68f3c0730438b8ab24e2e8966057796f37ab1bfeb2160410422f744ca19 8e08c9b3d919fa89851c797f2b5152eaa7e70438434ef9d482660ce7796fb875 src/utils/endpointFeatures.ts
+213f1aa85f4baca2eba0e79d0c692ccbf0567152220ec8e8698687d1635f15aa e47b50b3e4dd0b61e3754cdb03e046f9f48943fdeba7e04383b2e308115fdad9 src/utils/endpointScope.ts
+dc53cb663d5f0529e4ffb88b8607c0c5770ef621293719db33f094cc00ae9176 a3183a3e3c02e6b67734b63c904e988aae8de08a63878801cd2cb18a7974816a src/views/KaigiView.vue
+7b42a46f9b1eb6026e503046f1006bf93bfec14f1605f5bd802b163bfd5787c9 608b712edda599274faa4f8db583443575508fa4c3b64eb36c1d1e79b1b628cd tests/endpointInspector.spec.ts
+be17dc2a3a5fbe54aa081c07b0f8780036011bfa93dbbf0195aab25cda991381 85561c82a2f8519cdfbcc5cf494140cb9e39c9101095688abb29c3d799c03059 tests/endpointScope.spec.ts
+7558dd2e54e5f535dfcb58f0e7aaa361e5dc2d5183b774048d206576f1bca903 240900d6fb338978855a257f91d263a4d7f775ad44b4db94f8db9260adb9b829 tests/governanceCapabilities.spec.ts
+ae334a820a8b3e63a035f50ccf803bbdb81497eeb8ef4077b9273438d38b704a 278bad17d164734a4fdb2118d39e12b6fa6adb05c303d6a56014894c2de65872 tests/kaigiView.spec.ts
+605a0dac3fce579dc27d3786c25a16068d70ae3a536f83f1437132635d9c47ad 1b22e208e7998a268f2846beb8ed2a918c252764c19c5a195fe2f73f19fb59e9 tests/nodeFetch.spec.ts
+e39cb5ceb4886b151c66753e00a387ac26137799aa95c8a1217ab7cd35fed169 1bbf676cbc65eea33fcb9f0c5430a395e274cb6a3b5fbfbbbdfa6c1f6187e801 tests/preloadUtils.spec.ts
+43ae700c2c8eb9cbf343468e43f26a53eca3ffcf8bec3bfbe38ead943b46ee68 0cd887ee0d28833c3b9f2c87f13a4d672a05fc5902f63590f71a997d24a67f06 tests/subscriptionHubView.spec.ts
+cad0dd455a74ffdfb65ccd58666a343817596a9a14317105098041d3bffaecd9 b74834599d8eb357c33bd983ed3ede52e233976b4470cf3c27780835fac23c3d tests/testnetPreflight.spec.mjs
+ceaf95484dba093db34cb5ff9249186c002dfc12521c825dba74169e9556d317 ef6dd7cf3d3c47ffa5b5e2ceff3c2340e61ee3f19bf948c3c343dfb345ff15b9 vitest.config.ts
+
+diff --git a/docs/testnet-testing.md b/docs/testnet-testing.md
+--- a/docs/testnet-testing.md
++++ b/docs/testnet-testing.md
+@@ -90,12 +90,13 @@
+ agreed with its exact NetworkId bytes. Endpoint discovery is a comparison
+ against the pin, never a source of automatic signing trust.
+
+-Authenticated identity inspection decodes the current native governance
+-projection, including its exact 21 fields and ten advertised routes. Removed
+-timed-OVN protocol/phase fields are rejected, and standalone private ballots
+-are reported unavailable, matching the native contract.
+-The application startup check carries the selected account to the secure-vault
+-authentication boundary and rechecks when that account changes. Settings also
++Before wallet creation, the SDK reads the public account capabilities. The wallet
++compares their NetworkId and I105 prefix with the selected profile and checks
++the NetworkId against the hash of block 1. Missing or conflicting evidence
++keeps writes disabled. Selecting an account also enables a vault-authenticated
++governance cross-check. Governance upgrades can advertise additional routes and
++proposal kinds. Each wallet operation still requires its own contract and
++advertised OpenAPI dependencies. Settings also
+ discards a pending candidate check if the selected account changes before its
+ response arrives.
+
+@@ -132,6 +133,13 @@
+ SCCP read APIs. It reports both SCCP launch gates separately from API success.
+ For another trusted test endpoint, explicitly supply `E2E_TORII_URL` and its
+ independently verified `E2E_NETWORK_ID`; a mismatch fails the check.
++
++After `npm run build`, run `npm run e2e:wallet:local -- written --public-preset`
++to check the public TAIRA preset in Create Wallet before using the local
++onboarding fixture. `npm run e2e:wallet:local -- encrypted` exercises encrypted
++backup and restart. `npm run e2e:kaigi:local` opens two disposable Electron
++wallets with synthetic media and a loopback Torii fixture. Each smoke check
++uses its own temporary profile and test vault key.
+
+ For public Kaigi create/join/end testing, use a dedicated funded Taira
+ test account. The normal UI uses the canonical
+diff --git a/scripts/e2e/current-read-api-fixture.mjs b/scripts/e2e/current-read-api-fixture.mjs
+--- a/scripts/e2e/current-read-api-fixture.mjs
++++ b/scripts/e2e/current-read-api-fixture.mjs
+@@ -3,8 +3,8 @@
+ import { readFileSync, rmSync } from "node:fs";
+ import { join } from "node:path";
+
+-/** Local HTTPS read-only fixture. Trust its temporary CA only in the test child. */
+-export const createCurrentReadApiFixture = async ({ directory, networkId }) => {
++/** Trust this temporary loopback certificate only in the Electron test child. */
++export const createLocalFixtureTls = (directory) => {
+   const keyPath = join(directory, "read-api-fixture.key");
+   const caPath = join(directory, "read-api-fixture.crt");
+   execFileSync(
+@@ -28,6 +28,17 @@
+     ],
+     { stdio: "ignore" },
+   );
++  return {
++    options: { key: readFileSync(keyPath), cert: readFileSync(caPath) },
++    caPath,
++    dispose() {
++      rmSync(keyPath, { force: true });
++      rmSync(caPath, { force: true });
++    },
++  };
++};
++
++export const createCurrentReadApiFixture = async ({ tls, networkId }) => {
+   const hash = "AB".repeat(32);
+   const capabilities = {
+     network_id: networkId.slice(5, 69),
+@@ -64,62 +75,57 @@
+     ],
+   };
+   const requests = [];
+-  const server = createServer(
+-    { key: readFileSync(keyPath), cert: readFileSync(caPath) },
+-    (req, res) => {
+-      const path = new URL(req.url, "https://localhost").pathname;
+-      const canonicalAuth = [
+-        "x-iroha-account",
+-        "x-iroha-signature",
+-        "x-iroha-timestamp-ms",
+-        "x-iroha-nonce",
+-      ].every(
+-        (name) =>
+-          typeof req.headers[name] === "string" && req.headers[name].length > 0,
+-      );
+-      requests.push({ method: req.method, path, canonicalAuth });
+-      res.setHeader("Content-Type", "application/json");
+-      if (req.method !== "GET") {
+-        res.statusCode = 405;
+-        res.end("{}");
+-        return;
+-      }
+-      if (path.startsWith("/v1/sccp/") && canonicalAuth) {
+-        res.statusCode = 400;
+-        res.end("{}");
+-        return;
+-      }
+-      if (path === "/v1/sccp/capabilities")
+-        res.end(JSON.stringify(capabilities));
+-      else if (path === "/v1/sccp/registry") res.end("[]");
+-      else if (path === "/v1/sccp/messages/recent")
+-        res.end('{"messages":[],"next_before":null}');
+-      else if (
+-        /^\/v1\/kagemusha\/[0-9a-f]{64}\/wallets\/[0-9a-f]{64}\/(?:loads\/[0-9a-f]{64}(?:\/finality|\/epochs\/2)?|ledger\/[0-9a-f]{64}\/(?:finality|epochs\/2))$/.test(
+-          path,
+-        ) &&
+-        canonicalAuth
+-      ) {
+-        const original = Buffer.from([1, 2, 3, 4]);
+-        res.setHeader("Content-Type", "application/x-norito");
+-        res.setHeader("Content-Length", String(original.length));
+-        res.setHeader("Cache-Control", "private, no-store");
+-        res.end(original);
+-      } else {
+-        res.statusCode = 404;
+-        res.end("{}");
+-      }
+-    },
+-  );
++  const server = createServer(tls.options, (req, res) => {
++    const path = new URL(req.url, "https://localhost").pathname;
++    const canonicalAuth = [
++      "x-iroha-account",
++      "x-iroha-signature",
++      "x-iroha-timestamp-ms",
++      "x-iroha-nonce",
++    ].every(
++      (name) =>
++        typeof req.headers[name] === "string" && req.headers[name].length > 0,
++    );
++    requests.push({ method: req.method, path, canonicalAuth });
++    res.setHeader("Content-Type", "application/json");
++    if (req.method !== "GET") {
++      res.statusCode = 405;
++      res.end("{}");
++      return;
++    }
++    if (path.startsWith("/v1/sccp/") && canonicalAuth) {
++      res.statusCode = 400;
++      res.end("{}");
++      return;
++    }
++    if (path === "/v1/sccp/capabilities") res.end(JSON.stringify(capabilities));
++    else if (path === "/v1/sccp/registry") res.end("[]");
++    else if (path === "/v1/sccp/messages/recent")
++      res.end('{"messages":[],"next_before":null}');
++    else if (
++      /^\/v1\/kagemusha\/[0-9a-f]{64}\/wallets\/[0-9a-f]{64}\/(?:loads\/[0-9a-f]{64}(?:\/finality|\/epochs\/2)?|ledger\/[0-9a-f]{64}\/(?:finality|epochs\/2))$/.test(
++        path,
++      ) &&
++      canonicalAuth
++    ) {
++      const original = Buffer.from([1, 2, 3, 4]);
++      res.setHeader("Content-Type", "application/x-norito");
++      res.setHeader("Content-Length", String(original.length));
++      res.setHeader("Cache-Control", "private, no-store");
++      res.end(original);
++    } else {
++      res.statusCode = 404;
++      res.end("{}");
++    }
++  });
+   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+   return {
+     endpoint: `https://127.0.0.1:${server.address().port}`,
+-    caPath,
++    caPath: tls.caPath,
+     requests,
+     close: async () => {
+       await new Promise((resolve) => server.close(resolve));
+-      rmSync(keyPath, { force: true });
+-      rmSync(caPath, { force: true });
++      tls.dispose();
+     },
+   };
+ };
+diff --git a/scripts/e2e/isolated-electron.cjs b/scripts/e2e/isolated-electron.cjs
+new file mode 100644
+--- /dev/null
++++ b/scripts/e2e/isolated-electron.cjs
+@@ -0,0 +1,45 @@
++// Playwright loads this test module before the wallet's ordinary main entry.
++// Use a per-profile test key so restart exercises the vault file without
++// consulting the user's Keychain or changing the system's iroha: handler.
++const { app, safeStorage } = require("electron");
++const {
++  createCipheriv,
++  createDecipheriv,
++  randomBytes,
++} = require("node:crypto");
++const { realpathSync } = require("node:fs");
++
++const profile = process.env.IROHA_WALLET_TEST_PROFILE;
++const keyHex = process.env.IROHA_WALLET_TEST_STORAGE_KEY;
++if (
++  !profile ||
++  realpathSync(profile) !== realpathSync(process.cwd()) ||
++  !/^[0-9a-f]{64}$/.test(keyHex ?? "")
++) {
++  throw new Error(
++    "The isolated Electron test needs its own profile and storage key.",
++  );
++}
++const key = Buffer.from(keyHex, "hex");
++delete process.env.IROHA_WALLET_TEST_STORAGE_KEY;
++app.setPath("appData", profile);
++app.commandLine.appendSwitch("use-mock-keychain");
++app.setAsDefaultProtocolClient = () => false;
++safeStorage.isEncryptionAvailable = () => true;
++safeStorage.encryptString = (text) => {
++  const iv = randomBytes(12);
++  const cipher = createCipheriv("aes-256-gcm", key, iv);
++  const ciphertext = Buffer.concat([
++    cipher.update(text, "utf8"),
++    cipher.final(),
++  ]);
++  return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]);
++};
++safeStorage.decryptString = (bytes) => {
++  const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
++  decipher.setAuthTag(bytes.subarray(12, 28));
++  return Buffer.concat([
++    decipher.update(bytes.subarray(28)),
++    decipher.final(),
++  ]).toString("utf8");
++};
+diff --git a/scripts/e2e/kaigi-local-smoke.mjs b/scripts/e2e/kaigi-local-smoke.mjs
+new file mode 100644
+--- /dev/null
++++ b/scripts/e2e/kaigi-local-smoke.mjs
+@@ -0,0 +1,531 @@
++// Run after npm run build. The real Electron app talks to the loopback fixture
++// with two pre-provisioned Ed25519 wallets and Chromium's synthetic AV devices.
++import assert from "node:assert/strict";
++import { randomBytes } from "node:crypto";
++import { mkdtemp, rm } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { fileURLToPath, pathToFileURL } from "node:url";
++import { resolveCurrentIrohaSdkRoot } from "../iroha-sdk-current.mjs";
++import { configureCurrentWalletNative } from "../current-wallet-native.mjs";
++import { createKaigiToriiFixture } from "./kaigi-torii-fixture.mjs";
++
++if (["DEBUG", "DEBUG_FILE", "PWDEBUG"].some((name) => process.env[name])) {
++  throw new Error(
++    "Disable Playwright debugging before running the Kaigi smoke check.",
++  );
++}
++configureCurrentWalletNative();
++const sdkRoot = resolveCurrentIrohaSdkRoot();
++const sdk = await import(pathToFileURL(join(sdkRoot, "dist/index.js")).href);
++const { _electron: electron } = await import("playwright");
++const fixtureDirectory = await mkdtemp(join(tmpdir(), "wallet-kaigi-torii-"));
++const fixture = await createKaigiToriiFixture(sdk, fixtureDirectory);
++const root = fileURLToPath(new URL("../../", import.meta.url));
++const bootstrap = join(root, "scripts/e2e/isolated-electron.cjs");
++const instances = [];
++const profiles = [fixtureDirectory];
++const checks = [];
++const rendererErrors = [];
++let stage;
++const check = (label) => {
++  checks.push(label);
++  console.log("PASS " + label);
++};
++const grantMedia = (app, allow) =>
++  app.evaluate(({ session, systemPreferences }, permitted) => {
++    if (process.platform === "darwin") {
++      // The wallet still authorizes the renderer origin and media type. Only
++      // the system's Camera/Microphone decision is simulated.
++      systemPreferences.getMediaAccessStatus = () =>
++        permitted ? "granted" : "denied";
++      systemPreferences.askForMediaAccess = async () => permitted;
++      return;
++    }
++    const trusted = (value) =>
++      value?.split("/").slice(0, 3).join("/") === "iroha-app://renderer";
++    session.defaultSession.setPermissionCheckHandler(
++      (_wc, perm, origin) => perm === "media" && trusted(origin) && permitted,
++    );
++    session.defaultSession.setPermissionRequestHandler((wc, perm, reply) =>
++      reply(perm === "media" && trusted(wc.getURL()) && permitted),
++    );
++  }, allow);
++const launch = async (name) => {
++  const cwd = await mkdtemp(join(tmpdir(), "wallet-kaigi-" + name + "-"));
++  profiles.push(cwd);
++  const env = {
++    ...process.env,
++    NODE_EXTRA_CA_CERTS: fixture.caPath,
++    IROHA_WALLET_TEST_PROFILE: cwd,
++    IROHA_WALLET_TEST_STORAGE_KEY: randomBytes(32).toString("hex"),
++  };
++  delete env.ELECTRON_RUN_AS_NODE;
++  delete env.ELECTRON_RENDERER_URL;
++  const app = await electron.launch({
++    args: [
++      "-r",
++      bootstrap,
++      "--allow-loopback-in-peer-connection",
++      "--disable-features=WebRtcHideLocalIpsWithMdns",
++      "--use-fake-device-for-media-stream",
++      "--disable-renderer-backgrounding",
++      "--disable-background-timer-throttling",
++      "--autoplay-policy=no-user-gesture-required",
++      root,
++    ],
++    cwd,
++    env,
++    timeout: 60000,
++  });
++  instances.push(app);
++  const page = await app.firstWindow();
++  page.on("pageerror", (error) => {
++    const location = /(assets\/[A-Za-z0-9_.-]+\.js:\d+:\d+)/.exec(
++      error.stack,
++    )?.[1];
++    rendererErrors.push({ type: error.name, location });
++  });
++  page.on("console", (message) => {
++    if (message.text().startsWith("Failed to parse saved session")) {
++      rendererErrors.push({ type: "invalid persisted session" });
++    }
++  });
++  page.setDefaultTimeout(90000);
++  await page.waitForFunction(
++    () => typeof window.iroha?.storeAccountFromRecoveryPhrase === "function",
++  );
++  await page.getByTestId("network-status-chip").waitFor({ timeout: 60000 });
++  const identity = await page.evaluate(
++    async (recoveryPhrase) =>
++      window.iroha.storeAccountFromRecoveryPhrase({
++        recoveryPhrase,
++        signingAlgorithm: "ed25519",
++        networkPrefix: 369,
++      }),
++    sdk.generateRecoveryPhrase().phrase,
++  );
++  fixture.addParticipant(identity, { ownsCallDomain: name === "Host" });
++  // Provisions the public session as if the accounts already exist on the local
++  // ledger. Only the native preload and isolated vault handle private material.
++  await page.evaluate(
++    ({ identity, name, endpoint, networkId }) => {
++      localStorage.setItem(
++        "iroha-demo:session:v1",
++        JSON.stringify({
++          schema: "iroha-demo-session/v1",
++          connection: {
++            toriiUrl: endpoint,
++            chainId: "local-kaigi",
++            networkId,
++            networkPrefix: 369,
++            assetDefinitionId: "",
++          },
++          authority: {
++            accountId: "",
++            hasStoredSecret: false,
++            signingAlgorithm: "ed25519",
++          },
++          accounts: [
++            {
++              ...identity,
++              domain: "default",
++              displayName: name,
++              localOnly: false,
++              hasStoredSecret: true,
++            },
++          ],
++          activeAccountId: identity.accountId,
++        }),
++      );
++    },
++    {
++      identity,
++      name,
++      endpoint: fixture.endpoint,
++      networkId: fixture.networkId,
++    },
++  );
++  await page.addInitScript(() => {
++    // Chromium supplies the same test tone at both ends. Preserve that
++    // synthetic input when a peer is already playing the other copy.
++    const media = navigator.mediaDevices;
++    const capture = media.getUserMedia.bind(media);
++    media.getUserMedia = (constraints) =>
++      capture({
++        ...constraints,
++        audio: constraints.audio && {
++          ...constraints.audio,
++          echoCancellation: false,
++          noiseSuppression: false,
++          autoGainControl: false,
++        },
++      });
++    const Peer = window.RTCPeerConnection;
++    window.RTCPeerConnection = class extends Peer {
++      constructor(config) {
++        // Use host candidates on this machine. Media, ICE, DTLS and SRTP use
++        // Chromium's actual implementations. No public STUN server is contacted.
++        super({ ...config, iceServers: [] });
++        window.kaigiSmokePeer = this;
++      }
++    };
++  });
++  await page.reload({ waitUntil: "commit", timeout: 60000 });
++  await page.getByTestId("network-status-chip").click();
++  await page.getByTestId("locale-select").selectOption("en-US");
++  await page
++    .locator(".desktop-sidebar")
++    .getByRole("link", { name: "Kaigi", exact: true })
++    .click();
++  await page.getByRole("heading", { name: "Meet with anyone" }).waitFor();
++  return { app, page };
++};
++const waitOffer = async (page) => {
++  await page.locator(".kaigi-invite-link").waitFor();
++  return page.locator(".kaigi-invite-link").inputValue();
++};
++const readReceiver = async (page) =>
++  page.evaluate(async () => {
++    const stats = await window.kaigiSmokePeer?.getStats();
++    const inbound = [...(stats?.values() ?? [])].filter(
++      (item) => item.type === "inbound-rtp",
++    );
++    const video = document.querySelector(".kaigi-remote-video");
++    const renderingVideo =
++      video?.classList.contains("is-visible") &&
++      !video.paused &&
++      video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
++      video.videoWidth > 0 &&
++      video.videoHeight > 0;
++    const playingAudio =
++      video &&
++      !video.paused &&
++      !video.muted &&
++      video.volume > 0 &&
++      video.srcObject
++        ?.getAudioTracks()
++        .some((track) => track.readyState === "live" && track.enabled);
++    return {
++      frames: inbound.find((item) => item.kind === "video")?.framesDecoded ?? 0,
++      energy:
++        inbound.find((item) => item.kind === "audio")?.totalAudioEnergy ?? 0,
++      time: video?.currentTime ?? 0,
++      renderingVideo: Boolean(renderingVideo),
++      playingAudio: Boolean(playingAudio),
++    };
++  });
++const quietEnergy = 0.000001;
++const activeEnergy = quietEnergy * 100;
++const waitReceiver = async (
++  page,
++  previous,
++  { video = true, audio = true } = {},
++) => {
++  const deadline = Date.now() + 30000;
++  do {
++    const sample = await readReceiver(page);
++    const videoPlaying =
++      sample.renderingVideo &&
++      sample.frames > previous.frames + 2 &&
++      sample.time > previous.time + 0.05;
++    const audioPlaying =
++      sample.playingAudio && sample.energy - previous.energy > activeEnergy;
++    if ((!video || videoPlaying) && (!audio || audioPlaying)) return sample;
++    await page.waitForTimeout(200);
++  } while (Date.now() < deadline);
++  throw new Error("Remote playback did not advance.");
++};
++const checkMediaToggles = async (sender, receiver) => {
++  const click = (name) =>
++    sender.getByRole("button", { name, exact: true }).click();
++  const before = await readReceiver(receiver);
++  await click("Stop video");
++  await receiver.locator(".kaigi-remote-placeholder").waitFor();
++  const cameraOff = await readReceiver(receiver);
++  const audioOnly = await waitReceiver(receiver, cameraOff, { video: false });
++  assert.ok(
++    audioOnly.frames === cameraOff.frames && audioOnly.energy > before.energy,
++  );
++  await click("Mute");
++  // Allow packets that were already in flight to drain.
++  await receiver.waitForTimeout(550);
++  const muted = await readReceiver(receiver);
++  await receiver.waitForTimeout(1100);
++  const idle = await readReceiver(receiver);
++  assert.ok(
++    idle.frames === muted.frames && idle.energy - muted.energy < quietEnergy,
++  );
++  await click("Start video");
++  const videoOnly = await waitReceiver(receiver, idle, { audio: false });
++  assert.ok(
++    videoOnly.energy - idle.energy < quietEnergy,
++    "the microphone must stay silent when the camera resumes",
++  );
++  await click("Unmute");
++  await waitReceiver(receiver, videoOnly);
++};
++try {
++  stage = "host provisioning";
++  const host = await launch("Host");
++  stage = "guest provisioning";
++  const guest = await launch("Guest");
++  await grantMedia(host.app, true);
++  await grantMedia(guest.app, false);
++  stage = "host meeting creation";
++  await host.page
++    .getByRole("button", { name: "New meeting", exact: true })
++    .click();
++  await fixture.waitForCreateQueued(120000);
++  assert.equal(await host.page.locator(".kaigi-invite-link").count(), 0);
++  fixture.finalizeCreate();
++  const invite = await waitOffer(host.page);
++  const secret = new URL(invite).searchParams.get("secret");
++  assert.ok(secret);
++  const publicStorageOnly = (page) =>
++    page.evaluate((value) => {
++      const stored = JSON.stringify({ ...localStorage });
++      return (
++        !stored.includes(value) &&
++        !/privateKey(?:Hex|Base64Url)|recoveryPhrase/.test(stored)
++      );
++    }, secret);
++  assert.ok(
++    await publicStorageOnly(host.page),
++    "host session must persist only public metadata",
++  );
++  check("Host shared a meeting link after a quoted, signed create finalized");
++  stage = "signed signal poll outage and retry";
++  const warning = host.page.getByText("Connection error · Waiting for signal", {
++    exact: true,
++  });
++  await warning.waitFor();
++  assert.ok(fixture.result().unavailablePolls > 0);
++  fixture.restorePolling();
++  await warning.waitFor({ state: "hidden" });
++  assert.ok(fixture.result().verifiedPolls > fixture.result().unavailablePolls);
++  check(
++    "Host saw the failed signed poll and its warning cleared after a successful retry",
++  );
++  stage = "invite and media denial";
++  // Exercise the installed main-process deep-link handler without launching an
++  // external protocol owner or putting a secret in a child-process argument.
++  await guest.app.evaluate(({ app }, link) => {
++    if (process.platform === "darwin")
++      app.emit("open-url", { preventDefault() {} }, link);
++    else app.emit("second-instance", {}, [link]);
++  }, invite);
++  await guest.page
++    .locator(".kaigi-media-notice")
++    .getByText(
++      "Allow Camera and Microphone for this app in System Settings, then retry.",
++      { exact: true },
++    )
++    .waitFor();
++  await guest.page.waitForFunction(() => !location.hash.includes("secret="));
++  check(
++    "Guest opened the host's deep link and saw the media permission notice",
++  );
++  stage = "media grant and join";
++  await grantMedia(guest.app, true);
++  await guest.page.locator(".kaigi-media-notice button").click();
++  await guest.page.locator(".kaigi-preview-frame video.is-visible").waitFor();
++  await guest.page
++    .getByRole("button", { name: "Join now", exact: true })
++    .click();
++  const settings = guest.page
++    .getByRole("toolbar")
++    .getByRole("button", { name: "Settings", exact: true });
++  await settings.click();
++  const receipt = guest.page.locator(".kaigi-stage-settings details").filter({
++    has: guest.page.getByText("Transaction details", { exact: true }),
++  });
++  await receipt.locator("summary").click();
++  await receipt.getByText(/Meeting join finalized in block 43:/).waitFor();
++  await settings.click();
++  await host.page
++    .locator(".kaigi-stage.has-remote")
++    .waitFor({ timeout: 90000 });
++  await Promise.all(
++    [host, guest].map(({ page }) =>
++      waitReceiver(page, { frames: 0, energy: 0, time: 0 }),
++    ),
++  );
++  check(
++    "Both peers received decoded video frames and non-silent audio after the signed host poll",
++  );
++  assert.ok(
++    await publicStorageOnly(guest.page),
++    "guest storage must not contain the invite secret",
++  );
++  for (const [name, sender, receiver] of [
++    ["Guest", guest, host],
++    ["Host", host, guest],
++  ]) {
++    stage = name + " media off and on";
++    await checkMediaToggles(sender.page, receiver.page);
++    check(
++      name +
++        " camera and microphone stopped and resumed independently at the other participant",
++    );
++  }
++  stage = "guest leave and host end";
++  await guest.page.getByRole("button", { name: "Leave", exact: true }).click();
++  await guest.page.locator(".kaigi-lobby").waitFor();
++  await host.page
++    .getByRole("button", { name: "End meeting", exact: true })
++    .click();
++  await host.page
++    .getByText(/Meeting end finalized in block/)
++    .waitFor({ state: "attached" });
++  // The quoted charge limit is a maximum. This fixture provides no amount
++  // charged in the committed receipt.
++  assert.match(
++    await host.page.locator(".kaigi-receipt").textContent(),
++    /charged on-chain \(amount unavailable\)/,
++  );
++  const result = fixture.result();
++  assert.deepEqual(result.writes, ["CreateKaigi", "JoinKaigi", "EndKaigi"]);
++  assert.ok(result.ended && result.verifiedPolls > 0 && !result.failure);
++  assert.equal(result.quoteCount, 3);
++  assert.ok(
++    result.statusChecks.length === 3 &&
++      result.statusChecks.every((checks) => checks >= 3),
++    "each submit requires Queued followed by two state-resolved Applied observations",
++  );
++  assert.ok(
++    result.transactionReads.length === 3 &&
++      result.transactionReads.every((reads) => reads >= 1) &&
++      result.blockReads.length === 3 &&
++      result.blockReads.every((reads) => reads >= 2),
++    "each submit requires an authenticated transaction read and stable block evidence",
++  );
++  check(
++    "Guest left locally and host ended the room with a finalized transaction",
++  );
++  for (const mode of [
++    "mismatch",
++    "foreign-network",
++    "genesis-conflict",
++    "no-signals",
++    "unavailable",
++  ]) {
++    stage = mode + " endpoint";
++    fixture.setMode(mode);
++    await host.page.reload({ waitUntil: "commit", timeout: 60000 });
++    const start = host.page.getByRole("button", {
++      name: "New meeting",
++      exact: true,
++    });
++    await host.page
++      .getByText(
++        mode === "no-signals"
++          ? "Meeting links are unavailable on this network"
++          : "Network not verified",
++        { exact: true },
++      )
++      .waitFor();
++    assert.ok(await start.isDisabled());
++    const blockedCode = await host.page.evaluate(async (callId) => {
++      const session = JSON.parse(localStorage.getItem("iroha-demo:session:v1"));
++      const { toriiUrl, chainId, networkId, networkPrefix } =
++        session.connection;
++      try {
++        await window.iroha.endKaigiMeeting({
++          toriiUrl,
++          chainId,
++          networkId,
++          networkPrefix,
++          hostAccountId: session.activeAccountId,
++          callId,
++        });
++        return null;
++      } catch (error) {
++        return /\[(endpoint_[a-z_]+)\]/.exec(error.message)?.[1] ?? null;
++      }
++    }, fixture.callId());
++    assert.equal(
++      blockedCode,
++      {
++        mismatch: "endpoint_identity_mismatch",
++        "foreign-network": "endpoint_identity_mismatch",
++        "genesis-conflict": "endpoint_identity_conflict",
++        "no-signals": "endpoint_feature_unsupported",
++        unavailable: "endpoint_unreachable",
++      }[mode],
++      "the bridge must also enforce the endpoint prerequisites",
++    );
++    assert.equal(fixture.result().quoteCount, result.quoteCount);
++    assert.deepEqual(fixture.result().writes, result.writes);
++    check("New meeting stayed disabled on the " + mode + " endpoint");
++  }
++  assert.equal(fixture.result().failure, undefined);
++  console.log(JSON.stringify({ checks: checks.length, ...fixture.result() }));
++} catch (error) {
++  // Never include locator call logs, renderer contents, invite links or SDP.
++  // Library assertions may contain entire payloads. Surface the stage instead.
++  const details = fixture.result();
++  console.error("Fixture observations", JSON.stringify(details));
++  for (const app of instances) {
++    try {
++      const page = app.windows()[0];
++      const diagnostic = await page?.evaluate(() => ({
++        origin: location.origin,
++        path: location.pathname,
++        route: location.hash.split("?")[0].slice(0, 24),
++        documentState: document.readyState,
++        visibility: document.visibilityState,
++        appearanceApplied: Boolean(document.documentElement.dataset.theme),
++        scriptsLoaded: performance
++          .getEntriesByType("resource")
++          .filter((entry) => entry.initiatorType === "script").length,
++        appMounted: Boolean(document.querySelector("#app[data-v-app]")),
++        bridge: typeof window.iroha?.inspectEndpoint,
++        topLevelElements: [...document.body.children].map(
++          (item) => item.tagName,
++        ),
++        navigation: [...document.querySelectorAll("[data-testid]")]
++          .map((el) => el.dataset.testid)
++          .filter((id) =>
++            [
++              "network-status-chip",
++              "locale-select",
++              "settings-network-status",
++            ].includes(id),
++          ),
++      }));
++      console.error("Renderer", JSON.stringify({ diagnostic, rendererErrors }));
++    } catch {
++      /* The page may already be closed. */
++    }
++  }
++  console.error(
++    "Kaigi check stopped during " +
++      stage +
++      " (" +
++      error.name +
++      "); fixture " +
++      (details.failure ?? "accepted requests") +
++      "; writes " +
++      details.writes.join(",") +
++      "; test line " +
++      (/kaigi-local-smoke\.mjs:(\d+)/.exec(error.stack)?.[1] ?? "unknown"),
++  );
++  process.exitCode = 1;
++} finally {
++  await Promise.all(
++    instances.map(async (app) => {
++      const child = app.process();
++      const timer = setTimeout(() => child.kill("SIGKILL"), 7500);
++      try {
++        await app.close();
++      } finally {
++        clearTimeout(timer);
++      }
++    }),
++  );
++  await fixture.close();
++  await Promise.all(
++    profiles.map((path) => rm(path, { recursive: true, force: true })),
++  );
++}
+diff --git a/scripts/e2e/kaigi-torii-fixture.mjs b/scripts/e2e/kaigi-torii-fixture.mjs
+new file mode 100644
+--- /dev/null
++++ b/scripts/e2e/kaigi-torii-fixture.mjs
+@@ -0,0 +1,488 @@
++// Loopback-only Torii fixture. All meeting records originate from the signed
++// transactions received on this server. Keep request bodies and invites in memory.
++import { createServer } from "node:https";
++import { createLocalFixtureTls } from "./current-read-api-fixture.mjs";
++import { isDeepStrictEqual } from "node:util";
++
++class FixtureAssertion extends Error {}
++
++function requireFixture(condition, safeMessage) {
++  if (!condition) throw new FixtureAssertion(safeMessage);
++}
++
++export async function createKaigiToriiFixture(sdk, directory) {
++  const tls = createLocalFixtureTls(directory);
++  const network = sdk.NetworkId.fromBytes(new Uint8Array(32).fill(17));
++  const networkPrefix = 369;
++  const foreignNetwork = sdk.NetworkId.fromBytes(new Uint8Array(32).fill(19));
++  let allowCreateFinality = false;
++  let resolveQueued;
++  const createQueued = new Promise((resolve) => {
++    resolveQueued = resolve;
++  });
++  const asLiteral = (hex) =>
++    sdk.NetworkId.fromBytes(Buffer.from(hex, "hex")).literal;
++  const participants = new Map();
++  let domainOwnerAccount;
++  const quotes = new Map();
++  const transactions = new Map();
++  const blocks = new Map();
++  const statusChecks = new Map();
++  const transactionReads = new Map();
++  const blockReads = new Map();
++  let quoteCount = 0;
++  const signals = [];
++  const writes = [];
++  let meeting;
++  let mode = "ready";
++  let verifiedPolls = 0;
++  let pollAvailable = false;
++  let unavailablePolls = 0;
++  let failure;
++  const fee = {
++    kind: { kind: "nexus", value: null },
++    asset_definition_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
++    max_amount: "2.5",
++  };
++  const paths = {
++    "/v1/fees/quote": { post: {} },
++    "/v1/pipeline/transactions": { post: {} },
++    "/v1/pipeline/transactions/status": { get: {} },
++    "/v1/explorer/blocks/{identifier}": { get: {} },
++    "/v1/explorer/transactions/{hash}": { get: {} },
++    "/v1/kaigi/calls/{call_id}": { get: {} },
++    "/v1/kaigi/calls/{call_id}/signals": { get: {} },
++  };
++  const verifyRead = (req, url, bytes) => {
++    const signer = participants.get(req.headers["x-iroha-account"]);
++    requireFixture(
++      signer,
++      "request must identify one of the two disposable accounts",
++    );
++    const message = sdk.canonicalRequestSignatureMessage({
++      networkId: network,
++      method: req.method,
++      path: url.pathname,
++      query: url.searchParams,
++      body: bytes,
++      timestampMs: Number(req.headers["x-iroha-timestamp-ms"]),
++      nonce: req.headers["x-iroha-nonce"],
++    });
++    requireFixture(
++      sdk.verifyEd25519(
++        message,
++        Buffer.from(req.headers["x-iroha-signature"], "base64"),
++        Buffer.from(signer.publicKeyHex, "hex"),
++      ),
++      "invalid canonical request signature",
++    );
++    return signer;
++  };
++  const apply = (signed, bytes) => {
++    const payload = signed.payload;
++    const signer = participants.get(
++      sdk.inspectAccountId(payload.authority).canonicalHex,
++    );
++    requireFixture(signer, "submitted authority must be provisioned");
++    requireFixture(
++      payload.domain.kind === "network" &&
++        payload.domain.value === network.literal,
++      "signed payload NetworkId mismatch",
++    );
++    const [signature] = signed.signature;
++    requireFixture(
++      Array.isArray(signed.signature) &&
++        signed.signature.length === 1 &&
++        /^[0-9A-F]{128}$/.test(signature) &&
++        sdk.verifyEd25519(
++          Buffer.from(sdk.hashSignedTransactionPayload(bytes), "hex"),
++          Buffer.from(signature, "hex"),
++          Buffer.from(signer.publicKeyHex, "hex"),
++        ),
++      "transaction signature must verify for its authority",
++    );
++    const quote = quotes.get(signer.accountId);
++    requireFixture(
++      quote && isDeepStrictEqual(payload.fee_payment, quote.intent),
++      "submit must carry the exact quoted limits",
++    );
++    requireFixture(
++      isDeepStrictEqual(payload, { ...quote.draft, fee_payment: quote.intent }),
++      "submit must preserve the entire quoted payload",
++    );
++    requireFixture(
++      ["gas_asset_id", "gas_limit", "fee_sponsor"].every(
++        (key) => !(key in payload.metadata),
++      ),
++      "the fee belongs only in typed fee_payment",
++    );
++    quotes.delete(signer.accountId);
++    const frames = payload.instructions.Instructions;
++    requireFixture(
++      frames.length === 1,
++      "expected exactly one Kaigi instruction",
++    );
++    const [frame] = frames;
++    const { Kaigi } = sdk.noritoDecodeInstruction(
++      Buffer.from(frame, "base64"),
++      networkPrefix,
++    );
++    const kind = Object.keys(Kaigi)[0];
++    const hash = sdk.hashSignedTransaction(bytes);
++    const now = Date.now();
++    const height = 42 + transactions.size;
++    if (kind === "CreateKaigi") {
++      const { call } = Kaigi.CreateKaigi;
++      requireFixture(
++        !meeting &&
++          call.id.domain_id === "kaigi.universal" &&
++          call.host === signer.accountId &&
++          signer.accountId === domainOwnerAccount,
++        "the local Kaigi domain owner must sign create",
++      );
++      requireFixture(
++        isDeepStrictEqual(call.privacy_mode, {
++          mode: "Transparent",
++          state: null,
++        }) &&
++          isDeepStrictEqual(call.room_policy, {
++            policy: "Authenticated",
++            state: null,
++          }) &&
++          typeof call.metadata.kaigi_call?.encryptedOffer
++            ?.ciphertextBase64Url === "string",
++        "the host must create a transparent authenticated call with an encrypted offer",
++      );
++      meeting = {
++        call_id: call.id.domain_id + ":" + call.id.call_name,
++        domain: call.id.domain_id,
++        call_name: call.id.call_name,
++        host_account_id: signer.accountId,
++        gas_rate_per_minute: 0,
++        metadata: call.metadata,
++        privacy_mode: "transparent",
++        room_policy: "authenticated",
++        roster_root_hex: "ab".repeat(32),
++        participant_count: 1,
++        commitment_count: 0,
++        nullifier_count: 0,
++        usage_commitment_count: 0,
++        status: "active",
++        created_at_ms: now,
++        scheduled_start_ms: call.scheduled_start_ms,
++        total_duration_ms: 0,
++        total_billed_gas: 0,
++        segments_recorded: 0,
++      };
++    } else if (kind === "JoinKaigi") {
++      const record = payload.metadata.kaigi_signal;
++      const { participant, call_id } = Kaigi.JoinKaigi;
++      requireFixture(
++        meeting?.status === "active" &&
++          participant === signer.accountId &&
++          participant !== meeting.host_account_id &&
++          call_id.domain_id === meeting.domain &&
++          call_id.call_name === meeting.call_name &&
++          record.callId === meeting.call_id &&
++          record.hostAccountId === meeting.host_account_id &&
++          record.participantAccountId === signer.accountId &&
++          record.signalKind === "answer" &&
++          typeof record.encryptedSignal?.ciphertextBase64Url === "string",
++        "encrypted answer must be for this room and its signer",
++      );
++      signals.push({
++        entrypoint_hash: hash,
++        authority: signer.accountId,
++        timestamp_ms: now,
++        call_id: meeting.call_id,
++        signal_kind: "answer",
++        host_account_id: meeting.host_account_id,
++        participant_account_id: signer.accountId,
++        created_at_ms: record.createdAtMs,
++        metadata: record,
++      });
++      meeting.participant_count++;
++    } else {
++      requireFixture(
++        kind === "EndKaigi" &&
++          meeting?.status === "active" &&
++          meeting.host_account_id === signer.accountId &&
++          Kaigi.EndKaigi.call_id.domain_id === meeting.domain &&
++          Kaigi.EndKaigi.call_id.call_name === meeting.call_name,
++        "only the host may end the room",
++      );
++      meeting.status = "ended";
++      meeting.ended_at_ms = now;
++    }
++    writes.push(kind);
++    const created = new Date(now).toISOString();
++    transactions.set(hash, {
++      hash: asLiteral(hash),
++      authority: signer.accountId,
++      block: height,
++      created_at: created,
++      executable: "Instructions",
++      executable_payload: {},
++      status: "Committed",
++      rejection_reason: null,
++      metadata: {},
++      nonce: null,
++      signature,
++      time_to_live: null,
++    });
++    blocks.set(height, {
++      height,
++      hash: sdk.NetworkId.fromBytes(
++        new Uint8Array(32).fill((height * 2 + 1) % 256),
++      ).literal,
++      created_at: created,
++      transactions_hash: asLiteral(hash),
++      prev_block_hash: network.literal,
++      transactions_rejected: 0,
++      transactions_total: 1,
++    });
++  };
++  const server = createServer(tls.options, async (req, res) => {
++    const url = new URL(req.url, "https://localhost");
++    const path = url.pathname;
++    const send = (value, status = 200) => {
++      res.writeHead(status, { "Content-Type": "application/json" });
++      res.end(JSON.stringify(value));
++    };
++    try {
++      if (mode === "unavailable") return req.socket.destroy();
++      const chunks = [];
++      for await (const chunk of req) chunks.push(chunk);
++      const bytes = Buffer.concat(chunks);
++      if (path === "/v1/accounts/capabilities")
++        return send({
++          schema_version: 1,
++          network_id:
++            mode === "foreign-network"
++              ? foreignNetwork.literal
++              : network.literal,
++          network_prefix: mode === "mismatch" ? 753 : networkPrefix,
++          allowed_signing: ["ed25519"],
++        });
++      if (path === "/openapi.json") {
++        const advertised = { ...paths };
++        if (mode === "no-signals")
++          delete advertised["/v1/kaigi/calls/{call_id}/signals"];
++        return send({ openapi: "3.1.0", paths: advertised });
++      }
++      if (path === "/v1/node/capabilities")
++        return send({
++          abi_version: 1,
++          data_model_version: 4,
++          crypto: { sm: { acceleration: { policy: "scalar-only" } } },
++        });
++      if (path === "/v1/explorer/blocks/1")
++        return send({
++          hash: ["foreign-network", "genesis-conflict"].includes(mode)
++            ? foreignNetwork.literal
++            : network.literal,
++          height: 1,
++          prev_block_hash: null,
++        });
++      if (path === "/v1/fees/quote" && req.method === "POST") {
++        const signer = verifyRead(req, url, bytes);
++        const request = JSON.parse(bytes);
++        requireFixture(
++          Object.keys(request).length === 1 &&
++            request.payload &&
++            !("signature" in request.payload),
++          "only the unsigned payload belongs in the fee quote",
++        );
++        const draft = request.payload;
++        requireFixture(
++          !draft.fee_payment.value.charge_limits.length,
++          "quote an unsigned draft before applying limits",
++        );
++        const intent = {
++          payer: "authority",
++          value: { charge_limits: [fee], gas_limit: null },
++        };
++        quoteCount++;
++        quotes.set(signer.accountId, { intent, draft });
++        return send({
++          intent,
++          components: [fee],
++          capacities: [],
++          observation: {
++            ledger_time_ms: Date.now(),
++            next_block_height: 42 + transactions.size,
++            route_dataspace_id: 0,
++          },
++          decision: {
++            status: "accepted",
++            value: {
++              debit_source: { kind: "account", value: draft.authority },
++              program_revision: null,
++            },
++          },
++        });
++      }
++      if (path === "/v1/pipeline/transactions" && req.method === "POST") {
++        apply(sdk.decodeSignedTransaction(bytes, networkPrefix), bytes);
++        return send(null, 204);
++      }
++      if (path === "/v1/pipeline/transactions/status") {
++        const hash = url.searchParams.get("hash");
++        const tx = transactions.get(hash);
++        requireFixture(
++          tx && url.searchParams.get("scope") === "global",
++          "status must name a submitted transaction with global scope",
++        );
++        const checks = statusChecks.get(hash) ?? 0;
++        statusChecks.set(hash, checks + 1);
++        const heldCreate = tx.block === 42 && !allowCreateFinality;
++        if (heldCreate && checks >= 1) resolveQueued();
++        if (checks === 0 || heldCreate) {
++          return send({
++            hash,
++            status: { kind: "Queued" },
++            scope: "global",
++            resolved_from: "queue",
++          });
++        }
++        return send({
++          hash,
++          status: { kind: "Applied", block_height: tx.block },
++          scope: "global",
++          resolved_from: "state",
++        });
++      }
++      if (path.startsWith("/v1/explorer/transactions/")) {
++        const signer = verifyRead(req, url, bytes);
++        const hash = path.split("/").pop();
++        const tx = transactions.get(hash);
++        requireFixture(
++          tx?.authority === signer.accountId,
++          "finality read must name the signer's submitted transaction",
++        );
++        transactionReads.set(hash, (transactionReads.get(hash) ?? 0) + 1);
++        return send(tx);
++      }
++      if (path.startsWith("/v1/explorer/blocks/")) {
++        verifyRead(req, url, bytes);
++        const height = Number(path.split("/").pop());
++        requireFixture(
++          blocks.has(height),
++          "finality read must name a submitted transaction's block",
++        );
++        blockReads.set(height, (blockReads.get(height) ?? 0) + 1);
++        return send(blocks.get(height));
++      }
++      if (
++        meeting &&
++        decodeURIComponent(path) === "/v1/kaigi/calls/" + meeting.call_id
++      )
++        return send(meeting);
++      if (
++        meeting &&
++        decodeURIComponent(path) ===
++          "/v1/kaigi/calls/" + meeting.call_id + "/signals"
++      ) {
++        requireFixture(
++          bytes.length === 0 &&
++            [...url.searchParams.keys()].every((key) =>
++              ["limit", "cursor", "after_timestamp_ms"].includes(key),
++            ),
++          "a signal read must carry only its bounded query",
++        );
++        const host = verifyRead(req, url, bytes);
++        requireFixture(
++          host.accountId === meeting.host_account_id &&
++            Number(url.searchParams.get("limit")) > 0 &&
++            Number(url.searchParams.get("limit")) <= 50,
++          "signal poll must be bounded and signed by host",
++        );
++        verifiedPolls++;
++        if (!pollAvailable) {
++          unavailablePolls++;
++          return send({ error: "Signal service temporarily unavailable" }, 503);
++        }
++        return send({ items: signals, has_more: false });
++      }
++      if (
++        req.method === "POST" &&
++        /\/v1\/accounts\/[^/]+\/(?:assets|transactions)\/query$/.test(path)
++      )
++        return send({ items: [], next_cursor: null });
++      return send({}, 404);
++    } catch (error) {
++      // A library error may contain an encoded payload. Expose only our fixed
++      // assertion messages and the location when reporting fixture failures.
++      failure ??=
++        error instanceof FixtureAssertion
++          ? error.message
++          : "request failed at fixture line " +
++            (/kaigi-torii-fixture\.mjs:(\d+)/.exec(error.stack)?.[1] ??
++              "unknown");
++      return send({ error: "fixture request failed" }, 400);
++    }
++  });
++  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
++  return {
++    caPath: tls.caPath,
++    endpoint: "https://127.0.0.1:" + server.address().port,
++    networkId: network.literal,
++    networkPrefix,
++    addParticipant(identity, { ownsCallDomain }) {
++      if (ownsCallDomain) domainOwnerAccount = identity.accountId;
++      participants.set(
++        sdk.inspectAccountId(identity.accountId).canonicalHex,
++        identity,
++      );
++    },
++    async waitForCreateQueued(timeoutMs) {
++      let timer;
++      try {
++        await Promise.race([
++          createQueued,
++          new Promise((_, reject) => {
++            timer = setTimeout(
++              () => reject(new Error("Create did not reach the queue.")),
++              timeoutMs,
++            );
++          }),
++        ]);
++      } finally {
++        clearTimeout(timer);
++      }
++    },
++    finalizeCreate() {
++      allowCreateFinality = true;
++    },
++    restorePolling() {
++      pollAvailable = true;
++    },
++    callId() {
++      return meeting?.call_id;
++    },
++    setMode(value) {
++      mode = value;
++    },
++    result() {
++      return {
++        writes: [...writes],
++        quoteCount,
++        statusChecks: [...statusChecks.values()],
++        transactionReads: [...transactionReads.values()],
++        blockReads: [...blockReads.values()],
++        verifiedPolls,
++        unavailablePolls,
++        ended: meeting?.status === "ended",
++        failure,
++      };
++    },
++    close: () =>
++      new Promise((resolve) => {
++        server.close(() => {
++          tls.dispose();
++          resolve();
++        });
++        server.closeAllConnections();
++      }),
++  };
++}
+diff --git a/scripts/e2e/testnet-preflight.mjs b/scripts/e2e/testnet-preflight.mjs
+--- a/scripts/e2e/testnet-preflight.mjs
++++ b/scripts/e2e/testnet-preflight.mjs
+@@ -10,7 +10,9 @@
+ export const DEFAULT_NETWORK_ID =
+   "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
+ export const OPENAPI_MAX_BYTES = 32 * 1024 * 1024;
+-const TIMEOUT_MS = 20_000;
++const TIMEOUT_MS = 30_000;
++// A cold public TAIRA OpenAPI download is over 4 MiB.
++const OPENAPI_TIMEOUT_MS = 120_000;
+
+ export const REQUIRED_OPERATIONS = [
+   "GET /v1/sccp/capabilities",
+@@ -87,14 +89,21 @@
+   }
+ };
+
+-const fetchPublic = async (fetchImpl, root, path, accept, maxBytes) => {
++const fetchPublic = async (
++  fetchImpl,
++  root,
++  path,
++  accept,
++  maxBytes,
++  timeoutMs = TIMEOUT_MS,
++) => {
+   const response = await fetchImpl(`${root}${path}`, {
+     method: "GET",
+     headers: { accept },
+     credentials: "omit",
+     redirect: "error",
+     cache: "no-store",
+-    signal: AbortSignal.timeout(TIMEOUT_MS),
++    signal: AbortSignal.timeout(timeoutMs),
+   });
+   if (response.status !== 200) {
+     await response.body?.cancel();
+@@ -159,7 +168,7 @@
+ } = {}) => {
+   const endpoint = normalizeToriiUrl(toriiUrl);
+   const sdkRoot = resolveCurrentIrohaSdkRoot({ log: () => {} });
+-  const { NetworkId, ToriiClient } = await import(
++  const { NetworkId, ToriiClient, discoverNetworkIdentity } = await import(
+     pathToFileURL(join(sdkRoot, "dist/index.js")).href
+   );
+   const expected = NetworkId.parse(expectedNetworkId);
+@@ -188,80 +197,100 @@
+       report.errors.push(`${name}: ${message}`);
+     }
+   };
+-  await Promise.all([
+-    check("health", async () => {
+-      const body = await fetchPublic(
+-        fetchImpl,
+-        endpoint,
+-        "/health",
+-        "text/plain",
+-        1024,
+-      );
+-      if (body !== "Healthy")
+-        throw new Error("Health did not return the exact Healthy response.");
+-      return { response: body };
+-    }),
+-    check("readiness", async () => {
+-      const body = await fetchPublic(
+-        fetchImpl,
+-        endpoint,
+-        "/readyz",
+-        "text/plain",
+-        1024,
+-      );
+-      if (body !== "Ready")
+-        throw new Error("Readiness did not return the exact Ready response.");
+-      return { response: body };
+-    }),
+-    check("operations", async () => {
+-      const text = await fetchPublic(
+-        fetchImpl,
+-        endpoint,
+-        "/openapi.json",
+-        "application/json",
+-        OPENAPI_MAX_BYTES,
+-      );
+-      const missing = openApiOperations(JSON.parse(text));
+-      return {
+-        passed: missing.length === 0,
+-        required: REQUIRED_OPERATIONS,
+-        missing,
+-        response_bytes: Buffer.byteLength(text),
+-      };
+-    }),
+-    check("sccp", async () => {
+-      const client = new ToriiClient(endpoint, { fetchImpl });
+-      const signal = AbortSignal.timeout(TIMEOUT_MS);
+-      const capabilities = await client.getSccpCapabilitiesV1({ signal });
+-      const matches =
+-        capabilities.network_id ===
+-        Buffer.from(expected.toBytes()).toString("hex").toUpperCase();
+-      const summary = {
+-        observed_network_id_hex: capabilities.network_id,
+-        expected_network_id_matches: matches,
+-        committed_height: String(capabilities.committed_height),
+-        parliament_binding_ballot_available:
+-          capabilities.parliament_binding_ballot_available,
+-        reconciliation_available: capabilities.reconciliation_available,
+-      };
+-      if (!matches) {
+-        return {
+-          ...summary,
+-          passed: false,
+-          registry_and_messages: "skipped: exact NetworkId mismatch",
+-        };
+-      }
+-      const [registry, recent] = await Promise.all([
+-        client.getSccpRegistryV1({ signal }),
+-        client.listSccpRecentMessagesV1({ limit: 10, signal }),
+-      ]);
++  const client = new ToriiClient(endpoint, {
++    fetchImpl: (url, init) =>
++      fetchImpl(url, { ...init, credentials: "omit", redirect: "error" }),
++  });
++  // Reuse the connection for public probes so a large download cannot delay identity.
++  await check("identity", async () => {
++    const identity = await discoverNetworkIdentity(client, {
++      signal: AbortSignal.timeout(TIMEOUT_MS),
++    });
++    if (
++      identity.networkId.literal !== expected.literal ||
++      (expected.literal === DEFAULT_NETWORK_ID &&
++        identity.networkPrefix !== 369)
++    ) {
++      throw new Error("The public identity differs from the selected network.");
++    }
++    return {
++      network_id: identity.networkId.literal,
++      network_prefix: identity.networkPrefix,
++      genesis_hash_hex: identity.genesisHashHex,
++    };
++  });
++  await check("health", async () => {
++    const body = await fetchPublic(
++      fetchImpl,
++      endpoint,
++      "/health",
++      "text/plain",
++      1024,
++    );
++    if (body !== "Healthy")
++      throw new Error("Health did not return the exact Healthy response.");
++    return { response: body };
++  });
++  await check("readiness", async () => {
++    const body = await fetchPublic(
++      fetchImpl,
++      endpoint,
++      "/readyz",
++      "text/plain",
++      1024,
++    );
++    if (body !== "Ready")
++      throw new Error("Readiness did not return the exact Ready response.");
++    return { response: body };
++  });
++  await check("operations", async () => {
++    const text = await fetchPublic(
++      fetchImpl,
++      endpoint,
++      "/openapi.json",
++      "application/json",
++      OPENAPI_MAX_BYTES,
++      OPENAPI_TIMEOUT_MS,
++    );
++    const missing = openApiOperations(JSON.parse(text));
++    return {
++      passed: missing.length === 0,
++      required: REQUIRED_OPERATIONS,
++      missing,
++      response_bytes: Buffer.byteLength(text),
++    };
++  });
++  await check("sccp", async () => {
++    const signal = AbortSignal.timeout(TIMEOUT_MS);
++    const capabilities = await client.getSccpCapabilitiesV1({ signal });
++    const matches =
++      capabilities.network_id ===
++      Buffer.from(expected.toBytes()).toString("hex").toUpperCase();
++    const summary = {
++      observed_network_id_hex: capabilities.network_id,
++      expected_network_id_matches: matches,
++      committed_height: String(capabilities.committed_height),
++      parliament_binding_ballot_available:
++        capabilities.parliament_binding_ballot_available,
++      reconciliation_available: capabilities.reconciliation_available,
++    };
++    if (!matches) {
+       return {
+         ...summary,
+-        registry_routes: registry.length,
+-        recent_messages: recent.messages.length,
++        passed: false,
++        registry_and_messages: "skipped: exact NetworkId mismatch",
+       };
+-    }),
+-  ]);
++    }
++    const [registry, recent] = await Promise.all([
++      client.getSccpRegistryV1({ signal }),
++      client.listSccpRecentMessagesV1({ limit: 10, signal }),
++    ]);
++    return {
++      ...summary,
++      registry_routes: registry.length,
++      recent_messages: recent.messages.length,
++    };
++  });
+   if (
+     report.checks.operations.passed === false &&
+     !report.checks.operations.error
+diff --git a/scripts/e2e/wallet-local-smoke.mjs b/scripts/e2e/wallet-local-smoke.mjs
+--- a/scripts/e2e/wallet-local-smoke.mjs
++++ b/scripts/e2e/wallet-local-smoke.mjs
+@@ -3,13 +3,20 @@
+ import { execFileSync } from "node:child_process";
+ import { randomBytes } from "node:crypto";
+ import { fileURLToPath } from "node:url";
+-import { createServer } from "node:http";
+-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
++import { createServer } from "node:https";
++import {
++  mkdirSync,
++  mkdtempSync,
++  readFileSync,
++  rmSync,
++  writeFileSync,
++} from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import assert from "node:assert/strict";
+ import {
+   createCurrentReadApiFixture,
++  createLocalFixtureTls,
+   verifyCurrentReadApiBridge,
+ } from "./current-read-api-fixture.mjs";
+ // Playwright debug logs can include secret fill arguments before error handling.
+@@ -20,14 +27,17 @@
+ }
+ const { _electron: electron } = await import("playwright");
+ // Uses temporary local identities and a read-only loopback fixture. The real
+-// preload, native cryptography, file handlers and OS vault remain enabled.
++// preload, native cryptography and file handlers use an isolated test vault.
+ const root = fileURLToPath(new URL("../../", import.meta.url));
+-const outputRoot = join(root, "output/wallet-ux-verification");
+-mkdirSync(outputRoot, { recursive: true });
+-mkdirSync(join(root, "output/playwright/wallet-ux"), { recursive: true });
+ const method = process.argv[2] || "written";
+ if (!["written", "encrypted"].includes(method))
+   throw new Error("Use written or encrypted.");
++const outputRoot = join(
++  root,
++  "output/wallet-ux-verification",
++  "isolated-" + method,
++);
++mkdirSync(outputRoot, { recursive: true });
+ const cwd = mkdtempSync(join(tmpdir(), "wallet-final-flow-"));
+ const encryptedMode = method === "encrypted";
+ const backupPath = join(cwd, "roundtrip-backup.json");
+@@ -51,12 +61,13 @@
+ };
+ const networkId =
+   "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
++const fixtureTls = createLocalFixtureTls(cwd);
+ const readApiFixture = await createCurrentReadApiFixture({
+-  directory: cwd,
++  tls: fixtureTls,
+   networkId,
+ });
+ const requests = [];
+-const server = createServer((req, res) => {
++const server = createServer(fixtureTls.options, (req, res) => {
+   const canonicalAuth = [
+     "x-iroha-account",
+     "x-iroha-signature",
+@@ -87,10 +98,11 @@
+         allowed_signing: ["ed25519"],
+       }),
+     );
+-  else if (
+-    req.method === "GET" &&
+-    (req.url === "/openapi.json" || req.url === "/v1/openapi.json")
+-  )
++  else if (req.method === "GET" && req.url === "/v1/explorer/blocks/1")
++    res.end(
++      JSON.stringify({ height: 1, hash: networkId, prev_block_hash: null }),
++    );
++  else if (req.method === "GET" && req.url === "/openapi.json")
+     res.end(JSON.stringify({ openapi: "3.1.0", paths: {} }));
+   else if (readOnlyQuery)
+     res.end(JSON.stringify({ items: [], next_cursor: null }));
+@@ -100,8 +112,17 @@
+   }
+ });
+ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+-const endpoint = `http://127.0.0.1:${server.address().port}`;
+-const env = { ...process.env, NODE_EXTRA_CA_CERTS: readApiFixture.caPath };
++const endpoint = `https://127.0.0.1:${server.address().port}`;
++const env = {
++  ...process.env,
++  NODE_EXTRA_CA_CERTS: readApiFixture.caPath,
++  IROHA_WALLET_TEST_PROFILE: cwd,
++  IROHA_WALLET_TEST_STORAGE_KEY: randomBytes(32).toString("hex"),
++};
++const args = ["-r", join(root, "scripts/e2e/isolated-electron.cjs"), root];
++// A first native call in each real Electron process may spend up to 60s on
++// the SDK's dirty-source verification before the renderer can respond.
++const appTimeout = 75_000;
+ delete env.ELECTRON_RUN_AS_NODE;
+ delete env.ELECTRON_RENDERER_URL;
+ let app;
+@@ -151,7 +172,7 @@
+   }
+ };
+ const report = {
+-  profileIsolation: "temporary working directory",
++  profileIsolation: "temporary profile and per-run test storage key",
+   fixtureEndpoint: endpoint,
+   backupMethod: encryptedMode ? "encrypted" : "written",
+   dialogSelection: encryptedMode
+@@ -165,8 +186,9 @@
+   for (const check of checks) console.log(`PASS: ${check}`);
+ };
+ try {
+-  app = await electron.launch({ args: [root], cwd, env, timeout: 30000 });
++  app = await electron.launch({ args, cwd, env, timeout: appTimeout });
+   page = await app.firstWindow();
++  page.setDefaultTimeout(appTimeout);
+   page.on("pageerror", (e) => report.errors.push(redact(e.message)));
+   // Language and appearance live in Settings, opened from the header network chip.
+   await page.getByTestId("network-status-chip").click();
+@@ -180,6 +202,70 @@
+     "light",
+   );
+   recordCheck("native light override");
++  if (process.argv.includes("--public-preset")) {
++    assert.equal(
++      await page.getByTestId("network-profile-select").inputValue(),
++      "taira-testnet",
++    );
++    await page
++      .getByTestId("settings-network-status")
++      .filter({ hasText: /Connected/ })
++      .waitFor();
++    const accountCount = await page.evaluate(() => {
++      const saved = JSON.parse(localStorage.getItem("iroha-demo:session:v1"));
++      return saved?.accounts.length ?? 0;
++    });
++    assert.equal(accountCount, 0);
++    const connection = {
++      toriiUrl: await page.getByTestId("settings-torii-url-input").inputValue(),
++      chainId: await page.getByLabel("Chain ID", { exact: true }).inputValue(),
++      networkId: await page
++        .getByLabel("NetworkId", { exact: true })
++        .inputValue(),
++      networkPrefix: Number(
++        await page.getByLabel("Network Prefix", { exact: true }).inputValue(),
++      ),
++    };
++    assert.equal(connection.toriiUrl, "https://taira.sora.org");
++    assert.equal(connection.networkId, networkId);
++    const inspection = await page.evaluate(
++      (input) => window.iroha.inspectEndpoint(input),
++      connection,
++    );
++    assert.equal(inspection.accessMode, "read-write");
++    assert.equal(inspection.observed?.networkId, networkId);
++    assert.equal(inspection.observed?.networkPrefix, 369);
++    assert.equal(
++      inspection.observed?.genesisHash,
++      networkId.slice(5, 69).toLowerCase(),
++    );
++    assert.deepEqual(
++      inspection.evidence.map((entry) => entry.source),
++      ["account-capabilities-v1"],
++    );
++    await page.getByRole("link", { name: "Open wallet", exact: true }).click();
++    await page
++      .locator(".setup-stage summary")
++      .filter({ hasText: /^Advanced$/u })
++      .click();
++    await page
++      .getByRole("option", { name: "Ed25519", exact: true })
++      .waitFor({ state: "attached" });
++    assert.equal(
++      await page.getByLabel("Signing algorithm").inputValue(),
++      "ed25519",
++    );
++    assert.ok(
++      await page
++        .getByRole("button", { name: "Create wallet", exact: true })
++        .last()
++        .isEnabled(),
++    );
++    recordCheck(
++      "public TAIRA preset connected and Ed25519 offered before any account exists",
++    );
++    await page.getByTestId("network-status-chip").click();
++  }
+   // Use the visible Settings flow to select a local, read-only fixture endpoint.
+   await page.locator(".settings-advanced > summary").click();
+   await page.getByTestId("settings-torii-url-input").fill(endpoint);
+@@ -301,7 +387,7 @@
+       .click();
+   }
+   // Verification saves to the secure vault automatically; no Finish screen.
+-  await page.waitForURL("**#/wallet", { timeout: 30000 });
++  await page.waitForURL("**#/wallet");
+   recordCheck("verified backup and secure-vault save");
+   const persisted = await page.evaluate(() =>
+     JSON.stringify({ ...localStorage }),
+@@ -348,7 +434,7 @@
+   await page.getByRole("link", { name: "Open wallet", exact: true }).click();
+   await page.waitForURL("**#/wallet");
+   await page.screenshot({
+-    path: root + "/output/playwright/wallet-ux/production-wallet-dark.png",
++    path: join(outputRoot, "wallet-dark.png"),
+   });
+   // Exercise the simplified surfaces using the saved local wallet. The
+   // fixture deliberately cannot authorize a ledger mutation.
+@@ -372,7 +458,7 @@
+   assert.equal(await page.locator(".kaigi-call").count(), 0);
+   await page.getByLabel("Join with an invite link").fill("");
+   await page.screenshot({
+-    path: join(root, "output/playwright/wallet-ux/production-kaigi-lobby.png"),
++    path: join(outputRoot, "kaigi-lobby.png"),
+   });
+   recordCheck(
+     "Kaigi lobby, closed advanced controls, invalid invite and local-wallet write guard",
+@@ -455,8 +541,9 @@
+   await closeApp(app);
+   recordCheck("test application exits before restart");
+   app = null;
+-  app = await electron.launch({ args: [root], cwd, env, timeout: 30000 });
++  app = await electron.launch({ args, cwd, env, timeout: appTimeout });
+   const restarted = await app.firstWindow();
++  restarted.setDefaultTimeout(appTimeout);
+   restarted.on("pageerror", (e) => report.errors.push(redact(e.message)));
+   await restarted.waitForFunction(
+     () => document.documentElement.dataset.theme === "dark",
+@@ -555,11 +642,9 @@
+   if (app) await closeApp(app);
+   server.close();
+   await readApiFixture.close();
++  rmSync(cwd, { recursive: true, force: true });
+   writeFileSync(
+-    root +
+-      "/output/wallet-ux-verification/production-wallet-" +
+-      (encryptedMode ? "encrypted" : "written") +
+-      "-flow.json",
++    join(outputRoot, "wallet-flow.json"),
+     JSON.stringify(report, null, 2),
+   );
+   console.log(JSON.stringify(report, null, 2));
+diff --git a/src/i18n/runtime/ar-SA.ts b/src/i18n/runtime/ar-SA.ts
+--- a/src/i18n/runtime/ar-SA.ts
++++ b/src/i18n/runtime/ar-SA.ts
+@@ -333,6 +333,7 @@
+   "Connecting…": "التواصل...",
+   "Connection": "اتصال",
+   "Connection details": "تفاصيل الاتصال",
++  "Connection error": "خطأ في الاتصال",
+   "Connection state": "حالة الاتصال",
+   "Connection, account, and validator are required.": "يلزم الاتصال بالشبكة وتحديد حساب ومدقق.",
+   "Connection, account, dataspace, and validator are required.": "يلزم تحديد الشبكة والمحفظة وفضاء البيانات والمدقق.",
+diff --git a/src/i18n/runtime/az-AZ.ts b/src/i18n/runtime/az-AZ.ts
+--- a/src/i18n/runtime/az-AZ.ts
++++ b/src/i18n/runtime/az-AZ.ts
+@@ -333,6 +333,7 @@
+   "Connecting…": "Bağlantı...",
+   "Connection": "Bağlantı",
+   "Connection details": "Bağlantı məlumatları",
++  "Connection error": "Bağlantı xətası",
+   "Connection state": "Bağlantı vəziyyəti",
+   "Connection, account, and validator are required.": "Şəbəkə bağlantısı, pul kisəsi hesabı və seçilmiş qiymətləndirici tələb olunur.",
+   "Connection, account, dataspace, and validator are required.": "Şəbəkə, pul kisəsi, verilənlər məkanı və qiymətləndirici seçilməlidir.",
+diff --git a/src/i18n/runtime/ca-ES.ts b/src/i18n/runtime/ca-ES.ts
+--- a/src/i18n/runtime/ca-ES.ts
++++ b/src/i18n/runtime/ca-ES.ts
+@@ -330,6 +330,7 @@
+   "Connecting…": "Conectar...",
+   "Connection": "Connexió",
+   "Connection details": "Detalls de connexió",
++  "Connection error": "Error de connexió",
+   "Connection state": "Estat de connexió",
+   "Connection, account, and validator are required.": "Calen una connexió de xarxa, un compte i un validador.",
+   "Connection, account, dataspace, and validator are required.": "Calen una xarxa, una cartera, un espai de dades i un validador.",
+diff --git a/src/i18n/runtime/cs-CZ.ts b/src/i18n/runtime/cs-CZ.ts
+--- a/src/i18n/runtime/cs-CZ.ts
++++ b/src/i18n/runtime/cs-CZ.ts
+@@ -330,6 +330,7 @@
+   "Connecting…": "Spojení...",
+   "Connection": "Připojení",
+   "Connection details": "Podrobnosti o připojení",
++  "Connection error": "Chyba připojení",
+   "Connection state": "Stav připojení",
+   "Connection, account, and validator are required.": "Je potřeba připojení k síti, účet a vybraný validátor.",
+   "Connection, account, dataspace, and validator are required.": "Je potřeba síť, peněženka, datový prostor a validátor.",
+diff --git a/src/i18n/runtime/de-DE.ts b/src/i18n/runtime/de-DE.ts
+--- a/src/i18n/runtime/de-DE.ts
++++ b/src/i18n/runtime/de-DE.ts
+@@ -330,6 +330,7 @@
+   "Connecting…": "Die Verbindung...",
+   "Connection": "Verbindung",
+   "Connection details": "Verbindungsdetails",
++  "Connection error": "Verbindungsfehler",
+   "Connection state": "Verbindungszustand",
+   "Connection, account, and validator are required.": "Eine Netzwerkverbindung, ein Wallet-Konto und ein ausgewählter Validator sind erforderlich.",
+   "Connection, account, dataspace, and validator are required.": "Netzwerk, Wallet, Datenraum und Validator müssen festgelegt sein.",
+diff --git a/src/i18n/runtime/es-ES.ts b/src/i18n/runtime/es-ES.ts
+--- a/src/i18n/runtime/es-ES.ts
++++ b/src/i18n/runtime/es-ES.ts
+@@ -331,6 +331,7 @@
+   "Connecting…": "Conectando...",
+   "Connection": "Conexión",
+   "Connection details": "Detalles de la conexión",
++  "Connection error": "Error de conexión",
+   "Connection state": "Estado de conexión",
+   "Connection, account, and validator are required.": "Se necesitan una conexión de red, una cuenta y un validador.",
+   "Connection, account, dataspace, and validator are required.": "Se necesitan una red, una cartera, un espacio de datos y un validador.",
+diff --git a/src/i18n/runtime/fa-IR.ts b/src/i18n/runtime/fa-IR.ts
+--- a/src/i18n/runtime/fa-IR.ts
++++ b/src/i18n/runtime/fa-IR.ts
+@@ -335,6 +335,7 @@
+   "Connecting…": "ارتباط...",
+   "Connection": "اتصال",
+   "Connection details": "جزئیات اتصال",
++  "Connection error": "خطای اتصال",
+   "Connection state": "حالت اتصال",
+   "Connection, account, and validator are required.": "اتصال به شبکه، حساب و اعتبارسنج لازم است.",
+   "Connection, account, dataspace, and validator are required.": "شبکه، کیف پول، فضای داده و اعتبارسنج باید مشخص باشند.",
+diff --git a/src/i18n/runtime/fi-FI.ts b/src/i18n/runtime/fi-FI.ts
+--- a/src/i18n/runtime/fi-FI.ts
++++ b/src/i18n/runtime/fi-FI.ts
+@@ -328,6 +328,7 @@
+   "Connecting…": "Liittyminen...",
+   "Connection": "Yhteys",
+   "Connection details": "Yhteydenpitotiedot",
++  "Connection error": "Yhteysvirhe",
+   "Connection state": "Yhteystilanne",
+   "Connection, account, and validator are required.": "Tarvitaan verkkoyhteys, lompakkotili ja valittu validaattori.",
+   "Connection, account, dataspace, and validator are required.": "Verkko, lompakko, data-avaruus ja validaattori on valittava.",
+diff --git a/src/i18n/runtime/fr-FR.ts b/src/i18n/runtime/fr-FR.ts
+--- a/src/i18n/runtime/fr-FR.ts
++++ b/src/i18n/runtime/fr-FR.ts
+@@ -327,6 +327,7 @@
+   "Connecting…": "Je me connecte...",
+   "Connection": "Connexion",
+   "Connection details": "Détails de connexion",
++  "Connection error": "Erreur de connexion",
+   "Connection state": "État de connexion",
+   "Connection, account, and validator are required.": "Une connexion réseau, un compte et un validateur sont nécessaires.",
+   "Connection, account, dataspace, and validator are required.": "Un réseau, un portefeuille, un espace de données et un validateur sont nécessaires.",
+diff --git a/src/i18n/runtime/he-IL.ts b/src/i18n/runtime/he-IL.ts
+--- a/src/i18n/runtime/he-IL.ts
++++ b/src/i18n/runtime/he-IL.ts
+@@ -335,6 +335,7 @@
+   "Connecting…": "חיבור...",
+   "Connection": "חיבור",
+   "Connection details": "פרטים על חיבור",
++  "Connection error": "שגיאת חיבור",
+   "Connection state": "מצב החיבור",
+   "Connection, account, and validator are required.": "נדרשים חיבור לרשת, חשבון ומאמת.",
+   "Connection, account, dataspace, and validator are required.": "יש להגדיר רשת, ארנק, מרחב נתונים ומאמת.",
+diff --git a/src/i18n/runtime/hi-IN.ts b/src/i18n/runtime/hi-IN.ts
+--- a/src/i18n/runtime/hi-IN.ts
++++ b/src/i18n/runtime/hi-IN.ts
+@@ -334,6 +334,7 @@
+   "Connecting…": "कनेक्टिंग ...",
+   "Connection": "कनेक्शन",
+   "Connection details": "कनेक्शन की जानकारी",
++  "Connection error": "कनेक्शन में त्रुटि",
+   "Connection state": "कनेक्टिविटी स्टेट",
+   "Connection, account, and validator are required.": "नेटवर्क से कनेक्शन, खाता और सत्यापनकर्ता आवश्यक हैं।",
+   "Connection, account, dataspace, and validator are required.": "नेटवर्क, वॉलेट, डेटास्पेस और सत्यापनकर्ता आवश्यक हैं।",
+diff --git a/src/i18n/runtime/hu-HU.ts b/src/i18n/runtime/hu-HU.ts
+--- a/src/i18n/runtime/hu-HU.ts
++++ b/src/i18n/runtime/hu-HU.ts
+@@ -330,6 +330,7 @@
+   "Connecting…": "Összekapcsolva...",
+   "Connection": "Csatlakozás",
+   "Connection details": "A kapcsolat részletei",
++  "Connection error": "Kapcsolati hiba",
+   "Connection state": "Kapcsolati állapot",
+   "Connection, account, and validator are required.": "Hálózati kapcsolat, tárcafiók és kiválasztott validátor szükséges.",
+   "Connection, account, dataspace, and validator are required.": "A hálózatot, a tárcát, az adatteret és a validátort meg kell adni.",
+diff --git a/src/i18n/runtime/id-ID.ts b/src/i18n/runtime/id-ID.ts
+--- a/src/i18n/runtime/id-ID.ts
++++ b/src/i18n/runtime/id-ID.ts
+@@ -331,6 +331,7 @@
+   "Connecting…": "Menghubungkan...",
+   "Connection": "Koneksi",
+   "Connection details": "Rincian koneksi",
++  "Connection error": "Kesalahan koneksi",
+   "Connection state": "Negara koneksi",
+   "Connection, account, and validator are required.": "Koneksi jaringan, akun dompet, dan validator yang dipilih diperlukan.",
+   "Connection, account, dataspace, and validator are required.": "Jaringan, dompet, ruang data, dan validator harus ditentukan.",
+diff --git a/src/i18n/runtime/it-IT.ts b/src/i18n/runtime/it-IT.ts
+--- a/src/i18n/runtime/it-IT.ts
++++ b/src/i18n/runtime/it-IT.ts
+@@ -328,6 +328,7 @@
+   "Connecting…": "Connessione...",
+   "Connection": "Connessione",
+   "Connection details": "Dettagli della connessione",
++  "Connection error": "Errore di connessione",
+   "Connection state": "Stato di connessione",
+   "Connection, account, and validator are required.": "Sono necessari una connessione di rete, un account e un validatore.",
+   "Connection, account, dataspace, and validator are required.": "Sono necessari una rete, un portafoglio, uno spazio dati e un validatore.",
+diff --git a/src/i18n/runtime/ja-JP.ts b/src/i18n/runtime/ja-JP.ts
+--- a/src/i18n/runtime/ja-JP.ts
++++ b/src/i18n/runtime/ja-JP.ts
+@@ -334,6 +334,7 @@
+   "Connecting…": "接続する...",
+   "Connection": "接続",
+   "Connection details": "接続の詳細",
++  "Connection error": "接続エラー",
+   "Connection state": "接続状態",
+   "Connection, account, and validator are required.": "ネットワークに接続し、ウォレットアカウントとバリデーターを選択してください。",
+   "Connection, account, dataspace, and validator are required.": "ネットワーク、ウォレット、データスペース、バリデーターを指定してください。",
+diff --git a/src/i18n/runtime/ko-KR.ts b/src/i18n/runtime/ko-KR.ts
+--- a/src/i18n/runtime/ko-KR.ts
++++ b/src/i18n/runtime/ko-KR.ts
+@@ -334,6 +334,7 @@
+   "Connecting…": "연결...",
+   "Connection": "연결",
+   "Connection details": "연결 세부 사항",
++  "Connection error": "연결 오류",
+   "Connection state": "연결 상태",
+   "Connection, account, and validator are required.": "네트워크에 연결하고 지갑 계정과 검증인을 선택해야 합니다.",
+   "Connection, account, dataspace, and validator are required.": "네트워크, 지갑, 데이터스페이스, 검증인을 모두 설정해야 합니다.",
+diff --git a/src/i18n/runtime/ms-MY.ts b/src/i18n/runtime/ms-MY.ts
+--- a/src/i18n/runtime/ms-MY.ts
++++ b/src/i18n/runtime/ms-MY.ts
+@@ -328,6 +328,7 @@
+   "Connecting…": "Berhubung...",
+   "Connection": "Sambungan",
+   "Connection details": "Maklumat sambungan",
++  "Connection error": "Ralat sambungan",
+   "Connection state": "Negara sambungan",
+   "Connection, account, and validator are required.": "Sambungan rangkaian, akaun dompet dan pengesah yang dipilih diperlukan.",
+   "Connection, account, dataspace, and validator are required.": "Rangkaian, dompet, ruang data dan pengesah mesti ditetapkan.",
+diff --git a/src/i18n/runtime/nb-NO.ts b/src/i18n/runtime/nb-NO.ts
+--- a/src/i18n/runtime/nb-NO.ts
++++ b/src/i18n/runtime/nb-NO.ts
+@@ -330,6 +330,7 @@
+   "Connecting…": "- Forbindelse...",
+   "Connection": "Tilkobling",
+   "Connection details": "Forbindelsesopplysninger",
++  "Connection error": "Tilkoblingsfeil",
+   "Connection state": "Forbindelsestilstand",
+   "Connection, account, and validator are required.": "Det kreves en nettverkstilkobling, en lommebokkonto og en valgt validator.",
+   "Connection, account, dataspace, and validator are required.": "Nettverk, lommebok, datarom og validator må være valgt.",
+diff --git a/src/i18n/runtime/nl-NL.ts b/src/i18n/runtime/nl-NL.ts
+--- a/src/i18n/runtime/nl-NL.ts
++++ b/src/i18n/runtime/nl-NL.ts
+@@ -328,6 +328,7 @@
+   "Connecting…": "Het verbinden...",
+   "Connection": "Verbinding",
+   "Connection details": "Verbindingsgegevens",
++  "Connection error": "Verbindingsfout",
+   "Connection state": "Verbindingsstaat",
+   "Connection, account, and validator are required.": "Een netwerkverbinding, een walletaccount en een geselecteerde validator zijn vereist.",
+   "Connection, account, dataspace, and validator are required.": "Netwerk, wallet, dataruimte en validator moeten zijn ingesteld.",
+diff --git a/src/i18n/runtime/pl-PL.ts b/src/i18n/runtime/pl-PL.ts
+--- a/src/i18n/runtime/pl-PL.ts
++++ b/src/i18n/runtime/pl-PL.ts
+@@ -332,6 +332,7 @@
+   "Connecting…": "łącząc...",
+   "Connection": "Połączenie",
+   "Connection details": "Szczegóły połączenia",
++  "Connection error": "Błąd połączenia",
+   "Connection state": "Stan połączenia",
+   "Connection, account, and validator are required.": "Wymagane są połączenie z siecią, konto i wybrany walidator.",
+   "Connection, account, dataspace, and validator are required.": "Wymagane są sieć, portfel, przestrzeń danych i walidator.",
+diff --git a/src/i18n/runtime/pt-PT.ts b/src/i18n/runtime/pt-PT.ts
+--- a/src/i18n/runtime/pt-PT.ts
++++ b/src/i18n/runtime/pt-PT.ts
+@@ -331,6 +331,7 @@
+   "Connecting…": "Conectar...",
+   "Connection": "Conexão",
+   "Connection details": "Detalhes da ligação",
++  "Connection error": "Erro de ligação",
+   "Connection state": "Estado de conexão",
+   "Connection, account, and validator are required.": "São necessários uma ligação à rede, uma conta e um validador.",
+   "Connection, account, dataspace, and validator are required.": "São necessários uma rede, uma carteira, um espaço de dados e um validador.",
+diff --git a/src/i18n/runtime/ru-RU.ts b/src/i18n/runtime/ru-RU.ts
+--- a/src/i18n/runtime/ru-RU.ts
++++ b/src/i18n/runtime/ru-RU.ts
+@@ -334,6 +334,7 @@
+   "Connecting…": "Подключение...",
+   "Connection": "Связь",
+   "Connection details": "Подробности связи",
++  "Connection error": "Ошибка подключения",
+   "Connection state": "Состояние соединения",
+   "Connection, account, and validator are required.": "Требуются подключение к сети, аккаунт и выбранный валидатор.",
+   "Connection, account, dataspace, and validator are required.": "Необходимо выбрать сеть, кошелёк, пространство данных и валидатора.",
+diff --git a/src/i18n/runtime/sl-SI.ts b/src/i18n/runtime/sl-SI.ts
+--- a/src/i18n/runtime/sl-SI.ts
++++ b/src/i18n/runtime/sl-SI.ts
+@@ -331,6 +331,7 @@
+   "Connecting…": "Povezava...",
+   "Connection": "Povezava",
+   "Connection details": "Podrobnosti o povezavi",
++  "Connection error": "Napaka pri povezavi",
+   "Connection state": "Stanje povezave",
+   "Connection, account, and validator are required.": "Potrebni so omrežna povezava, račun denarnice in izbrani validator.",
+   "Connection, account, dataspace, and validator are required.": "Treba je določiti omrežje, denarnico, podatkovni prostor in validatorja.",
+diff --git a/src/i18n/runtime/sr-RS.ts b/src/i18n/runtime/sr-RS.ts
+--- a/src/i18n/runtime/sr-RS.ts
++++ b/src/i18n/runtime/sr-RS.ts
+@@ -327,6 +327,7 @@
+   "Connecting…": "Стварање...",
+   "Connection": "Веза",
+   "Connection details": "Детаљи веза",
++  "Connection error": "Грешка при повезивању",
+   "Connection state": "Стана повезивања",
+   "Connection, account, and validator are required.": "Потребни су веза са мрежом, налог и изабрани валидатор.",
+   "Connection, account, dataspace, and validator are required.": "Потребно је изабрати мрежу, новчаник, простор података и валидатора.",
+diff --git a/src/i18n/runtime/tr-TR.ts b/src/i18n/runtime/tr-TR.ts
+--- a/src/i18n/runtime/tr-TR.ts
++++ b/src/i18n/runtime/tr-TR.ts
+@@ -331,6 +331,7 @@
+   "Connecting…": "Bağlantı...",
+   "Connection": "Bağlantı",
+   "Connection details": "Bağlantı detayları",
++  "Connection error": "Bağlantı hatası",
+   "Connection state": "Bağlantı durumu",
+   "Connection, account, and validator are required.": "Ağ bağlantısı, cüzdan hesabı ve seçili bir doğrulayıcı gereklidir.",
+   "Connection, account, dataspace, and validator are required.": "Ağ, cüzdan, veri alanı ve doğrulayıcı belirtilmelidir.",
+diff --git a/src/i18n/runtime/uk-UA.ts b/src/i18n/runtime/uk-UA.ts
+--- a/src/i18n/runtime/uk-UA.ts
++++ b/src/i18n/runtime/uk-UA.ts
+@@ -334,6 +334,7 @@
+   "Connecting…": "З'єднання...",
+   "Connection": "Підключення",
+   "Connection details": "Деталі зв'язку",
++  "Connection error": "Помилка з’єднання",
+   "Connection state": "Держава зв'язку",
+   "Connection, account, and validator are required.": "Потрібні підключення до мережі, обліковий запис і вибраний валідатор.",
+   "Connection, account, dataspace, and validator are required.": "Потрібно вибрати мережу, гаманець, простір даних і валідатора.",
+diff --git a/src/i18n/runtime/ur-PK.ts b/src/i18n/runtime/ur-PK.ts
+--- a/src/i18n/runtime/ur-PK.ts
++++ b/src/i18n/runtime/ur-PK.ts
+@@ -334,6 +334,7 @@
+   "Connecting…": "رابطہ...",
+   "Connection": "کنکشن",
+   "Connection details": "کنکشن کی تفصیلات",
++  "Connection error": "کنکشن میں خرابی",
+   "Connection state": "کنکشن کی حالت",
+   "Connection, account, and validator are required.": "نیٹ ورک سے کنکشن، اکاؤنٹ اور تصدیق کنندہ درکار ہیں۔",
+   "Connection, account, dataspace, and validator are required.": "نیٹ ورک، والیٹ، ڈیٹا اسپیس اور تصدیق کنندہ درکار ہیں۔",
+diff --git a/src/i18n/runtime/vi-VN.ts b/src/i18n/runtime/vi-VN.ts
+--- a/src/i18n/runtime/vi-VN.ts
++++ b/src/i18n/runtime/vi-VN.ts
+@@ -329,6 +329,7 @@
+   "Connecting…": "Kết nối...",
+   "Connection": "Kết nối",
+   "Connection details": "Thông tin liên kết",
++  "Connection error": "Lỗi kết nối",
+   "Connection state": "Tình trạng kết nối",
+   "Connection, account, and validator are required.": "Vui lòng kết nối mạng và chọn tài khoản ví cùng trình xác thực.",
+   "Connection, account, dataspace, and validator are required.": "Cần chọn mạng, ví, không gian dữ liệu và trình xác thực.",
+diff --git a/src/i18n/runtime/zh-CN.ts b/src/i18n/runtime/zh-CN.ts
+--- a/src/i18n/runtime/zh-CN.ts
++++ b/src/i18n/runtime/zh-CN.ts
+@@ -337,6 +337,7 @@
+   "Connecting…": "连接...",
+   "Connection": "联系",
+   "Connection details": "连接细节",
++  "Connection error": "连接错误",
+   "Connection state": "连接状态",
+   "Connection, account, and validator are required.": "请连接网络并选择钱包账户和验证器。",
+   "Connection, account, dataspace, and validator are required.": "请设置网络、钱包、数据空间和验证器。",
+diff --git a/src/i18n/runtime/zh-TW.ts b/src/i18n/runtime/zh-TW.ts
+--- a/src/i18n/runtime/zh-TW.ts
++++ b/src/i18n/runtime/zh-TW.ts
+@@ -338,6 +338,7 @@
+   "Connecting…": "連線...",
+   "Connection": "連接",
+   "Connection details": "連線細節",
++  "Connection error": "連線錯誤",
+   "Connection state": "連線狀態",
+   "Connection, account, and validator are required.": "請連線至網路並選擇錢包帳戶和驗證器。",
+   "Connection, account, dataspace, and validator are required.": "請設定網路、錢包、資料空間和驗證器。",
+diff --git a/src/i18n/sharedTermCorrections.ts b/src/i18n/sharedTermCorrections.ts
+--- a/src/i18n/sharedTermCorrections.ts
++++ b/src/i18n/sharedTermCorrections.ts
+@@ -15,6 +15,7 @@
+   "Active",
+   "Amount exceeds available {label} ({amount} {symbol}).",
+   "Asset",
++  "Connection error",
+   "Endpoint",
+   "Fee",
+   "Lane",
+@@ -37,6 +38,7 @@
+
+ const MODERN_TRANSLATIONS = {
+   "ar-SA": {
++    "Connection error": "خطأ في الاتصال",
+     "Action failed.": "فشلت العملية.",
+     Active: "نشط",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -61,6 +63,7 @@
+       "يجب أن تكون قيمة {label} أكبر من الصفر.",
+   },
+   "az-AZ": {
++    "Connection error": "Bağlantı xətası",
+     "Action failed.": "Əməliyyat uğursuz oldu.",
+     Active: "Aktiv",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -85,6 +88,7 @@
+     "{label} must be greater than zero.": "{label} sıfırdan böyük olmalıdır.",
+   },
+   "ca-ES": {
++    "Connection error": "Error de connexió",
+     "Action failed.": "L’operació ha fallat.",
+     Active: "Actiu",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -110,6 +114,7 @@
+       "El valor del camp «{label}» ha de ser superior a zero.",
+   },
+   "cs-CZ": {
++    "Connection error": "Chyba připojení",
+     "Action failed.": "Akce se nezdařila.",
+     Active: "Aktivní",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -134,6 +139,7 @@
+       "Hodnota pole „{label}“ musí být větší než nula.",
+   },
+   "de-DE": {
++    "Connection error": "Verbindungsfehler",
+     "Action failed.": "Die Aktion ist fehlgeschlagen.",
+     Active: "Aktiv",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -159,6 +165,7 @@
+       "Der Wert für „{label}“ muss größer als null sein.",
+   },
+   "es-ES": {
++    "Connection error": "Error de conexión",
+     "Action failed.": "La operación ha fallado.",
+     Active: "Activo",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -184,6 +191,7 @@
+       "El valor del campo «{label}» debe ser mayor que cero.",
+   },
+   "fa-IR": {
++    "Connection error": "خطای اتصال",
+     "Action failed.": "عملیات ناموفق بود.",
+     Active: "فعال",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -207,6 +215,7 @@
+     "{label} must be greater than zero.": "{label} باید بیشتر از صفر باشد.",
+   },
+   "fi-FI": {
++    "Connection error": "Yhteysvirhe",
+     "Action failed.": "Toiminto epäonnistui.",
+     Active: "Aktiivinen",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -231,6 +240,7 @@
+       "{label}: arvon on oltava suurempi kuin nolla.",
+   },
+   "fr-FR": {
++    "Connection error": "Erreur de connexion",
+     "Action failed.": "L’opération a échoué.",
+     Active: "Actif",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -256,6 +266,7 @@
+       "La valeur du champ « {label} » doit être supérieure à zéro.",
+   },
+   "he-IL": {
++    "Connection error": "שגיאת חיבור",
+     "Action failed.": "הפעולה נכשלה.",
+     Active: "פעיל",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -280,6 +291,7 @@
+       "הערך בשדה {label} חייב להיות גדול מאפס.",
+   },
+   "hi-IN": {
++    "Connection error": "कनेक्शन में त्रुटि",
+     "Action failed.": "कार्रवाई विफल रही।",
+     Active: "सक्रिय",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -303,6 +315,7 @@
+     "{label} must be greater than zero.": "{label} शून्य से अधिक होनी चाहिए।",
+   },
+   "hu-HU": {
++    "Connection error": "Kapcsolati hiba",
+     "Action failed.": "A művelet nem sikerült.",
+     Active: "Aktív",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -328,6 +341,7 @@
+       "{label}: az értéknek nullánál nagyobbnak kell lennie.",
+   },
+   "id-ID": {
++    "Connection error": "Kesalahan koneksi",
+     "Action failed.": "Tindakan gagal.",
+     Active: "Aktif",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -352,6 +366,7 @@
+     "{label} must be greater than zero.": "{label} harus lebih besar dari nol.",
+   },
+   "it-IT": {
++    "Connection error": "Errore di connessione",
+     "Action failed.": "L’operazione non è riuscita.",
+     Active: "Attivo",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -377,6 +392,7 @@
+       "Il valore del campo «{label}» deve essere maggiore di zero.",
+   },
+   "ja-JP": {
++    "Connection error": "接続エラー",
+     "Action failed.": "操作に失敗しました。",
+     Active: "アクティブ",
+     Asset: "資産",
+@@ -390,6 +406,7 @@
+     Validators: "バリデーター",
+   },
+   "ko-KR": {
++    "Connection error": "연결 오류",
+     "Action failed.": "작업에 실패했습니다.",
+     Active: "활성",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -413,6 +430,7 @@
+     "{label} must be greater than zero.": "{label} 값은 0보다 커야 합니다.",
+   },
+   "ms-MY": {
++    "Connection error": "Ralat sambungan",
+     "Action failed.": "Tindakan gagal.",
+     Active: "Aktif",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -438,6 +456,7 @@
+       "{label} mestilah lebih besar daripada sifar.",
+   },
+   "nb-NO": {
++    "Connection error": "Tilkoblingsfeil",
+     "Action failed.": "Handlingen mislyktes.",
+     Active: "Aktiv",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -461,6 +480,7 @@
+     "{label} must be greater than zero.": "{label} må være større enn null.",
+   },
+   "nl-NL": {
++    "Connection error": "Verbindingsfout",
+     "Action failed.": "De actie is mislukt.",
+     Active: "Actief",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -486,6 +506,7 @@
+       "De waarde voor ‘{label}’ moet groter zijn dan nul.",
+   },
+   "pl-PL": {
++    "Connection error": "Błąd połączenia",
+     "Action failed.": "Nie udało się wykonać operacji.",
+     Active: "Aktywne",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -510,6 +531,7 @@
+       "Wartość pola „{label}” musi być większa od zera.",
+   },
+   "pt-PT": {
++    "Connection error": "Erro de ligação",
+     "Action failed.": "A operação falhou.",
+     Active: "Ativo",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -535,6 +557,7 @@
+       "O valor do campo «{label}» tem de ser superior a zero.",
+   },
+   "ru-RU": {
++    "Connection error": "Ошибка подключения",
+     "Action failed.": "Не удалось выполнить действие.",
+     Active: "Активно",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -559,6 +582,7 @@
+       "Значение поля «{label}» должно быть больше нуля.",
+   },
+   "sl-SI": {
++    "Connection error": "Napaka pri povezavi",
+     "Action failed.": "Dejanje ni uspelo.",
+     Active: "Aktivno",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -583,6 +607,7 @@
+     "{label} must be greater than zero.": "{label} mora biti večji od nič.",
+   },
+   "sr-RS": {
++    "Connection error": "Грешка при повезивању",
+     "Action failed.": "Операција није успела.",
+     Active: "Активно",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -607,6 +632,7 @@
+       "Вредност поља „{label}“ мора бити већа од нуле.",
+   },
+   "tr-TR": {
++    "Connection error": "Bağlantı hatası",
+     "Action failed.": "İşlem başarısız oldu.",
+     Active: "Aktif",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -630,6 +656,7 @@
+     "{label} must be greater than zero.": "{label} sıfırdan büyük olmalıdır.",
+   },
+   "uk-UA": {
++    "Connection error": "Помилка з’єднання",
+     "Action failed.": "Не вдалося виконати дію.",
+     Active: "Активно",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -655,6 +682,7 @@
+       "Значення поля «{label}» має бути більшим за нуль.",
+   },
+   "ur-PK": {
++    "Connection error": "کنکشن میں خرابی",
+     "Action failed.": "کارروائی ناکام ہو گئی۔",
+     Active: "فعال",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -678,6 +706,7 @@
+     "{label} must be greater than zero.": "{label} صفر سے زیادہ ہونی چاہیے۔",
+   },
+   "vi-VN": {
++    "Connection error": "Lỗi kết nối",
+     "Action failed.": "Thao tác không thành công.",
+     Active: "Đang hoạt động",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -701,6 +730,7 @@
+     "{label} must be greater than zero.": "{label} phải lớn hơn 0.",
+   },
+   "zh-CN": {
++    "Connection error": "连接错误",
+     "Action failed.": "操作失败。",
+     Active: "活跃",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+@@ -724,6 +754,7 @@
+     "{label} must be greater than zero.": "{label} 必须大于 0。",
+   },
+   "zh-TW": {
++    "Connection error": "連線錯誤",
+     "Action failed.": "操作失敗。",
+     Active: "活躍",
+     "Amount exceeds available {label} ({amount} {symbol}).":
+diff --git a/tests/testnetPreflight.spec.mjs b/tests/testnetPreflight.spec.mjs
+--- a/tests/testnetPreflight.spec.mjs
++++ b/tests/testnetPreflight.spec.mjs
+@@ -1,5 +1,8 @@
+ // @vitest-environment node
+-import { describe, expect, it } from "vitest";
++import { join } from "node:path";
++import { pathToFileURL } from "node:url";
++import { beforeAll, describe, expect, it } from "vitest";
++import { resolveCurrentIrohaSdkRoot } from "../scripts/iroha-sdk-current.mjs";
+ import { TAIRA_NETWORK_ID } from "../src/constants/chains";
+ import { sccpSnapshot } from "./helpers/sccpSnapshot";
+ import {
+@@ -16,6 +19,7 @@
+   missing = "",
+   readiness = "Ready",
+   invalidNetworkId = false,
++  genesisHash = DEFAULT_NETWORK_ID,
+ } = {}) => {
+   const requests = [];
+   const paths = {};
+@@ -43,6 +47,22 @@
+         headers: { "content-type": "text/plain; charset=utf-8" },
+       });
+     }
++    if (path === "/v1/accounts/capabilities") {
++      return Response.json({
++        schema_version: 1,
++        network_id: DEFAULT_NETWORK_ID,
++        network_prefix: 369,
++        allowed_signing: ["ed25519"],
++      });
++    }
++    if (path === "/v1/explorer/blocks/1") {
++      return Response.json({
++        hash: genesisHash,
++        height: 1,
++        prev_block_hash: null,
++        created_at: "2026-11-18T00:00:00Z",
++      });
++    }
+     const body =
+       path === "/openapi.json"
+         ? { paths }
+@@ -59,6 +79,12 @@
+ };
+
+ describe("public testnet preflight", () => {
++  beforeAll(async () => {
++    // Transform and load the exact SDK used by the CLI before timing fixture reads.
++    const root = resolveCurrentIrohaSdkRoot({ log: () => {} });
++    await import(pathToFileURL(join(root, "dist/index.js")).href);
++  }, 60_000);
++
+   it("pins the current wallet identity and limits success to public reads", async () => {
+     expect(DEFAULT_NETWORK_ID).toBe(TAIRA_NETWORK_ID);
+     const { requests, fetchImpl } = fixture();
+@@ -70,7 +96,13 @@
+     expect(report.monetary_readiness_verified).toBe(false);
+     expect(report.checks.sccp.parliament_binding_ballot_available).toBe(false);
+     expect(report.checks.sccp.reconciliation_available).toBe(false);
+-    expect(requests).toHaveLength(6);
++    expect(report.checks.identity).toMatchObject({
++      passed: true,
++      network_id: TAIRA_NETWORK_ID,
++      network_prefix: 369,
++      genesis_hash_hex: TAIRA_NETWORK_ID.slice(5, 69).toLowerCase(),
++    });
++    expect(requests).toHaveLength(8);
+     for (const { path, init } of requests) {
+       expect(init.method).toBe("GET");
+       expect(init.credentials).toBe("omit");
+@@ -87,8 +119,18 @@
+       }
+       expect(path.startsWith("/v1/kagemusha/")).toBe(false);
+     }
+-    // The first invocation verifies and loads the complete current native SDK.
+-  }, 15_000);
++  });
++
++  it("fails a conflicting genesis even when feature metadata matches", async () => {
++    const { fetchImpl } = fixture({
++      genesisHash:
++        "hash:CC62233AC63EC4131207A35C28B84D5FB22F0C954BD7B2D0F2EDC50541117121#1C42",
++    });
++    const report = await runPublicTestnetPreflight({ fetchImpl });
++    expect(report.checks.identity.passed).toBe(false);
++    expect(report.checks.sccp.passed).toBe(true);
++    expect(report.public_preflight_passed).toBe(false);
++  });
+
+   it("fails a foreign NetworkId before registry or message requests", async () => {
+     const { requests, fetchImpl } = fixture({ mismatch: true });
+@@ -117,7 +159,7 @@
+     const report = await runPublicTestnetPreflight({ fetchImpl });
+     expect(report.public_preflight_passed).toBe(false);
+     expect(report.checks.sccp.error).toContain("uppercase hex");
+-    expect(requests).toHaveLength(4);
++    expect(requests).toHaveLength(6);
+   });
+
+   it("enforces streaming and declared response bounds", async () => {
+diff --git a/electron/endpointInspector.ts b/electron/endpointInspector.ts
+--- a/electron/endpointInspector.ts
++++ b/electron/endpointInspector.ts
+@@ -1,12 +1,13 @@
+ import { ToriiClient } from "@iroha/iroha-js";
+ import { parseGovernanceCapabilitiesV1 } from "./governanceCapabilities";
+ import { parseRetryAfterMs, withBoundedHttpGetRetry } from "./httpReadRetry";
+-import { nodeFetch } from "./nodeFetch";
++import { nodeFetch, type NodeFetchOptions } from "./nodeFetch";
+ import { explorerHashHex } from "./transactionFinality";
+ import { normalizeChainMetadata } from "../src/utils/chainMetadata";
+ import { normalizeEndpointUrl } from "../src/utils/endpoint";
+ import { normalizeOptionalNetworkIdLiteral } from "../src/utils/networkId";
+ import {
++  FINALIZED_TRANSACTION_OPERATIONS,
+   isEndpointFeatureOperationSupported,
+   normalizeEndpointOperation,
+ } from "../src/utils/endpointFeatures";
+@@ -29,6 +30,7 @@
+ type FetchLike = (
+   input: Parameters<typeof fetch>[0],
+   init?: RequestInit,
++  options?: NodeFetchOptions,
+ ) => Promise<Response>;
+
+ type EndpointInspectorOptions = {
+@@ -49,7 +51,10 @@
+   genesisNetworkId?: string;
+ };
+
+-const DEFAULT_TIMEOUT_MS = 5_000;
++export const ENDPOINT_IDENTITY_TIMEOUT_MS = 15_000;
++// The public OpenAPI document is several MiB on TAIRA.
++const OPENAPI_TIMEOUT_MS = 45_000;
++const OPENAPI_MAX_BYTES = 32 * 1024 * 1024;
+ const ENDPOINT_PROBE_CONCURRENCY = 2;
+ const HTTP_DISCOVERY_METHODS = [
+   "get",
+@@ -58,49 +63,25 @@
+   "patch",
+   "delete",
+ ] as const;
+-const FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS = [
+-  "GET /v1/pipeline/transactions/status",
+-  "GET /v1/explorer/transactions/{hash}",
+-  "GET /v1/explorer/blocks/{identifier}",
+-] as const;
+-
+ const FEATURE_OPERATION_REQUIREMENTS: Record<
+   EndpointFeature,
+   readonly string[]
+ > = {
+-  accountRegistration: [
+-    "POST /v1/fees/quote",
+-    "POST /v1/pipeline/transactions",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+-  ],
+-  assetTransfers: [
+-    "POST /v1/fees/quote",
+-    "POST /v1/pipeline/transactions",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+-  ],
++  accountRegistration: FINALIZED_TRANSACTION_OPERATIONS,
++  assetTransfers: FINALIZED_TRANSACTION_OPERATIONS,
+   kaigiMeetings: [
+-    "POST /v1/fees/quote",
+-    "POST /v1/pipeline/transactions",
+     "GET /v1/kaigi/calls/{call_id}",
+     "GET /v1/kaigi/calls/{call_id}/signals",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
++    ...FINALIZED_TRANSACTION_OPERATIONS,
+   ],
+   governanceWrites: [
+-    "POST /v1/fees/quote",
+     "POST /v1/gov/citizens/draft",
+     "POST /v1/gov/parliament/attempts/draft",
+     "POST /v1/gov/parliament/transitions/draft",
+-    "POST /v1/pipeline/transactions",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
++    ...FINALIZED_TRANSACTION_OPERATIONS,
+   ],
+-  stakingWrites: [
+-    "POST /v1/fees/quote",
+-    "POST /v1/pipeline/transactions",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+-  ],
++  stakingWrites: FINALIZED_TRANSACTION_OPERATIONS,
+   subscriptionWrites: [
+-    "POST /v1/fees/quote",
+-    "POST /v1/pipeline/transactions",
+     "GET /v1/subscriptions/plans",
+     "GET /v1/subscriptions/{subscription_id}",
+     "POST /v1/subscriptions",
+@@ -109,24 +90,21 @@
+     "POST /v1/subscriptions/{subscription_id}/cancel",
+     "POST /v1/subscriptions/{subscription_id}/keep",
+     "POST /v1/subscriptions/{subscription_id}/charge-now",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
++    ...FINALIZED_TRANSACTION_OPERATIONS,
+   ],
+   soraCloudLeases: [
+-    "POST /v1/fees/quote",
+-    "POST /v1/pipeline/transactions",
+     "POST /v1/soracloud/hf/lease/join",
+     "GET /v1/soracloud/hf/lease/status",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
++    ...FINALIZED_TRANSACTION_OPERATIONS,
+   ],
+   vpnSessions: [
+-    "POST /v1/fees/quote",
+     "GET /v1/vpn/profile",
+     "POST /v1/vpn/quotes",
+     "POST /v1/vpn/sessions",
+     "GET /v1/vpn/sessions/{session_id}",
+     "GET /v1/vpn/receipts",
+     "POST /v1/vpn/receipts",
+-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
++    ...FINALIZED_TRANSACTION_OPERATIONS,
+   ],
+   irohaConnectSessions: ["POST /v1/connect/session"],
+ };
+@@ -163,6 +141,7 @@
+   fetchImpl: FetchLike,
+   endpoint: string,
+   timeoutMs: number,
++  fetchOptions?: NodeFetchOptions,
+ ): Promise<Response> => {
+   const controller = new AbortController();
+   const timeout = setTimeout(
+@@ -174,11 +153,15 @@
+     try {
+       return await withBoundedHttpGetRetry(
+         async () => {
+-          const response = await fetchImpl(endpoint, {
+-            method: "GET",
+-            headers: { Accept: "application/json" },
+-            signal: controller.signal,
+-          });
++          const response = await fetchImpl(
++            endpoint,
++            {
++              method: "GET",
++              headers: { Accept: "application/json" },
++              signal: controller.signal,
++            },
++            fetchOptions,
++          );
+           if (response.status !== 429) {
+             return response;
+           }
+@@ -257,18 +240,18 @@
+   }
+ };
+
+-const readOpenApiWriteOperations = (payload: unknown): string[] => {
++const readOpenApiWriteOperations = (payload: unknown): string[] | undefined => {
+   if (
+     !payload ||
+     typeof payload !== "object" ||
+     Array.isArray(payload) ||
+     !("paths" in payload)
+   ) {
+-    return [];
++    return undefined;
+   }
+   const paths = (payload as { paths?: unknown }).paths;
+   if (!paths || typeof paths !== "object" || Array.isArray(paths)) {
+-    return [];
++    return undefined;
+   }
+   const operations: string[] = [];
+   for (const [path, pathItem] of Object.entries(paths)) {
+@@ -300,6 +283,7 @@
+       fetchImpl,
+       `${baseUrl}/openapi.json`,
+       timeoutMs,
++      { maxResponseBytes: OPENAPI_MAX_BYTES },
+     );
+   } catch {
+     return { reachedEndpoint: false, evidence: [] };
+@@ -403,19 +387,17 @@
+   fetchImpl: FetchLike,
+   timeoutMs: number,
+   observedAtMs: number,
+-  requestInit?: EndpointInspectorOptions["governanceRequestInit"],
++  requestInit: NonNullable<EndpointInspectorOptions["governanceRequestInit"]>,
+ ): Promise<ProbeResult> => {
+   let response: Response;
+   try {
+     const endpoint = `${baseUrl}/v1/gov/capabilities`;
+-    response = requestInit
+-      ? await fetchCanonicalWithTimeout(
+-          fetchImpl,
+-          endpoint,
+-          timeoutMs,
+-          requestInit,
+-        )
+-      : await fetchWithTimeout(fetchImpl, endpoint, timeoutMs);
++    response = await fetchCanonicalWithTimeout(
++      fetchImpl,
++      endpoint,
++      timeoutMs,
++      requestInit,
++    );
+   } catch {
+     return { reachedEndpoint: false, evidence: [] };
+   }
+@@ -475,7 +457,10 @@
+     return {
+       reachedEndpoint: true,
+       // The canonical genesis hash literal is the deployment NetworkId.
+-      genesisNetworkId: record?.hash as string,
++      genesisNetworkId:
++        record?.height === 1 && record.prev_block_hash === null
++          ? (record.hash as string)
++          : undefined,
+       evidence: blocked
+         ? [
+             evidenceFor(
+@@ -590,21 +575,31 @@
+   const now = options.now ?? Date.now;
+   const observedAtMs = now();
+   const fetchImpl = options.fetchImpl ?? nodeFetch;
+-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+-
++  const timeoutMs = options.timeoutMs ?? ENDPOINT_IDENTITY_TIMEOUT_MS;
++
++  const governanceRequestInit = options.governanceRequestInit;
+   const results = await runEndpointProbes([
+     () =>
+       probeAccountCapabilities(toriiUrl, fetchImpl, timeoutMs, observedAtMs),
+     () => probeGenesisFingerprint(toriiUrl, fetchImpl, timeoutMs, observedAtMs),
++    ...(governanceRequestInit
++      ? [
++          () =>
++            probeGovernanceCapabilities(
++              toriiUrl,
++              fetchImpl,
++              timeoutMs,
++              observedAtMs,
++              governanceRequestInit,
++            ),
++        ]
++      : []),
+     () =>
+-      probeGovernanceCapabilities(
++      probeOpenApi(
+         toriiUrl,
+         fetchImpl,
+-        timeoutMs,
+-        observedAtMs,
+-        options.governanceRequestInit,
++        options.timeoutMs ?? OPENAPI_TIMEOUT_MS,
+       ),
+-    () => probeOpenApi(toriiUrl, fetchImpl, timeoutMs),
+   ]);
+
+   const reachedEndpoint = results.some((result) => result.reachedEndpoint);
+@@ -616,50 +611,44 @@
+         blocked.identity.networkPrefix === entry.identity.networkPrefix,
+     ),
+   );
+-  const hasAuthoritativeIdentity = evidence.some((entry) =>
+-    isAuthoritativeEndpointIdentitySource(entry.source),
+-  );
+   const openApiOperations =
+     results.find((result) => result.openApiOperations !== undefined)
+       ?.openApiOperations ?? null;
+   const genesisNetworkId =
+     results.find((result) => result.genesisNetworkId !== undefined)
+       ?.genesisNetworkId ?? null;
+-  const genesisContradictsIdentity =
+-    genesisNetworkId !== null &&
+-    evidence.some(
+-      (entry) =>
+-        isAuthoritativeEndpointIdentitySource(entry.source) &&
+-        entry.identity.networkId !== genesisNetworkId,
+-    );
+-
+-  let observed: EndpointChainIdentity | null =
+-    evidence.find((entry) => entry.source === "account-capabilities-v1")
+-      ?.identity ??
+-    evidence.find((entry) => entry.source === "governance-capabilities-v1")
+-      ?.identity ??
+-    evidence[0]?.identity ??
+-    null;
++  const accountIdentity = evidence.find((entry) =>
++    isAuthoritativeEndpointIdentitySource(entry.source),
++  )?.identity;
++  const genesisContradictsIdentity = Boolean(
++    accountIdentity &&
++      genesisNetworkId &&
++      genesisNetworkId !== accountIdentity.networkId,
++  );
++  const observed =
++    accountIdentity && genesisNetworkId === accountIdentity.networkId
++      ? {
++          ...accountIdentity,
++          genesisHash: explorerHashHex(genesisNetworkId, "Genesis block hash"),
++        }
++      : (accountIdentity ?? evidence[0]?.identity ?? null);
+   let identityStatus: EndpointInspection["identityStatus"];
+   if (!reachedEndpoint) {
+-    observed = null;
+     identityStatus = "unreachable";
+   } else if (hasBlockedDeploymentIdentity) {
+     identityStatus = "blocked";
+   } else if (identitiesConflict(evidence) || genesisContradictsIdentity) {
+     identityStatus = "conflicting";
+-  } else if (!observed) {
++  } else if (!accountIdentity) {
+     identityStatus = "unverified";
+   } else {
+-    const matchesExpected = identitiesMatch(expectedIdentity, observed);
++    const matchesExpected = identitiesMatch(expectedIdentity, accountIdentity);
+     if (!matchesExpected) {
+       identityStatus = "mismatched";
+-    } else if (!expectedNetworkId || !observed.networkId) {
++    } else if (!expectedNetworkId || !genesisNetworkId) {
+       identityStatus = "unverified";
+-    } else if (hasAuthoritativeIdentity) {
++    } else {
+       identityStatus = "matched";
+-    } else {
+-      identityStatus = "unverified";
+     }
+   }
+
+@@ -722,7 +711,9 @@
+     const availability = inspection.features[feature];
+     const missing = availability.missingOperations.join(", ");
+     super(
+-      `[endpoint_feature_unsupported] Endpoint does not advertise the required ${feature} write operations${missing ? `: ${missing}` : "."}`,
++      availability.source === "unavailable"
++        ? `[endpoint_feature_unsupported] Endpoint operation inventory is unavailable for ${feature}.`
++        : `[endpoint_feature_unsupported] Endpoint does not advertise the required ${feature} write operations${missing ? `: ${missing}` : "."}`,
+     );
+     this.name = "EndpointFeatureUnsupportedError";
+     this.feature = feature;
+@@ -742,7 +733,9 @@
+     operation: string,
+   ) {
+     super(
+-      `[endpoint_feature_operation_unsupported] Endpoint does not advertise ${operation} for ${feature}.`,
++      inspection.features[feature].source === "unavailable"
++        ? `[endpoint_feature_operation_unsupported] Endpoint operation inventory is unavailable for ${operation}.`
++        : `[endpoint_feature_operation_unsupported] Endpoint does not advertise the required operations for ${operation} (${feature}).`,
+     );
+     this.name = "EndpointFeatureOperationUnsupportedError";
+     this.feature = feature;
+diff --git a/electron/governanceCapabilities.ts b/electron/governanceCapabilities.ts
+--- a/electron/governanceCapabilities.ts
++++ b/electron/governanceCapabilities.ts
+@@ -67,10 +67,8 @@
+   minEnactmentDelay: string;
+   invitationPhaseBlocks: string;
+   targetBodySizes: Readonly<Record<GovernanceBodyKey, string>>;
+-  supportedProposalKinds: ReadonlyArray<
+-    (typeof GOVERNANCE_SUPPORTED_PROPOSAL_KINDS)[number]
+-  >;
+-  supportedRoutes: ReadonlyArray<(typeof GOVERNANCE_SUPPORTED_ROUTES)[number]>;
++  supportedProposalKinds: readonly string[];
++  supportedRoutes: readonly string[];
+ }
+
+ type PlainRecord = Record<string, unknown>;
+@@ -163,14 +161,12 @@
+   return expected;
+ };
+
+-// Network upgrades add governance routes and proposal kinds. The wallet needs
+-// every entry it implements to stay advertised; entries it does not implement
+-// are ignored rather than treated as a contract break.
+-const requiredInventory = <T extends string>(
++// Keep the full inventory for the Parliament view after verifying the wallet's subset.
++const requiredInventory = (
+   value: unknown,
+-  required: readonly T[],
++  required: readonly string[],
+   label: string,
+-): T[] => {
++): string[] => {
+   if (
+     !Array.isArray(value) ||
+     value.some((entry) => typeof entry !== "string") ||
+@@ -185,7 +181,7 @@
+       `${label} no longer advertises required entries: ${missing.join(", ")}.`,
+     );
+   }
+-  return [...required];
++  return [...advertised];
+ };
+
+ export function parseGovernanceCapabilitiesV1(
+@@ -338,6 +334,17 @@
+   return createHash("sha256")
+     .update("iroha.wallet.governance-capabilities-contract.v1")
+     .update("\0")
+-    .update(JSON.stringify(contract))
++    .update(
++      JSON.stringify({
++        ...contract,
++        // Additions and server ordering do not change the wallet's supported contract.
++        supportedProposalKinds: GOVERNANCE_SUPPORTED_PROPOSAL_KINDS.filter(
++          (kind) => capabilities.supportedProposalKinds.includes(kind),
++        ),
++        supportedRoutes: GOVERNANCE_SUPPORTED_ROUTES.filter((route) =>
++          capabilities.supportedRoutes.includes(route),
++        ),
++      }),
++    )
+     .digest("hex");
+ }
+diff --git a/electron/nodeFetch.ts b/electron/nodeFetch.ts
+--- a/electron/nodeFetch.ts
++++ b/electron/nodeFetch.ts
+@@ -301,6 +301,12 @@
+       },
+       (response) => {
+         const chunks: Buffer[] = [];
++        const status = response.statusCode ?? 500;
++        const hasBody =
++          method !== "HEAD" &&
++          status !== 204 &&
++          status !== 205 &&
++          status !== 304;
+         let responseBytes = 0;
+         const rejectOversizedResponse = () => {
+           chunks.length = 0;
+@@ -311,6 +317,7 @@
+         response.on("error", finishReject);
+         const declaredLength = response.headers["content-length"];
+         if (
++          hasBody &&
+           maxResponseBytes !== undefined &&
+           declaredLength !== undefined &&
+           (typeof declaredLength !== "string" ||
+@@ -332,17 +339,21 @@
+             return;
+           }
+           responseBytes += bytes.byteLength;
+-          chunks.push(bytes);
++          if (hasBody) chunks.push(bytes);
+         });
+         response.on("end", () => {
+           if (settled) return;
+-          finishResolve(
+-            new Response(Buffer.concat(chunks), {
+-              status: response.statusCode ?? 500,
+-              statusText: response.statusMessage ?? "",
+-              headers: normalizeResponseHeaders(response.headers),
+-            }),
+-          );
++          try {
++            finishResolve(
++              new Response(hasBody ? Buffer.concat(chunks) : null, {
++                status,
++                statusText: response.statusMessage ?? "",
++                headers: normalizeResponseHeaders(response.headers),
++              }),
++            );
++          } catch (error) {
++            finishReject(error);
++          }
+         });
+       },
+     );
+diff --git a/electron/preload-utils.ts b/electron/preload-utils.ts
+--- a/electron/preload-utils.ts
++++ b/electron/preload-utils.ts
+@@ -225,6 +225,17 @@
+   return value;
+ };
+
++const rethrowNativeBindingError = (error: unknown) => {
++  if (
++    typeof error === "object" &&
++    error !== null &&
++    "code" in error &&
++    error.code === "ERR_IROHA_NATIVE_BINDING"
++  ) {
++    throw error;
++  }
++};
++
+ const requireExactCanonicalI105Account = (
+   value: unknown,
+   label: string,
+@@ -238,7 +249,8 @@
+         ? undefined
+         : { expectDiscriminant: expectedNetworkPrefix },
+     );
+-  } catch {
++  } catch (error) {
++    rethrowNativeBindingError(error);
+     throw new Error(`${label} must be an exact canonical I105 account.`);
+   }
+   return literal;
+@@ -282,7 +294,8 @@
+         throw new Error("non-canonical dataspace scope");
+       }
+     }
+-  } catch {
++  } catch (error) {
++    rethrowNativeBindingError(error);
+     throw new Error(
+       `${label} must be an exact canonical internal AssetId literal.`,
+     );
+diff --git a/electron/preload.ts b/electron/preload.ts
+--- a/electron/preload.ts
++++ b/electron/preload.ts
+@@ -124,6 +124,7 @@
+   type CanonicalExplorerReadAuth,
+ } from "./canonicalExplorerRead";
+ import {
++  ENDPOINT_IDENTITY_TIMEOUT_MS,
+   assertEndpointFeatureOperationSupported,
+   assertEndpointFeatureSupported,
+   assertEndpointWriteAuthorized,
+@@ -2360,7 +2361,7 @@
+   networkId: string;
+   networkPrefix: number;
+   accountId: string;
+-  feature?: EndpointFeature;
++  feature: EndpointFeature;
+   operation?: string;
+ }) => {
+   const configuredChainId = String(input.chainId ?? "").trim();
+@@ -2392,16 +2393,14 @@
+     },
+     authenticated.options,
+   );
+-  if (input.feature && input.operation) {
++  if (input.operation) {
+     assertEndpointFeatureOperationSupported(
+       inspection,
+       input.feature,
+       input.operation,
+     );
+-  } else if (input.feature) {
++  } else {
+     assertEndpointFeatureSupported(inspection, input.feature);
+-  } else if (input.operation) {
+-    throw new Error("Endpoint operation checks require a feature.");
+   }
+   return {
+     chainId: configuredChainId,
+@@ -3811,7 +3810,6 @@
+     networkPrefix: context.networkPrefix,
+     accountId: context.accountId,
+     feature: "soraCloudLeases",
+-    operation: "POST /v1/soracloud/hf/lease/join",
+   });
+   const approved = Boolean(
+     await ipcRenderer.invoke(SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL, {
+@@ -4746,7 +4744,7 @@
+     const capabilities = await getClient(
+       config.toriiUrl,
+     ).getAccountCapabilities({
+-      signal: AbortSignal.timeout(5000),
++      signal: AbortSignal.timeout(ENDPOINT_IDENTITY_TIMEOUT_MS),
+     });
+     return resolveWalletSigningCapabilities(
+       config,
+@@ -5498,6 +5496,7 @@
+           "kaigi signal.created_at_ms",
+         );
+         if (
++          wireHostAccountId !== authority ||
+           chainSignal.hostAccountId !== wireHostAccountId ||
+           chainSignal.participantAccountId !== wireParticipantAccountId ||
+           chainSignal.createdAtMs !== wireCreatedAtMs
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -44,6 +44,7 @@
+     "verify:testnet:public": "node scripts/e2e/testnet-preflight.mjs",
+     "e2e:explorer": "node scripts/e2e/taira-explorer-smoke.mjs",
+     "e2e:wallet:local": "node scripts/e2e/wallet-local-smoke.mjs",
++    "e2e:kaigi:local": "node scripts/e2e/kaigi-local-smoke.mjs",
+     "postinstall": "node scripts/postinstall.mjs"
+   },
+   "dependencies": {
+diff --git a/src/utils/endpointFeatures.ts b/src/utils/endpointFeatures.ts
+--- a/src/utils/endpointFeatures.ts
++++ b/src/utils/endpointFeatures.ts
+@@ -2,6 +2,14 @@
+   EndpointFeature,
+   EndpointInspection,
+ } from "@/types/endpointInspection";
++
++export const FINALIZED_TRANSACTION_OPERATIONS = [
++  "POST /v1/fees/quote",
++  "POST /v1/pipeline/transactions",
++  "GET /v1/pipeline/transactions/status",
++  "GET /v1/explorer/transactions/{hash}",
++  "GET /v1/explorer/blocks/{identifier}",
++] as const;
+
+ export const normalizeEndpointOperation = (operation: string): string =>
+   operation
+@@ -18,15 +26,28 @@
+     return false;
+   }
+   const availability = inspection.features[feature];
+-  const normalizedOperation = normalizeEndpointOperation(operation);
++  const primary = normalizeEndpointOperation(operation);
++  const prerequisites = [primary];
++  const submitsTransaction =
++    feature !== "irohaConnectSessions" && primary.startsWith("POST ");
++  if (submitsTransaction)
++    prerequisites.push(...FINALIZED_TRANSACTION_OPERATIONS);
++  if (feature === "subscriptionWrites" && submitsTransaction) {
++    prerequisites.push("GET /v1/subscriptions/{subscription_id}");
++    if (primary === "POST /v1/subscriptions") {
++      prerequisites.push("GET /v1/subscriptions/plans");
++    }
++  }
++  const required = new Set(
++    availability.requiredOperations.map(normalizeEndpointOperation),
++  );
++  const missing = new Set(
++    availability.missingOperations.map(normalizeEndpointOperation),
++  );
+   return (
+     availability.source === "openapi" &&
+-    availability.requiredOperations.some(
+-      (required) =>
+-        normalizeEndpointOperation(required) === normalizedOperation,
+-    ) &&
+-    !availability.missingOperations.some(
+-      (missing) => normalizeEndpointOperation(missing) === normalizedOperation,
+-    )
++    prerequisites
++      .map(normalizeEndpointOperation)
++      .every((route) => required.has(route) && !missing.has(route))
+   );
+ };
+diff --git a/src/utils/endpointScope.ts b/src/utils/endpointScope.ts
+--- a/src/utils/endpointScope.ts
++++ b/src/utils/endpointScope.ts
+@@ -80,13 +80,10 @@
+   return [normalizedNamespace, scope.storageSegment, ...suffix].join(":");
+ };
+
+-// Sources whose NetworkId and I105 prefix come from the endpoint's own
+-// genesis-derived identity. Archived-deployment fingerprints can only deny.
++// Only the public account bootstrap supplies the identity used to scope wallet data.
+ export const isAuthoritativeEndpointIdentitySource = (
+   source: EndpointIdentityEvidenceSource,
+-): boolean =>
+-  source === "account-capabilities-v1" ||
+-  source === "governance-capabilities-v1";
++): boolean => source === "account-capabilities-v1";
+
+ export const getTrustedEndpointIdentityScopeInput = (
+   inspection: EndpointInspection,
+diff --git a/src/views/KaigiView.vue b/src/views/KaigiView.vue
+--- a/src/views/KaigiView.vue
++++ b/src/views/KaigiView.vue
+@@ -4,6 +4,9 @@
+
+     <InlineAlert v-if="errorMessage" tone="danger" class="kaigi-error">
+       {{ errorMessage }}
++    </InlineAlert>
++    <InlineAlert v-if="hostSignalPollFailed" tone="warning">
++      {{ t("Connection error") }} · {{ t("Waiting for signal") }}
+     </InlineAlert>
+
+     <section
+@@ -925,6 +928,7 @@
+ const remoteParticipantName = ref("");
+ const statusMessage = ref("");
+ const errorMessage = ref("");
++const hostSignalPollFailed = ref(false);
+ const audioEnabled = ref(true);
+ const videoEnabled = ref(true);
+ const mediaBusy = ref(false);
+@@ -1916,6 +1920,7 @@
+
+ const clearHostSignalPolling = () => {
+   hostSignalContextVersion += 1;
++  hostSignalPollFailed.value = false;
+   if (hostSignalPollTimerId !== null) {
+     window.clearInterval(hostSignalPollTimerId);
+     hostSignalPollTimerId = null;
+@@ -2469,6 +2474,7 @@
+       if (!contextIsActive()) {
+         return;
+       }
++      hostSignalPollFailed.value = false;
+       const nextSignal = page.items.find(
+         (signal) => !seenHostSignalHashes.has(signal.entrypointHash),
+       );
+@@ -2486,8 +2492,10 @@
+       if (contextIsActive()) {
+         clearHostSignalPolling();
+       }
+-    } catch (_error) {
+-      // The bounded interval retries temporary indexing and transport failures.
++    } catch {
++      if (contextIsActive()) {
++        hostSignalPollFailed.value = true;
++      }
+     } finally {
+       if (contextVersion === hostSignalContextVersion) {
+         hostSignalPollBusy = false;
+diff --git a/tests/endpointInspector.spec.ts b/tests/endpointInspector.spec.ts
+--- a/tests/endpointInspector.spec.ts
++++ b/tests/endpointInspector.spec.ts
+@@ -3,6 +3,8 @@
+ import { describe, expect, it, vi } from "vitest";
+ import {
+   EndpointWriteBlockedError,
++  assertEndpointFeatureSupported,
++  assertEndpointFeatureOperationSupported,
+   assertEndpointWriteAuthorized,
+   getTrustedEndpointIdentityScope,
+   inspectEndpoint,
+@@ -77,29 +79,32 @@
+     return typeof route === "function" ? await route() : route.clone();
+   });
+
++const governanceRequestInit = {
++  method: "GET",
++  headers: {},
++  redirect: "error",
++} as const;
++const genesis = { hash: networkId, height: 1, prev_block_hash: null };
++
+ describe("endpoint inspector", () => {
+-  it("authorizes only an exact governance NetworkId and I105 prefix", async () => {
+-    const inspection = await assertEndpointWriteAuthorized(network, {
+-      fetchImpl: routeFetch({
+-        "/v1/gov/capabilities": jsonResponse(governanceCapabilities()),
+-      }),
+-    });
+-    expect(inspection).toMatchObject({
+-      identityStatus: "matched",
+-      accessMode: "read-write",
+-      observed: { networkId, networkPrefix: 369 },
+-    });
+-    expect(getTrustedEndpointIdentityScope(inspection)).toMatchObject({
+-      observedNetworkId: networkId,
+-      observedNetworkPrefix: 369,
+-    });
++  it("cannot authorize from governance and genesis without public account identity", async () => {
++    await expect(
++      assertEndpointWriteAuthorized(network, {
++        governanceRequestInit,
++        fetchImpl: routeFetch({
++          "/v1/gov/capabilities": jsonResponse(governanceCapabilities()),
++          "/v1/explorer/blocks/1": jsonResponse(genesis),
++        }),
++      }),
++    ).rejects.toMatchObject({ code: "endpoint_identity_unverified" });
+   });
+
+   it("authorizes from public account capabilities when governance capabilities break", async () => {
+     const inspection = await assertEndpointWriteAuthorized(network, {
+-      fetchImpl: routeFetch({
+-        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+-        "/v1/explorer/blocks/1": jsonResponse({ hash: networkId, height: 1 }),
++      governanceRequestInit,
++      fetchImpl: routeFetch({
++        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
++        "/v1/explorer/blocks/1": jsonResponse(genesis),
+         "/v1/gov/capabilities": jsonResponse({
+           ...governanceCapabilities(),
+           future_governance_field: "added by a network upgrade",
+@@ -120,22 +125,163 @@
+     });
+   });
+
+-  it("authorizes from account capabilities without canonical authentication", async () => {
+-    const inspection = await inspectEndpoint(network, {
+-      fetchImpl: routeFetch({
+-        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+-        "/v1/gov/capabilities": jsonResponse(
+-          { code: "canonical_authentication_required" },
+-          401,
+-        ),
+-      }),
+-    });
+-    expect(inspection.identityStatus).toBe("matched");
+-    expect(inspection.accessMode).toBe("read-write");
++  it("obtains a cross-checked public identity before an account exists", async () => {
++    const fetchImpl = routeFetch({
++      "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
++      "/v1/explorer/blocks/1": jsonResponse(genesis),
++    });
++    const inspection = await inspectEndpoint(network, { fetchImpl });
++    expect(inspection).toMatchObject({
++      identityStatus: "matched",
++      accessMode: "read-write",
++      observed: {
++        networkId,
++        networkPrefix: 369,
++        genesisHash: networkId.slice(5, 69).toLowerCase(),
++      },
++    });
++    expect(
++      fetchImpl.mock.calls
++        .map(([input]) => new URL(String(input)).pathname)
++        .sort(),
++    ).toEqual([
++      "/openapi.json",
++      "/v1/accounts/capabilities",
++      "/v1/explorer/blocks/1",
++    ]);
++  });
++
++  it.each([
++    null,
++    { ...genesis, height: 2 },
++    { ...genesis, prev_block_hash: otherNetworkId },
++    { hash: networkId },
++  ])("requires a genesis block at height one", async (block) => {
++    await expect(
++      assertEndpointWriteAuthorized(network, {
++        fetchImpl: routeFetch({
++          "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
++          "/v1/explorer/blocks/1": jsonResponse(block, block ? 200 : 404),
++        }),
++      }),
++    ).rejects.toMatchObject({ code: "endpoint_identity_unverified" });
++  });
++
++  it("keeps feature prerequisites independent of upgraded governance inventory", async () => {
++    const inspection = await assertEndpointWriteAuthorized(network, {
++      governanceRequestInit,
++      fetchImpl: routeFetch({
++        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
++        "/v1/explorer/blocks/1": jsonResponse(genesis),
++        "/v1/gov/capabilities": jsonResponse({
++          ...governanceCapabilities(),
++          supported_routes: [...GOVERNANCE_SUPPORTED_ROUTES, "/v1/gov/new"],
++          supported_proposal_kinds: [
++            ...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
++            "FUTURE_KIND",
++          ],
++        }),
++        "/openapi.json": jsonResponse({
++          paths: {
++            "/v1/fees/quote": { post: {} },
++            "/v1/pipeline/transactions": { post: {} },
++            "/v1/pipeline/transactions/status": { get: {} },
++            "/v1/explorer/transactions/{hash}": { get: {} },
++            "/v1/explorer/blocks/{identifier}": { get: {} },
++          },
++        }),
++      }),
++    });
++    expect(inspection.evidence.map((entry) => entry.source)).toEqual([
++      "account-capabilities-v1",
++      "governance-capabilities-v1",
++    ]);
++    assertEndpointFeatureSupported(inspection, "assetTransfers");
++    expect(() =>
++      assertEndpointFeatureSupported(inspection, "kaigiMeetings"),
++    ).toThrow(/signals/u);
++    expect(() =>
++      assertEndpointFeatureOperationSupported(
++        inspection,
++        "governanceWrites",
++        "POST /v1/gov/parliament/attempts/draft",
++      ),
++    ).toThrow(/attempts/u);
++  });
++
++  it("reports an unreadable operation inventory independently of a matched identity", async () => {
++    const inspection = await assertEndpointWriteAuthorized(network, {
++      fetchImpl: routeFetch({
++        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
++        "/v1/explorer/blocks/1": jsonResponse(genesis),
++        "/openapi.json": jsonResponse({ paths: null }),
++      }),
++    });
++    expect(inspection.features.kaigiMeetings.source).toBe("unavailable");
++    expect(() =>
++      assertEndpointFeatureSupported(inspection, "kaigiMeetings"),
++    ).toThrow(/inventory is unavailable/);
++  });
++
++  it("blocks a governance draft advertised without its quote or finality operations", async () => {
++    const inspection = await assertEndpointWriteAuthorized(network, {
++      fetchImpl: routeFetch({
++        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
++        "/v1/explorer/blocks/1": jsonResponse(genesis),
++        "/openapi.json": jsonResponse({
++          paths: { "/v1/gov/parliament/attempts/draft": { post: {} } },
++        }),
++      }),
++    });
++    expect(() =>
++      assertEndpointFeatureOperationSupported(
++        inspection,
++        "governanceWrites",
++        "POST /v1/gov/parliament/attempts/draft",
++      ),
++    ).toThrow(/endpoint_feature_operation_unsupported/);
++  });
++
++  it("requires the subscription draft, quote, submission, detail and finality routes for a pause", async () => {
++    const operations = [
++      ["post", "/v1/subscriptions/{subscription_id}/pause"],
++      ["post", "/v1/fees/quote"],
++      ["post", "/v1/pipeline/transactions"],
++      ["get", "/v1/subscriptions/{subscription_id}"],
++      ["get", "/v1/pipeline/transactions/status"],
++      ["get", "/v1/explorer/transactions/{hash}"],
++      ["get", "/v1/explorer/blocks/{identifier}"],
++    ] as const;
++    const pause = "POST /v1/subscriptions/{subscription_id}/pause";
++    for (const omitted of [null, ...operations]) {
++      const inspection = await assertEndpointWriteAuthorized(network, {
++        fetchImpl: routeFetch({
++          "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
++          "/v1/explorer/blocks/1": jsonResponse(genesis),
++          "/openapi.json": jsonResponse({
++            paths: Object.fromEntries(
++              operations
++                .filter((op) => op !== omitted)
++                .map(([method, route]) => [route, { [method]: {} }]),
++            ),
++          }),
++        }),
++      });
++      const check = () =>
++        assertEndpointFeatureOperationSupported(
++          inspection,
++          "subscriptionWrites",
++          pause,
++        );
++      if (omitted)
++        expect(check).toThrow(/endpoint_feature_operation_unsupported/u);
++      else expect(check).not.toThrow();
++    }
+   });
+
+   it("keeps governance and account capabilities consistent when both verify", async () => {
+     const inspection = await inspectEndpoint(network, {
++      governanceRequestInit,
+       fetchImpl: routeFetch({
+         "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+         "/v1/gov/capabilities": jsonResponse(
+@@ -151,7 +297,10 @@
+     const inspection = await inspectEndpoint(network, {
+       fetchImpl: routeFetch({
+         "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+-        "/v1/explorer/blocks/1": jsonResponse({ hash: otherNetworkId }),
++        "/v1/explorer/blocks/1": jsonResponse({
++          ...genesis,
++          hash: otherNetworkId,
++        }),
+       }),
+     });
+     expect(inspection.identityStatus).toBe("conflicting");
+@@ -184,23 +333,22 @@
+   });
+
+   it("blocks a mismatched NetworkId", async () => {
+-    const inspection = await inspectEndpoint(network, {
+-      fetchImpl: routeFetch({
+-        "/v1/gov/capabilities": jsonResponse(
+-          governanceCapabilities(otherNetworkId),
+-        ),
+-      }),
+-    });
+-    expect(inspection.identityStatus).toBe("mismatched");
+-    expect(inspection.accessMode).toBe("read-only");
+-    expect(() => {
+-      if (inspection.accessMode !== "read-write") {
+-        throw new EndpointWriteBlockedError(inspection);
+-      }
+-    }).toThrowError(/NetworkId/u);
+-  });
+-
+-  it("keeps reachable endpoints without exact governance identity read-only", async () => {
++    await expect(
++      assertEndpointWriteAuthorized(network, {
++        fetchImpl: routeFetch({
++          "/v1/accounts/capabilities": jsonResponse(
++            accountCapabilities(otherNetworkId),
++          ),
++          "/v1/explorer/blocks/1": jsonResponse({
++            ...genesis,
++            hash: otherNetworkId,
++          }),
++        }),
++      }),
++    ).rejects.toBeInstanceOf(EndpointWriteBlockedError);
++  });
++
++  it("keeps reachable endpoints without public account identity read-only", async () => {
+     const inspection = await inspectEndpoint(network, {
+       fetchImpl: routeFetch({}),
+     });
+@@ -244,7 +392,7 @@
+       active -= 1;
+       return jsonResponse({ code: "route_not_found" }, 404);
+     });
+-    await inspectEndpoint(network, { fetchImpl });
++    await inspectEndpoint(network, { fetchImpl, governanceRequestInit });
+     expect(fetchImpl).toHaveBeenCalledTimes(4);
+     expect(maximum).toBeLessThanOrEqual(2);
+   });
+diff --git a/tests/endpointScope.spec.ts b/tests/endpointScope.spec.ts
+--- a/tests/endpointScope.spec.ts
++++ b/tests/endpointScope.spec.ts
+@@ -26,7 +26,7 @@
+   checkedAtMs: 1,
+   evidence: [
+     {
+-      source: "governance-capabilities-v1",
++      source: "account-capabilities-v1",
+       identity: { networkId, networkPrefix: 369 },
+       observedAtMs: 1,
+     },
+@@ -88,7 +88,7 @@
+     ).toThrow("Endpoint URL must not include credentials");
+   });
+
+-  it("trusts only a matched exact governance identity", () => {
++  it("trusts only a matched exact public account identity", () => {
+     expect(buildTrustedEndpointIdentityScope(inspection())).toMatchObject({
+       networkId,
+       networkPrefix: 369,
+@@ -96,10 +96,10 @@
+     expect(
+       buildTrustedEndpointIdentityScope(inspection("unverified")),
+     ).toBeNull();
+-    const withoutGovernanceEvidence = inspection();
+-    withoutGovernanceEvidence.evidence = [];
++    const withoutAccountEvidence = inspection();
++    withoutAccountEvidence.evidence[0]!.source = "governance-capabilities-v1";
+     expect(
+-      buildTrustedEndpointIdentityScope(withoutGovernanceEvidence),
++      buildTrustedEndpointIdentityScope(withoutAccountEvidence),
+     ).toBeNull();
+   });
+ });
+diff --git a/tests/governanceCapabilities.spec.ts b/tests/governanceCapabilities.spec.ts
+--- a/tests/governanceCapabilities.spec.ts
++++ b/tests/governanceCapabilities.spec.ts
+@@ -99,8 +99,14 @@
+     });
+     expect(upgraded.supportedProposalKinds).toEqual([
+       ...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
++      "FUTURE_PROPOSAL_KIND",
+     ]);
+-    expect(upgraded.supportedRoutes).toEqual([...GOVERNANCE_SUPPORTED_ROUTES]);
++    expect(upgraded.supportedRoutes).toEqual([
++      ...GOVERNANCE_SUPPORTED_ROUTES,
++      "/v1/gov/sorafs/authority/proposals/{id}",
++      "/v1/gov/sorafs/authority/heads/{id}",
++      "/v1/gov/sorafs/authority/leases/{id}",
++    ]);
+     expect(governanceCapabilitiesContractFingerprintV1(upgraded)).toBe(
+       governanceCapabilitiesContractFingerprintV1(
+         parseGovernanceCapabilitiesV1(capabilities()),
+diff --git a/tests/kaigiView.spec.ts b/tests/kaigiView.spec.ts
+--- a/tests/kaigiView.spec.ts
++++ b/tests/kaigiView.spec.ts
+@@ -553,7 +553,7 @@
+             ? []
+             : [
+                 {
+-                  source: "governance-capabilities-v1",
++                  source: "account-capabilities-v1",
+                   identity: {
+                     chainId: TAIRA_CHAIN_ID,
+                     networkId: TAIRA_NETWORK_ID,
+@@ -1798,10 +1798,13 @@
+
+     await startMeeting(wrapper);
+     expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
++    expect(wrapper.text()).toContain("Connection error");
++    expect(wrapper.text()).not.toContain("temporary signal read failure");
+
+     await vi.advanceTimersByTimeAsync(5_000);
+     await flushPromises();
+     expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(2);
++    expect(wrapper.text()).not.toContain("Connection error");
+   });
+
+   it("restores the latest live host meeting from persisted state", async () => {
+diff --git a/tests/nodeFetch.spec.ts b/tests/nodeFetch.spec.ts
+--- a/tests/nodeFetch.spec.ts
++++ b/tests/nodeFetch.spec.ts
+@@ -353,6 +353,42 @@
+       expect.any(Function),
+     );
+   });
++
++  it.each([
++    ["POST", 204],
++    ["GET", 205],
++    ["GET", 304],
++    ["HEAD", 200],
++  ] as const)(
++    "returns a null body for %s with status %i",
++    async (method, statusCode) => {
++      const request = createMockRequest();
++      const response = createMockResponse({
++        statusCode,
++        statusMessage: "",
++        headers:
++          method === "HEAD" || statusCode === 304
++            ? { "content-length": "512" }
++            : {},
++      });
++      httpRequestMock.mockImplementation((_url, _options, callback) => {
++        queueMicrotask(() => {
++          callback(response);
++          response.emit("end");
++        });
++        return request;
++      });
++      const { nodeFetch } = await import("../electron/nodeFetch");
++      const result = await nodeFetch(
++        "http://torii.example/v1/pipeline/transactions",
++        { method },
++        { maxResponseBytes: 0 },
++      );
++      expect(result.status).toBe(statusCode);
++      expect(result.body).toBeNull();
++      await expect(result.text()).resolves.toBe("");
++    },
++  );
+
+   it.each([
+     ["without a declared length", {}],
+diff --git a/tests/preloadUtils.spec.ts b/tests/preloadUtils.spec.ts
+--- a/tests/preloadUtils.spec.ts
++++ b/tests/preloadUtils.spec.ts
+@@ -1,34 +1,53 @@
+-import { describe, expect, it } from "vitest";
+-import {
+-  assertExplorerAccountQrMatchesRequestedAccount,
+-  normalizeBaseUrl,
+-  normalizeExplorerAccountQrPayload,
+-  normalizeNexusLifecyclePayload,
+-  normalizePublicLaneRewardsPayload,
+-  normalizePublicLaneStakePayload,
+-  normalizePublicLaneValidatorsPayload,
+-  readApiErrorDetail,
+-  sanitizeFetchHeaders,
+-  sanitizeFetchInit,
+-} from "../electron/preload-utils";
++// @vitest-environment node
++import { beforeAll, describe, expect, it, vi } from "vitest";
+
+ const ACCOUNT_ID = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+ const XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
+ const XOR_ASSET_ID = `${XOR_ASSET_DEFINITION_ID}#${ACCOUNT_ID}`;
+
++// Load the same SDK graph that the preload will use. The SDK memoizes a failed
++// first admission for the lifetime of that graph, including verifier timeouts.
++const openPreload = async () => {
++  const sdk = await import("@iroha/iroha-js/browser");
++  sdk.decodeI105AccountAddress(ACCOUNT_ID, { expectDiscriminant: 369 });
++  return import("../electron/preload-utils");
++};
++
+ describe("current preload response boundary", () => {
++  let preload: Awaited<ReturnType<typeof openPreload>>;
++
++  beforeAll(async () => {
++    try {
++      preload = await openPreload();
++    } catch (error) {
++      if (
++        !(error instanceof Error) ||
++        !("code" in error) ||
++        error.code !== "ERR_IROHA_NATIVE_BINDING" ||
++        !("sourceVerification" in error) ||
++        (error.sourceVerification as { kind?: string } | null)?.kind !==
++          "timeout"
++      ) {
++        throw error;
++      }
++      // A fresh graph must pass the complete SDK check before any assertion runs.
++      vi.resetModules();
++      preload = await openPreload();
++    }
++  }, 150_000);
++
+   it("normalizes Torii base URLs", () => {
+-    expect(normalizeBaseUrl(" https://torii.example/ ")).toBe(
++    expect(preload.normalizeBaseUrl(" https://torii.example/ ")).toBe(
+       "https://torii.example",
+     );
+-    expect(() => normalizeBaseUrl("127.0.0.1:8080")).toThrow(
++    expect(() => preload.normalizeBaseUrl("127.0.0.1:8080")).toThrow(
+       "Torii URL must include http or https scheme",
+     );
+   });
+
+   it("normalizes fetch headers without mutating the input", () => {
+     const source = { Accept: "application/json", "x-sequence": 7 };
+-    expect(sanitizeFetchHeaders(source)).toEqual({
++    expect(preload.sanitizeFetchHeaders(source)).toEqual({
+       Accept: "application/json",
+       "x-sequence": "7",
+     });
+@@ -38,7 +57,7 @@
+       method: "GET",
+       headers: { Accept: "application/json", "x-sequence": "7" },
+     };
+-    const sanitized = sanitizeFetchInit(init)!;
++    const sanitized = preload.sanitizeFetchInit(init)!;
+     expect(sanitized).toMatchObject({
+       method: "GET",
+       headers: { Accept: "application/json", "x-sequence": "7" },
+@@ -48,7 +67,7 @@
+
+   it("reads structured and plain-text Torii errors", async () => {
+     await expect(
+-      readApiErrorDetail(
++      preload.readApiErrorDetail(
+         new Response(JSON.stringify({ message: "request rejected" }), {
+           status: 400,
+           headers: { "content-type": "application/json" },
+@@ -56,7 +75,7 @@
+       ),
+     ).resolves.toBe("request rejected");
+     await expect(
+-      readApiErrorDetail(
++      preload.readApiErrorDetail(
+         new Response("gateway unavailable", {
+           status: 503,
+           headers: { "content-type": "text/plain" },
+@@ -66,7 +85,7 @@
+   });
+
+   it("normalizes the exact explorer account QR response", () => {
+-    const qr = normalizeExplorerAccountQrPayload({
++    const qr = preload.normalizeExplorerAccountQrPayload({
+       canonicalId: ACCOUNT_ID,
+       literal: ACCOUNT_ID,
+       networkPrefix: 369,
+@@ -85,10 +104,13 @@
+       svg: "<svg></svg>",
+     });
+     expect(() =>
+-      assertExplorerAccountQrMatchesRequestedAccount({ ...qr }, "testuBob"),
++      preload.assertExplorerAccountQrMatchesRequestedAccount(
++        { ...qr },
++        "testuBob",
++      ),
+     ).toThrow("did not match the requested account");
+     expect(() =>
+-      normalizeExplorerAccountQrPayload({
++      preload.normalizeExplorerAccountQrPayload({
+         canonical_id: "testuAlice",
+         literal: "testuAlice",
+         network_prefix: 369,
+@@ -100,8 +122,34 @@
+     ).toThrow("must contain exactly");
+   });
+
++  it("reports the original native startup error when validating a QR account", async () => {
++    const sdk = await import("@iroha/iroha-js/browser");
++    const failure = Object.assign(
++      new Error("Native source verification failed"),
++      {
++        code: "ERR_IROHA_NATIVE_BINDING",
++      },
++    );
++    vi.spyOn(sdk, "decodeI105AccountAddress").mockImplementationOnce(() => {
++      throw failure;
++    });
++    expect(() =>
++      preload.normalizeExplorerAccountQrPayload({
++        canonicalId: ACCOUNT_ID,
++        literal: ACCOUNT_ID,
++        networkPrefix: 369,
++        errorCorrection: "M",
++        modules: 192,
++        qrVersion: 3,
++        svg: "<svg></svg>",
++      }),
++    ).toThrow(
++      expect.objectContaining({ code: failure.code, message: failure.message }),
++    );
++  });
++
+   it("normalizes current public-lane collections", () => {
+-    const validators = normalizePublicLaneValidatorsPayload({
++    const validators = preload.normalizePublicLaneValidatorsPayload({
+       lane_id: 4,
+       total: 1,
+       items: [
+@@ -121,7 +169,7 @@
+         },
+       ],
+     });
+-    const stake = normalizePublicLaneStakePayload({
++    const stake = preload.normalizePublicLaneStakePayload({
+       lane_id: 4,
+       total: 1,
+       items: [
+@@ -135,7 +183,7 @@
+         },
+       ],
+     });
+-    const rewards = normalizePublicLaneRewardsPayload({
++    const rewards = preload.normalizePublicLaneRewardsPayload({
+       lane_id: 4,
+       total: 1,
+       items: [
+@@ -156,7 +204,7 @@
+
+   it("rejects public-lane compatibility shapes and coerced numbers", () => {
+     expect(() =>
+-      normalizePublicLaneValidatorsPayload({
++      preload.normalizePublicLaneValidatorsPayload({
+         lane_id: 4,
+         total: 1,
+         items: [
+@@ -179,7 +227,7 @@
+     ).toThrow("must be an exact canonical I105 account");
+
+     expect(() =>
+-      normalizePublicLaneStakePayload({
++      preload.normalizePublicLaneStakePayload({
+         lane_id: 4,
+         total: 1,
+         items: [
+@@ -195,7 +243,7 @@
+     ).toThrow("must contain exactly");
+
+     expect(() =>
+-      normalizePublicLaneRewardsPayload({
++      preload.normalizePublicLaneRewardsPayload({
+         lane_id: "4",
+         total: 0,
+         items: [],
+@@ -203,7 +251,7 @@
+     ).toThrow("must be a non-negative integer number");
+
+     expect(() =>
+-      normalizePublicLaneRewardsPayload({
++      preload.normalizePublicLaneRewardsPayload({
+         lane_id: 4,
+         total: 1,
+         items: [
+@@ -220,7 +268,7 @@
+     ).toThrow("canonical internal AssetId literal");
+
+     expect(() =>
+-      normalizePublicLaneStakePayload({
++      preload.normalizePublicLaneStakePayload({
+         lane_id: 4,
+         total: 1,
+         items: [
+@@ -238,7 +286,7 @@
+   });
+
+   it("normalizes the first-release Nexus lifecycle envelope", () => {
+-    const lifecycle = normalizeNexusLifecyclePayload({
++    const lifecycle = preload.normalizeNexusLifecyclePayload({
+       version: 1,
+       // The value is the exclusive lane-id bound; active IDs may be sparse.
+       lane_count: 8,
+@@ -321,7 +369,7 @@
+         "hash:C2EC402EDAC329D36F7BF97859AE1CFA335439EF0B73354DAB8162CF139CE14D#ED0D",
+     };
+
+-    const lifecycle = normalizeNexusLifecyclePayload(payload);
++    const lifecycle = preload.normalizeNexusLifecyclePayload(payload);
+     expect(lifecycle.lanes[0]).toMatchObject({
+       alias: " lane ",
+       description: "",
+@@ -330,7 +378,7 @@
+       settlement: " settlement ",
+     });
+     expect(() =>
+-      normalizeNexusLifecyclePayload({
++      preload.normalizeNexusLifecyclePayload({
+         ...payload,
+         lanes: [{ ...payload.lanes[0], alias: "   " }],
+       }),
+diff --git a/tests/subscriptionHubView.spec.ts b/tests/subscriptionHubView.spec.ts
+--- a/tests/subscriptionHubView.spec.ts
++++ b/tests/subscriptionHubView.spec.ts
+@@ -1,3 +1,4 @@
++import { FINALIZED_TRANSACTION_OPERATIONS } from "@/utils/endpointFeatures";
+ import { beforeEach, describe, expect, it, vi } from "vitest";
+ import { flushPromises, mount } from "@vue/test-utils";
+ import { createPinia, setActivePinia } from "pinia";
+@@ -44,6 +45,9 @@
+ });
+
+ const subscriptionWriteOperations = [
++  ...FINALIZED_TRANSACTION_OPERATIONS,
++  "GET /v1/subscriptions/{subscription_id}",
++  "GET /v1/subscriptions/plans",
+   "POST /v1/subscriptions",
+   "POST /v1/subscriptions/{subscription_id}/pause",
+   "POST /v1/subscriptions/{subscription_id}/resume",
+diff --git a/vitest.config.ts b/vitest.config.ts
+--- a/vitest.config.ts
++++ b/vitest.config.ts
+@@ -57,8 +57,9 @@
+   test: {
+     // Keep normal and coverage runs on the same native-SDK worker model.
+     pool: "threads",
+-    // Current SDK provenance checks read the complete source/distribution trees.
+-    testTimeout: 15_000,
++    // The SDK allows 60s to verify a dirty source tree on the first native call.
++    // Keep that verification inside the test, with time for its assertions.
++    testTimeout: 75_000,
+     env: {
+       IROHA_JS_NATIVE_DIR: resolve(__dirname, "dist/native"),
+     },

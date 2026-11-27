@@ -5,7 +5,15 @@ import { sanitizeFetchInit } from "./preload-utils";
 import { isLoopbackEndpointUrl } from "../src/utils/endpoint";
 
 const RAW_UTF8_HEADERS_INIT_KEY = "__irohaRawUtf8Headers";
+export class ResponseByteLimitError extends Error {}
+
 export const NODE_FETCH_MAX_BODY_BYTES = 8 * 1024 * 1024;
+/**
+ * Largest response one request may opt into. Only a caller that reads a
+ * known large public document (the Torii OpenAPI inventory) raises its own
+ * budget; every other response keeps {@link NODE_FETCH_MAX_BODY_BYTES}.
+ */
+export const NODE_FETCH_MAX_RESPONSE_BYTES_CEILING = 32 * 1024 * 1024;
 export const NODE_FETCH_MAX_URL_CHARACTERS = 8 * 1024;
 export const NODE_FETCH_TIMEOUT_MS = 120_000;
 const FORBIDDEN_REQUEST_HEADERS = new Set([
@@ -19,6 +27,28 @@ const FORBIDDEN_REQUEST_HEADERS = new Set([
   "transfer-encoding",
   "upgrade",
 ]);
+export type NodeFetchOptions = Readonly<{
+  /** Response budget for this request, at most the documented ceiling. */
+  maxResponseBytes?: number;
+}>;
+
+const resolveMaxResponseBytes = (options: NodeFetchOptions | undefined) => {
+  const requested = options?.maxResponseBytes;
+  if (requested === undefined) {
+    return NODE_FETCH_MAX_BODY_BYTES;
+  }
+  if (
+    !Number.isSafeInteger(requested) ||
+    requested < 1 ||
+    requested > NODE_FETCH_MAX_RESPONSE_BYTES_CEILING
+  ) {
+    throw new RangeError(
+      `nodeFetch maxResponseBytes must be an integer between 1 and ${NODE_FETCH_MAX_RESPONSE_BYTES_CEILING}.`,
+    );
+  }
+  return requested;
+};
+
 type RawUtf8FetchInit = RequestInit & {
   [RAW_UTF8_HEADERS_INIT_KEY]?: Record<string, string>;
 };
@@ -345,7 +375,9 @@ const normalizeRequestHeaders = (
 export const nodeFetch = async (
   input: Parameters<typeof fetch>[0],
   init?: Parameters<typeof fetch>[1],
+  options?: NodeFetchOptions,
 ): Promise<Response> => {
+  const maxResponseBytes = resolveMaxResponseBytes(options);
   const sanitizedInit = sanitizeFetchInit(init) as RawUtf8FetchInit | undefined;
   const rawUtf8Headers = normalizeRawUtf8Headers(sanitizedInit);
   const method = normalizeMethod(input, sanitizedInit);
@@ -427,6 +459,14 @@ export const nodeFetch = async (
       },
       (response) => {
         const chunks: Buffer[] = [];
+        const status = response.statusCode ?? 500;
+        // HEAD and 204/205/304 responses carry no body; their Content-Length
+        // describes the representation, not bytes this request will read.
+        const hasBody =
+          method !== "HEAD" &&
+          status !== 204 &&
+          status !== 205 &&
+          status !== 304;
         let responseBodyBytes = 0;
         response.on("error", finishReject);
 
@@ -435,12 +475,13 @@ export const nodeFetch = async (
           ? declaredLength[0]
           : declaredLength;
         if (
+          hasBody &&
           declaredLengthText &&
           /^\d+$/u.test(declaredLengthText) &&
-          Number(declaredLengthText) > NODE_FETCH_MAX_BODY_BYTES
+          Number(declaredLengthText) > maxResponseBytes
         ) {
-          const error = new Error(
-            `nodeFetch response body exceeds ${NODE_FETCH_MAX_BODY_BYTES} bytes.`,
+          const error = new ResponseByteLimitError(
+            `nodeFetch response body exceeds ${maxResponseBytes} bytes.`,
           );
           finishReject(error);
           response.destroy(error);
@@ -450,32 +491,31 @@ export const nodeFetch = async (
         response.on("data", (chunk) => {
           const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           responseBodyBytes += bytes.byteLength;
-          if (responseBodyBytes > NODE_FETCH_MAX_BODY_BYTES) {
-            const error = new Error(
-              `nodeFetch response body exceeds ${NODE_FETCH_MAX_BODY_BYTES} bytes.`,
+          if (responseBodyBytes > maxResponseBytes) {
+            const error = new ResponseByteLimitError(
+              `nodeFetch response body exceeds ${maxResponseBytes} bytes.`,
             );
             finishReject(error);
             response.destroy(error);
             return;
           }
-          chunks.push(bytes);
+          if (hasBody) chunks.push(bytes);
         });
         response.on("end", () => {
-          const status = response.statusCode ?? 500;
-          const responseBody =
-            method === "HEAD" ||
-            status === 204 ||
-            status === 205 ||
-            status === 304
-              ? null
-              : Buffer.concat(chunks);
-          finishResolve(
-            new Response(responseBody, {
-              status,
-              statusText: response.statusMessage ?? "",
-              headers: normalizeResponseHeaders(response.headers),
-            }),
-          );
+          if (settled) return;
+          try {
+            finishResolve(
+              new Response(hasBody ? Buffer.concat(chunks) : null, {
+                status,
+                statusText: response.statusMessage ?? "",
+                headers: normalizeResponseHeaders(response.headers),
+              }),
+            );
+          } catch (error) {
+            // A status or header the Fetch API cannot represent rejects the
+            // request instead of escaping the socket callback.
+            finishReject(error);
+          }
         });
       },
     );

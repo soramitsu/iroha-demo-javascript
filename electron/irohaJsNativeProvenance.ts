@@ -17,26 +17,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
+
+declare const __IROHA_NATIVE_SOURCE_GIT_REVISION__: string;
 
 const NATIVE_MODULE_FILENAME = "iroha_js_host.node";
 const CHECKSUM_FILENAME = "iroha_js_host.checksums.json";
-const REVIEWED_IROHA_SOURCE_GIT_REVISION =
-  "1bcb05eb208d8bda1610789d827a7ed97e66e56c";
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
+const GIT_REVISION_PATTERN = /^[0-9a-f]{40}$/u;
+export const REVIEWED_IROHA_SOURCE_GIT_REVISION =
+  __IROHA_NATIVE_SOURCE_GIT_REVISION__;
+if (!GIT_REVISION_PATTERN.test(REVIEWED_IROHA_SOURCE_GIT_REVISION)) {
+  throw new Error("The reviewed Iroha native source revision is invalid.");
+}
 const REQUIRED_NATIVE_BUILD_PROVENANCE_VERSION = 4;
 const REQUIRED_NATIVE_BUILD_EXECUTION_POLICY = "trusted-local-cargo-v1";
-const MACOS_VERSION_PATTERN = /^\d+(?:\.\d+){1,2}$/u;
-const MACOS_BUILD_FIELDS = [
-  "sdk_root",
-  "sdk_version",
-  "sdk_settings_sha256",
-  "deployment_target",
-  "clang_path",
-  "clang_version",
-  "linker_path",
-  "linker_version",
-] as const;
 const MAX_CHECKSUM_MANIFEST_BYTES = 1024 * 1024;
 const MAX_NATIVE_MODULE_BYTES = 256 * 1024 * 1024;
 const SNAPSHOT_DIRECTORY_PREFIX = "sora-iroha-js-native-v1-";
@@ -501,52 +496,6 @@ const expectedEntryFields = (platformKey: string): readonly string[] | null => {
   return null;
 };
 
-const hasControlCharacter = (value: string): boolean =>
-  Array.from(value).some((character) => {
-    const codePoint = character.codePointAt(0) ?? 0;
-    return codePoint <= 0x1f || codePoint === 0x7f;
-  });
-
-const isCanonicalMacosPath = (value: unknown): value is string =>
-  typeof value === "string" &&
-  value.startsWith("/") &&
-  Buffer.byteLength(value, "utf8") <= 4096 &&
-  value
-    .slice(1)
-    .split("/")
-    .every(
-      (segment) =>
-        segment !== "" &&
-        segment !== "." &&
-        segment !== ".." &&
-        !hasControlCharacter(segment),
-    );
-
-const isBoundedVersionLine = (
-  value: unknown,
-  prefix: string,
-): value is string =>
-  typeof value === "string" &&
-  value.startsWith(prefix) &&
-  value.length > prefix.length &&
-  Buffer.byteLength(value, "utf8") <= 512 &&
-  !hasControlCharacter(value);
-
-const hasExactMacosBuildIdentity = (value: unknown): value is JsonObject =>
-  isPlainObject(value) &&
-  hasExactKeys(value, MACOS_BUILD_FIELDS) &&
-  isCanonicalMacosPath(value.sdk_root) &&
-  typeof value.sdk_version === "string" &&
-  MACOS_VERSION_PATTERN.test(value.sdk_version) &&
-  typeof value.sdk_settings_sha256 === "string" &&
-  SHA256_PATTERN.test(value.sdk_settings_sha256) &&
-  typeof value.deployment_target === "string" &&
-  MACOS_VERSION_PATTERN.test(value.deployment_target) &&
-  isCanonicalMacosPath(value.clang_path) &&
-  isBoundedVersionLine(value.clang_version, "Apple clang version ") &&
-  isCanonicalMacosPath(value.linker_path) &&
-  isBoundedVersionLine(value.linker_version, "@(#)PROGRAM:ld PROJECT:ld-");
-
 const hasRequiredEntryIdentity = (
   entry: JsonObject,
   expectedFields: readonly string[],
@@ -562,13 +511,51 @@ const hasRequiredEntryIdentity = (
   typeof entry.sha256 === "string" &&
   SHA256_PATTERN.test(entry.sha256);
 
+// Match the current SDK's native provenance v4 macOS build identity.
+const hasRequiredMacosBuildIdentity = (identity: unknown): boolean => {
+  if (
+    !isPlainObject(identity) ||
+    !hasExactKeys(identity, [
+      "sdk_root",
+      "sdk_version",
+      "sdk_settings_sha256",
+      "deployment_target",
+      "clang_path",
+      "clang_version",
+      "linker_path",
+      "linker_version",
+    ])
+  ) {
+    return false;
+  }
+  const version = /^\d+(?:\.\d+){1,2}$/u;
+  return (
+    [identity.sdk_root, identity.clang_path, identity.linker_path].every(
+      (value) =>
+        typeof value === "string" &&
+        posix.isAbsolute(value) &&
+        posix.normalize(value) === value,
+    ) &&
+    typeof identity.sdk_version === "string" &&
+    version.test(identity.sdk_version) &&
+    typeof identity.sdk_settings_sha256 === "string" &&
+    SHA256_PATTERN.test(identity.sdk_settings_sha256) &&
+    typeof identity.deployment_target === "string" &&
+    version.test(identity.deployment_target) &&
+    typeof identity.clang_version === "string" &&
+    identity.clang_version.startsWith("Apple clang version ") &&
+    typeof identity.linker_version === "string" &&
+    identity.linker_version.startsWith("@(#)PROGRAM:ld PROJECT:ld-")
+  );
+};
+
 const hasRequiredPlatformIdentity = (
   entry: JsonObject,
   platformKey: string,
 ): boolean => {
   if (platformKey.startsWith("darwin-")) {
     return (
-      hasExactMacosBuildIdentity(entry.macos_build) &&
+      hasRequiredMacosBuildIdentity(entry.macos_build) &&
       typeof entry.mach_o_signing_independent_sha256 === "string" &&
       SHA256_PATTERN.test(entry.mach_o_signing_independent_sha256)
     );
@@ -650,13 +637,7 @@ const readVerifiedPackagedNativeBytes = (
     if (!manifestBytes.equals(canonicalManifestBytes)) return null;
 
     const nativeBytes = readBinaryFile(join(nativeDir, NATIVE_MODULE_FILENAME));
-    if (
-      !Buffer.isBuffer(nativeBytes) ||
-      nativeBytes.length === 0 ||
-      nativeBytes.length > MAX_NATIVE_MODULE_BYTES
-    ) {
-      return null;
-    }
+    if (!Buffer.isBuffer(nativeBytes) || nativeBytes.length === 0) return null;
 
     const nativeSha256 = sha256(nativeBytes);
     if (platformKey.startsWith("darwin-")) {

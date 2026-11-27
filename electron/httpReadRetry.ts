@@ -13,6 +13,14 @@ type FetchLike = (
   init?: RequestInit,
 ) => Promise<Response>;
 
+const containsCanonicalAuth = (headers: HeadersInit | undefined): boolean => {
+  if (headers === undefined) return false;
+  const normalized = new Headers(headers);
+  return (
+    normalized.has("x-iroha-signature") || normalized.has("x-iroha-witness")
+  );
+};
+
 const createAbortError = (signal?: AbortSignal) => {
   if (signal?.reason instanceof Error) {
     return signal.reason;
@@ -132,6 +140,16 @@ export const withBoundedHttpGetFetchRetry = async (
     .trim()
     .toUpperCase();
   if (method !== "GET") {
+    return fetchImpl(input, init);
+  }
+  const inputHeaders =
+    input && typeof input === "object" && "headers" in input
+      ? (input.headers as HeadersInit)
+      : undefined;
+  if (
+    containsCanonicalAuth(inputHeaders) ||
+    containsCanonicalAuth(init?.headers)
+  ) {
     return fetchImpl(input, init);
   }
   return withBoundedHttpGetRetry(

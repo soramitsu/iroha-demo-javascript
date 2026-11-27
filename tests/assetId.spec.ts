@@ -3,159 +3,118 @@ import {
   areAssetDefinitionIdsEquivalent,
   buildAssetHoldingIdLiteral,
   deriveAssetSymbol,
-  extractAssetHoldingDataspaceSuffix,
   extractAssetDefinitionId,
+  extractAssetHoldingDataspaceSuffix,
   formatAssetDefinitionLabel,
   formatAssetReferenceLabel,
-  isCanonicalAssetDefinitionId,
   resolveToriiXorAsset,
-  shouldReplaceConfiguredAssetDefinitionId,
   splitAssetReference,
 } from "@/utils/assetId";
 
-const XOR = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
-const OTHER = "61CtjvNd9T3THAR65GsMVHr82Bjc";
-const ACCOUNT =
-  "testuロ1Q4gマZJC8ナヰvLFヒヌムU2ナスpヲuT4eフPavルセNナgw54ムV9U4YY";
+const XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
+const OTHER_ASSET_DEFINITION_ID = "61CtjvNd9T3THAR65GsMVHr82Bjc";
+const ACCOUNT_ID = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
 
-describe("asset ID helpers", () => {
-  it("accepts only checksum-valid UUIDv4-backed Base58 definition IDs", () => {
-    expect(isCanonicalAssetDefinitionId(XOR)).toBe(true);
-    expect(isCanonicalAssetDefinitionId(OTHER)).toBe(true);
-    expect(isCanonicalAssetDefinitionId(` ${XOR}`)).toBe(false);
-    expect(isCanonicalAssetDefinitionId("4Zust3cNxsgov3757wxRW7DtR8n6")).toBe(
-      false,
-    );
-    expect(
-      isCanonicalAssetDefinitionId("norito:00112233445566778899aabbccddeeff"),
-    ).toBe(false);
-    expect(isCanonicalAssetDefinitionId("xor#universal")).toBe(false);
-  });
-
-  it("parses only current definition and holding literals", () => {
-    expect(splitAssetReference(XOR)).toEqual({
-      definitionId: XOR,
+describe("canonical asset ID helpers", () => {
+  it("parses exact Base58 definition and holding IDs", () => {
+    expect(splitAssetReference(XOR_ASSET_DEFINITION_ID)).toEqual({
+      definitionId: XOR_ASSET_DEFINITION_ID,
       accountId: "",
     });
-    expect(splitAssetReference(`${XOR}#${ACCOUNT}`)).toEqual({
-      definitionId: XOR,
-      accountId: ACCOUNT,
-    });
-    expect(splitAssetReference(`${XOR}#${ACCOUNT}#dataspace:2`)).toEqual({
-      definitionId: XOR,
-      accountId: `${ACCOUNT}#dataspace:2`,
-    });
-    expect(extractAssetHoldingDataspaceSuffix(`${XOR}#${ACCOUNT}`)).toBe("");
     expect(
-      extractAssetHoldingDataspaceSuffix(`${XOR}#${ACCOUNT}#dataspace:2`),
-    ).toBe("#dataspace:2");
+      splitAssetReference(`${XOR_ASSET_DEFINITION_ID}#${ACCOUNT_ID}`),
+    ).toEqual({
+      definitionId: XOR_ASSET_DEFINITION_ID,
+      accountId: ACCOUNT_ID,
+    });
+    expect(
+      extractAssetDefinitionId(`${XOR_ASSET_DEFINITION_ID}#${ACCOUNT_ID}`),
+    ).toBe(XOR_ASSET_DEFINITION_ID);
   });
 
-  it.each([
-    "xor#wonderland##alice@wonderland",
-    "xor#wonderland#alice@wonderland",
-    `${XOR}##${ACCOUNT}`,
-    `${XOR}#${ACCOUNT}#dataspace:02`,
-    `${XOR}#${ACCOUNT}#dataspace:18446744073709551616`,
-    ` ${XOR}`,
-  ])("rejects retired or non-canonical references: %s", (literal) => {
-    expect(splitAssetReference(literal)).toEqual({
+  it("preserves a canonical dataspace suffix", () => {
+    const holding = `${XOR_ASSET_DEFINITION_ID}#${ACCOUNT_ID}#dataspace:2`;
+    expect(splitAssetReference(holding)).toEqual({
+      definitionId: XOR_ASSET_DEFINITION_ID,
+      accountId: `${ACCOUNT_ID}#dataspace:2`,
+    });
+    expect(extractAssetHoldingDataspaceSuffix(holding)).toBe("#dataspace:2");
+    expect(
+      buildAssetHoldingIdLiteral({
+        assetDefinitionId: XOR_ASSET_DEFINITION_ID,
+        accountId: ACCOUNT_ID,
+        dataspaceSuffix: "dataspace:2",
+      }),
+    ).toBe(holding);
+  });
+
+  it("fails closed on aliases and malformed holding IDs", () => {
+    expect(splitAssetReference("xor#universal")).toEqual({
       definitionId: "",
       accountId: "",
     });
-    expect(extractAssetDefinitionId(literal)).toBe("");
-  });
-
-  it("builds exact global and dataspace holding IDs", () => {
+    expect(extractAssetDefinitionId("norito:00112233")).toBe("");
     expect(
-      buildAssetHoldingIdLiteral({
-        assetDefinitionId: XOR,
-        accountId: ACCOUNT,
-      }),
-    ).toBe(`${XOR}#${ACCOUNT}`);
-    expect(
-      buildAssetHoldingIdLiteral({
-        assetDefinitionId: `${XOR}#${ACCOUNT}#dataspace:2`,
-        accountId: ACCOUNT,
-      }),
-    ).toBe(`${XOR}#${ACCOUNT}#dataspace:2`);
-    expect(() =>
       buildAssetHoldingIdLiteral({
         assetDefinitionId: "xor#universal",
-        accountId: ACCOUNT,
+        accountId: ACCOUNT_ID,
       }),
-    ).toThrow("exact Base58 asset definition");
+    ).toBe("");
     expect(() =>
       buildAssetHoldingIdLiteral({
-        assetDefinitionId: XOR,
-        accountId: ACCOUNT,
-        dataspaceSuffix: "#dataspace:02",
+        assetDefinitionId: XOR_ASSET_DEFINITION_ID,
+        accountId: ACCOUNT_ID,
+        dataspaceSuffix: "dataspace:02",
       }),
-    ).toThrow("must be canonical");
+    ).toThrow("canonical dataspace:<u64>");
   });
 
-  it("uses exact identity comparisons without encoding adapters", () => {
-    expect(areAssetDefinitionIdsEquivalent(XOR, `${XOR}#${ACCOUNT}`)).toBe(
-      true,
-    );
-    expect(areAssetDefinitionIdsEquivalent(XOR, OTHER)).toBe(false);
+  it("keeps canonical Base58 IDs case-sensitive", () => {
     expect(
       areAssetDefinitionIdsEquivalent(
-        XOR,
-        "norito:00112233445566778899aabbccddeeff",
+        XOR_ASSET_DEFINITION_ID,
+        XOR_ASSET_DEFINITION_ID,
+      ),
+    ).toBe(true);
+    expect(
+      areAssetDefinitionIdsEquivalent(
+        XOR_ASSET_DEFINITION_ID,
+        "6teAJqbb8oEPmLncoNiMRbLEK6tw",
       ),
     ).toBe(false);
   });
 
-  it("labels the pinned XOR asset without guessing symbols from IDs", () => {
-    expect(deriveAssetSymbol(XOR)).toBe("XOR");
-    expect(deriveAssetSymbol(OTHER)).toBe("ASSET");
-    expect(deriveAssetSymbol(OTHER, "units")).toBe("units");
-    expect(formatAssetDefinitionLabel(`${XOR}#${ACCOUNT}`)).toBe(XOR);
-    expect(formatAssetDefinitionLabel("xor#universal")).toBe("—");
-    expect(formatAssetReferenceLabel(`${XOR}#${ACCOUNT}`)).toBe(
-      `${XOR}#${ACCOUNT}`,
-    );
+  it("formats only canonical references", () => {
+    expect(deriveAssetSymbol(XOR_ASSET_DEFINITION_ID)).toBe("XOR");
+    expect(deriveAssetSymbol(OTHER_ASSET_DEFINITION_ID, "TOKEN")).toBe("TOKEN");
+    expect(formatAssetDefinitionLabel(XOR_ASSET_DEFINITION_ID)).toBe("XOR");
+    expect(
+      formatAssetReferenceLabel(`${XOR_ASSET_DEFINITION_ID}#${ACCOUNT_ID}`),
+    ).toBe(`${XOR_ASSET_DEFINITION_ID} | ${ACCOUNT_ID}`);
     expect(formatAssetReferenceLabel("xor#universal")).toBe("—");
   });
 
-  it("resolves only explicitly preferred current asset IDs", () => {
-    const assets = [
-      { asset_id: `${OTHER}#${ACCOUNT}`, quantity: "5" },
-      { asset_id: `${XOR}#${ACCOUNT}`, quantity: "25" },
-    ];
-    expect(resolveToriiXorAsset(assets, [XOR])).toEqual(assets[1]);
-    expect(resolveToriiXorAsset(assets, [])).toBeNull();
-    expect(resolveToriiXorAsset(assets, ["xor#universal"])).toBeNull();
-  });
+  it("selects XOR only through an exact preferred asset definition", () => {
+    const xor = {
+      asset: XOR_ASSET_DEFINITION_ID,
+      scope: "global",
+      quantity: "25",
+    };
+    const other = {
+      asset: OTHER_ASSET_DEFINITION_ID,
+      scope: "global",
+      quantity: "100",
+    };
 
-  it("updates configuration only from exact live holding evidence", () => {
     expect(
-      shouldReplaceConfiguredAssetDefinitionId({
-        configuredAssetDefinitionId: "",
-        detectedAssetDefinitionId: OTHER,
-        knownAssetIds: [`${OTHER}#${ACCOUNT}`],
-      }),
-    ).toBe(true);
+      resolveToriiXorAsset([other, xor], [XOR_ASSET_DEFINITION_ID]),
+    ).toEqual(xor);
+    expect(resolveToriiXorAsset([xor], [])).toBeNull();
     expect(
-      shouldReplaceConfiguredAssetDefinitionId({
-        configuredAssetDefinitionId: XOR,
-        detectedAssetDefinitionId: OTHER,
-        knownAssetIds: [`${OTHER}#${ACCOUNT}`],
-      }),
-    ).toBe(true);
-    expect(
-      shouldReplaceConfiguredAssetDefinitionId({
-        configuredAssetDefinitionId: XOR,
-        detectedAssetDefinitionId: OTHER,
-        knownAssetIds: [`${XOR}#${ACCOUNT}`],
-      }),
-    ).toBe(false);
-    expect(
-      shouldReplaceConfiguredAssetDefinitionId({
-        configuredAssetDefinitionId: "xor#universal",
-        detectedAssetDefinitionId: OTHER,
-      }),
-    ).toBe(false);
+      resolveToriiXorAsset(
+        [{ ...xor, scope: "dataspace:7" }],
+        [XOR_ASSET_DEFINITION_ID],
+      ),
+    ).toBeNull();
   });
 });

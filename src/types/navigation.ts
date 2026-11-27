@@ -1,6 +1,6 @@
 export type NavGroup = "daily" | "grow" | "services" | "system";
 
-export type NavPlacement = "primary" | "footer";
+export type NavPlacement = "primary" | "footer" | "hidden";
 
 export type AppIconName =
   | "wallet"
@@ -14,6 +14,8 @@ export type AppIconName =
   | "cloud"
   | "vpn"
   | "kaigi"
+  | "offline"
+  | "bridge"
   | "settings"
   | "advanced"
   | "account"
@@ -23,7 +25,14 @@ export type AppIconName =
   | "network"
   | "language"
   | "sun"
-  | "moon";
+  | "moon"
+  | "mic"
+  | "micOff"
+  | "camera"
+  | "cameraOff"
+  | "phone"
+  | "copy"
+  | "check";
 
 export interface AppRouteMeta extends Record<PropertyKey, unknown> {
   titleKey: string;
@@ -34,6 +43,7 @@ export interface AppRouteMeta extends Record<PropertyKey, unknown> {
   icon: AppIconName;
   requiresAccount: boolean;
   navPlacement: NavPlacement;
+  navParent?: string;
 }
 
 export interface AppNavItem extends AppRouteMeta {
@@ -56,5 +66,6 @@ declare module "vue-router" {
     icon?: AppIconName;
     requiresAccount?: boolean;
     navPlacement?: NavPlacement;
+    navParent?: string;
   }
 }

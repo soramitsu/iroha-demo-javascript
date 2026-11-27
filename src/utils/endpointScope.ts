@@ -1,20 +1,22 @@
 import { normalizeEndpointUrl } from "./endpoint";
-import type { EndpointInspection } from "../types/endpointInspection";
+import { normalizeNetworkIdLiteral } from "./networkId";
+import type {
+  EndpointIdentityEvidenceSource,
+  EndpointInspection,
+} from "../types/endpointInspection";
 
 export const ENDPOINT_DERIVED_STORAGE_VERSION = "v3";
 
 export interface EndpointIdentityScopeInput {
   toriiUrl: string;
-  observedChainId: string;
+  observedNetworkId: string;
   observedNetworkPrefix: number;
-  observedGenesisHash: string;
 }
 
 export interface EndpointIdentityScope {
   origin: string;
-  chainId: string;
+  networkId: string;
   networkPrefix: number;
-  genesisHash: string;
   storageSegment: string;
 }
 
@@ -36,38 +38,28 @@ export const buildEndpointIdentityScope = (
     );
   }
   const origin = endpoint.origin;
-  const chainId = input.observedChainId.trim();
-  if (!chainId) {
-    throw new Error(
-      "Observed chain ID is required for endpoint-derived storage.",
-    );
-  }
+  const networkId = normalizeNetworkIdLiteral(
+    input.observedNetworkId,
+    "Observed NetworkId",
+  );
   if (
     !Number.isInteger(input.observedNetworkPrefix) ||
     input.observedNetworkPrefix < 0 ||
-    input.observedNetworkPrefix > 0x3fff
+    input.observedNetworkPrefix > 0xffff
   ) {
     throw new Error(
-      "Observed network prefix must be an integer between 0 and 16383.",
-    );
-  }
-  const genesisHash = input.observedGenesisHash;
-  if (!/^[0-9a-f]{64}$/u.test(genesisHash)) {
-    throw new Error(
-      "Observed genesis hash must be exactly 64 lowercase hexadecimal characters.",
+      "Observed network prefix must be an integer between 0 and 65535.",
     );
   }
   return {
     origin,
-    chainId,
+    networkId,
     networkPrefix: input.observedNetworkPrefix,
-    genesisHash,
     storageSegment: [
       ENDPOINT_DERIVED_STORAGE_VERSION,
       encodeURIComponent(origin),
-      encodeURIComponent(chainId),
+      encodeURIComponent(networkId),
       String(input.observedNetworkPrefix),
-      genesisHash,
     ].join(":"),
   };
 };
@@ -88,32 +80,33 @@ export const buildEndpointDerivedStorageKey = (
   return [normalizedNamespace, scope.storageSegment, ...suffix].join(":");
 };
 
+// Only the public account bootstrap supplies the identity used to scope wallet data.
+export const isAuthoritativeEndpointIdentitySource = (
+  source: EndpointIdentityEvidenceSource,
+): boolean => source === "account-capabilities-v1";
+
 export const getTrustedEndpointIdentityScopeInput = (
   inspection: EndpointInspection,
 ): EndpointIdentityScopeInput | null => {
-  const observed = inspection.observed;
   if (
-    !observed?.networkId ||
-    !observed.genesisHash ||
-    inspection.identityStatus === "conflicting"
+    !inspection.observed?.networkId ||
+    inspection.identityStatus !== "matched"
   ) {
     return null;
   }
-  // Both independent public sources must have attested the same NetworkId.
-  const attestedBy = (source: "account-capabilities" | "genesis-block") =>
-    inspection.evidence.some(
-      (entry) =>
-        entry.source === source &&
-        entry.identity.networkId === observed.networkId,
-    );
-  if (!attestedBy("account-capabilities") || !attestedBy("genesis-block")) {
+  const hasMatchingAuthoritativeEvidence = inspection.evidence.some(
+    (entry) =>
+      isAuthoritativeEndpointIdentitySource(entry.source) &&
+      entry.identity.networkId === inspection.observed?.networkId &&
+      entry.identity.networkPrefix === inspection.observed?.networkPrefix,
+  );
+  if (!hasMatchingAuthoritativeEvidence) {
     return null;
   }
   return {
     toriiUrl: inspection.toriiUrl,
-    observedChainId: observed.chainId,
-    observedNetworkPrefix: observed.networkPrefix,
-    observedGenesisHash: observed.genesisHash,
+    observedNetworkId: inspection.observed.networkId,
+    observedNetworkPrefix: inspection.observed.networkPrefix,
   };
 };
 

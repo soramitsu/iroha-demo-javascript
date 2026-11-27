@@ -8,7 +8,6 @@ import {
   bytesToHex,
   copyConnectPermissions,
   decodeIrohaConnectFrameBase64,
-  decodeConnectCiphertextFrame,
   decodeConnectFrame,
   decryptConnectEnvelope,
   deriveConnectWalletDirectionKeys,
@@ -23,15 +22,21 @@ import {
   type ConnectPermissions,
   type ConnectWalletSignature,
 } from "../src/utils/soraswapConnectWire";
-import { parseNetworkIdLiteral } from "../src/utils/networkIdentity";
+import { normalizeNetworkIdLiteral } from "../src/utils/networkId";
 import {
   connectTransactionReviewDigestHex,
   isConnectTransactionReview,
-  isExecutionRequestTransactionReview,
 } from "../src/utils/connectTransactionReview";
 import type { ConnectTransactionReview } from "../src/types/connectTransactionReview";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
+import {
+  OffchainSigningRefusal,
+  assertConnectRawDomainTagSignable,
+  isOffchainSigningRefusal,
+  normalizeRegisteredAccountSigningKey,
+  type RegisteredAccountSigningKey,
+} from "./offchainSigningKey";
 
 export const IROHA_CONNECT_CONFIRMATION_CHANNEL =
   "iroha-connect:confirm-current-v1";
@@ -43,6 +48,45 @@ export type IrohaConnectWalletContext = {
   /** Endpoint-derived, pinned NetworkId (verified again by `assertContext`). */
   networkId: string;
   accountId: string;
+};
+
+const WALLET_CONTEXT_FIELDS = [
+  "toriiUrl",
+  "chainId",
+  "networkPrefix",
+  "networkId",
+  "accountId",
+] as const;
+
+/**
+ * A signer signs only for the approved session context. The context it
+ * re-verifies must equal the approved one in every field: a NetworkId, prefix,
+ * account or endpoint observed later (for example after a network reset) is
+ * refused before any vault access instead of being signed for.
+ */
+export const requireSameIrohaConnectWalletContext = (
+  approved: IrohaConnectWalletContext,
+  verified: IrohaConnectWalletContext,
+): IrohaConnectWalletContext => {
+  for (const field of WALLET_CONTEXT_FIELDS) {
+    if (
+      (field === "networkPrefix"
+        ? typeof approved[field] !== "number"
+        : typeof approved[field] !== "string") ||
+      approved[field] !== verified[field]
+    ) {
+      throw new Error(
+        `The verified IrohaConnect context no longer matches the approved session (${field}).`,
+      );
+    }
+  }
+  return {
+    toriiUrl: approved.toriiUrl,
+    chainId: approved.chainId,
+    networkPrefix: approved.networkPrefix,
+    networkId: approved.networkId,
+    accountId: approved.accountId,
+  };
 };
 
 type IrohaConnectConfirmationContext = {
@@ -139,7 +183,7 @@ const isCanonicalConfirmationContext = (
     return false;
   }
   try {
-    if (parseNetworkIdLiteral(value.networkId) !== value.networkId) {
+    if (normalizeNetworkIdLiteral(value.networkId) !== value.networkId) {
       return false;
     }
     const endpoint = normalizeEndpointUrl(value.toriiUrl);
@@ -330,10 +374,42 @@ export type IrohaConnectBoundaryDependencies = {
     context: IrohaConnectWalletContext,
     payloadBytes: Uint8Array,
   ): { review: ConnectTransactionReview; payloadHash: Uint8Array };
-  /** Ed25519-sign `message` with the vault key; called only after approval. */
+  /**
+   * Ed25519-sign `message` with the account's controller (transaction) key;
+   * called only after approval. The boundary passes only the wallet-built
+   * approval preimage or a reviewed `HashOf<TransactionPayload>`, never the
+   * bytes of a raw request.
+   */
   sign(
     context: IrohaConnectWalletContext,
     message: Uint8Array,
+  ): Promise<ConnectWalletSignature>;
+  /**
+   * Read the account's registered off-chain signing key from committed state;
+   * `null` when the account has none. A public read: the boundary passes only
+   * a context `assertContext` has just verified.
+   */
+  resolveAccountSigningKey(
+    context: IrohaConnectWalletContext,
+  ): Promise<RegisteredAccountSigningKey | null>;
+  /**
+   * Lowercase hex of the public half of the wallet's own off-chain signing
+   * key for the account. Called only after the session was approved.
+   */
+  walletSigningPublicKey(context: IrohaConnectWalletContext): Promise<string>;
+  /**
+   * Sign a raw request with the wallet's off-chain signing key over the
+   * off-chain envelope of `domainTag` and `bytes` for the registered
+   * `signingKey`; called only after approval. Never the transaction key and
+   * never the bare bytes.
+   */
+  signRaw(
+    context: IrohaConnectWalletContext,
+    request: {
+      domainTag: string;
+      bytes: Uint8Array;
+      signingKey: RegisteredAccountSigningKey;
+    },
   ): Promise<ConnectWalletSignature>;
   randomToken?: () => string;
   now?: () => number;
@@ -361,6 +437,12 @@ type ActiveSession = {
   appKey: Uint8Array;
   walletKey: Uint8Array;
   permissions: ConnectPermissions | null;
+  /**
+   * Public half of the wallet's off-chain signing key, kept for sessions that
+   * grant `sign_raw` so a request for any other registered key is refused
+   * before the user is asked.
+   */
+  walletSigningPublicKeyHex: string | null;
   nextAppSequence: number;
   nextServerSequence: number;
   nextWalletSequence: number;
@@ -377,15 +459,17 @@ type PendingRequest = {
   message: Uint8Array;
   /** Present for `sign_request_tx` only. */
   review: ConnectTransactionReview | null;
-  /** Digest of `review`; the re-derived review must match it before signing. */
   reviewDigestHex: string | null;
-  /** Arrived through the execution-request frame corridor. */
-  executionRequest: boolean;
+  /**
+   * `sign_request_raw` only: the registered signing key read before the user
+   * was asked. Signing requires committed state to still hold this record.
+   */
+  signingKey: RegisteredAccountSigningKey | null;
   expiresAtMs: number;
 };
 
 type ActiveRequestSlot = {
-  phase: "awaiting_confirmation" | "executing";
+  phase: "resolving_signing_key" | "awaiting_confirmation" | "executing";
   request: PendingRequest;
 };
 
@@ -407,6 +491,20 @@ export type IrohaConnectProcessedFrame =
 const SESSION_APPROVAL_TTL_MS = 2 * 60_000;
 const REQUEST_APPROVAL_TTL_MS = 2 * 60_000;
 const EXACT_BOUNDARY_TOKEN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/u;
+const LOWER_HEX_ED25519_PUBLIC_KEY = /^[0-9a-f]{64}$/u;
+
+const errorMessage = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
+/** A failed lookup refuses the request; its cause stays inside the wallet. */
+const signingKeyUnavailable = (cause: unknown) =>
+  isOffchainSigningRefusal(cause)
+    ? cause
+    : new OffchainSigningRefusal(
+        "SIGNING_KEY_UNAVAILABLE",
+        "The wallet could not read this account's off-chain signing key.",
+        { cause },
+      );
 
 const normalizeText = (value: unknown, label: string, maximumBytes = 4_096) => {
   if (
@@ -457,7 +555,7 @@ const normalizeContext = (
     context.networkPrefix,
   );
   const networkId = normalizeText(context.networkId, "networkId", 128);
-  if (parseNetworkIdLiteral(networkId, "networkId") !== networkId) {
+  if (normalizeNetworkIdLiteral(networkId, "networkId") !== networkId) {
     throw new Error("networkId must be a canonical NetworkId literal.");
   }
   return {
@@ -678,6 +776,21 @@ export class IrohaConnectBoundary {
       );
       this.#requireGeneration(pending.generation);
       this.#requireContextKey(pending.contextKey);
+      let walletSigningPublicKeyHex: string | null = null;
+      if (pending.permissions?.methods.includes("sign_raw")) {
+        walletSigningPublicKeyHex =
+          await this.#dependencies.walletSigningPublicKey(verifiedContext);
+        if (
+          typeof walletSigningPublicKeyHex !== "string" ||
+          !LOWER_HEX_ED25519_PUBLIC_KEY.test(walletSigningPublicKeyHex)
+        ) {
+          throw new Error(
+            "The wallet off-chain signing key must be a 32-byte lowercase-hex Ed25519 public key.",
+          );
+        }
+        this.#requireGeneration(pending.generation);
+        this.#requireContextKey(pending.contextKey);
+      }
       const frame = encodeApproveConnectFrame(pending.sid, 1, {
         walletPublicKeyHex: pending.walletPublicKeyHex,
         accountId: verifiedContext.accountId,
@@ -694,6 +807,7 @@ export class IrohaConnectBoundary {
         appKey: pending.appKey,
         walletKey: pending.walletKey,
         permissions: copyConnectPermissions(pending.permissions),
+        walletSigningPublicKeyHex,
         nextAppSequence: 2,
         nextServerSequence: 1,
         nextWalletSequence: 2,
@@ -716,19 +830,14 @@ export class IrohaConnectBoundary {
     }
   }
 
-  processFrame(input: {
+  async processFrame(input: {
     sessionToken: string;
     frameBase64: string;
-  }): IrohaConnectProcessedFrame {
+  }): Promise<IrohaConnectProcessedFrame> {
     const session = this.#requireSession(input.sessionToken);
-    const frameBytes = decodeIrohaConnectFrameBase64(
-      input.frameBase64,
-      "execution_request",
+    const frame = decodeConnectFrame(
+      decodeIrohaConnectFrameBase64(input.frameBase64),
     );
-    if (frameBytes.length > IROHA_CONNECT_MAX_FRAME_BYTES) {
-      return this.#processExecutionRequestFrame(session, frameBytes);
-    }
-    const frame = decodeConnectFrame(frameBytes);
     if (frame.sid !== session.sid || frame.direction !== "app_to_wallet") {
       throw new Error(
         "IrohaConnect frame does not match the approved session.",
@@ -826,73 +935,26 @@ export class IrohaConnectBoundary {
         error: reason,
       };
     }
-    return this.#admitSigningRequest(session, envelope.payload, false);
-  }
-
-  /**
-   * The execution-request corridor: one authenticated `SignRequestTx` larger
-   * than the ordinary frame ceiling. Session, direction, sequence, the free
-   * request slot and the session's transaction-signing permission are checked
-   * before any decryption work; nothing about the session changes until the
-   * AEAD authenticates; and the decrypted transaction must review as exactly
-   * one native execution-proof instruction.
-   */
-  #processExecutionRequestFrame(
-    session: ActiveSession,
-    frameBytes: Uint8Array,
-  ): IrohaConnectProcessedFrame {
-    const frame = decodeConnectCiphertextFrame(frameBytes);
-    try {
-      if (
-        frame.sid !== session.sid ||
-        frame.direction !== "app_to_wallet" ||
-        frame.ciphertextDirection !== "app_to_wallet"
-      ) {
-        throw new Error(
-          "IrohaConnect execution-size frame does not match the approved session.",
-        );
+    if (envelope.payload.type === "sign_request_raw") {
+      // Reserved tags (a Torii canonical request) and tags the user cannot
+      // read exactly are never signed, whatever the session was granted.
+      try {
+        assertConnectRawDomainTagSignable(envelope.payload.domainTag);
+      } catch (error) {
+        const reason = errorMessage(error);
+        return {
+          kind: "response",
+          frameBase64: this.#encryptResult(session, {
+            type: "sign_result_err",
+            code: isOffchainSigningRefusal(error)
+              ? error.code
+              : "UNSUPPORTED_DOMAIN_TAG",
+            message: reason,
+          }),
+          error: reason,
+        };
       }
-      if (frame.seq !== session.nextAppSequence) {
-        throw new Error(
-          `IrohaConnect app sent sequence ${frame.seq}; expected ${session.nextAppSequence}.`,
-        );
-      }
-      if (session.requestSlot) {
-        throw new Error(
-          "An execution-size IrohaConnect request cannot arrive while another request awaits approval.",
-        );
-      }
-      assertConnectSigningPermission(session.permissions, {
-        type: "sign_request_tx",
-      });
-      const envelope = decryptConnectEnvelope(
-        session.appKey,
-        session.sid,
-        frame.direction,
-        frame.seq,
-        frame.aead,
-      );
-      session.nextAppSequence += 1;
-      if (envelope.payload.type !== "sign_request_tx") {
-        throw new Error(
-          "Execution-size IrohaConnect frames may carry only a transaction signing request.",
-        );
-      }
-      return this.#admitSigningRequest(session, envelope.payload, true);
-    } finally {
-      frame.aead.fill(0);
     }
-  }
-
-  #admitSigningRequest(
-    session: ActiveSession,
-    payload: Extract<
-      ConnectEnvelopePayload,
-      { type: "sign_request_raw" | "sign_request_tx" }
-    >,
-    executionRequest: boolean,
-  ): IrohaConnectProcessedFrame {
-    const envelope = { payload };
     const message =
       envelope.payload.type === "sign_request_raw"
         ? base64ToBytes(envelope.payload.bytesBase64)
@@ -912,30 +974,7 @@ export class IrohaConnectBoundary {
     let review: ConnectTransactionReview | null = null;
     if (envelope.payload.type === "sign_request_tx") {
       try {
-        const reviewed = this.#dependencies.reviewTransaction(
-          session.context,
-          Uint8Array.from(message),
-        );
-        if (
-          !isConnectTransactionReview(reviewed.review) ||
-          reviewed.review.authority !== session.context.accountId ||
-          reviewed.review.networkId !== session.context.networkId ||
-          bytesToHex(reviewed.payloadHash) !== reviewed.review.payloadHashHex ||
-          reviewed.review.payloadByteLength !== message.length
-        ) {
-          throw new Error(
-            "the review is not bound to this session's account, network and payload.",
-          );
-        }
-        if (
-          executionRequest &&
-          !isExecutionRequestTransactionReview(reviewed.review)
-        ) {
-          throw new Error(
-            "execution-size requests must contain exactly one reviewed native game settlement.",
-          );
-        }
-        review = reviewed.review;
+        review = this.#reviewTransaction(session.context, message).review;
       } catch (error) {
         message.fill(0);
         const reason = `The wallet refused this transaction: ${
@@ -962,19 +1001,72 @@ export class IrohaConnectBoundary {
         envelope.payload.type === "sign_request_raw"
           ? envelope.payload.domainTag
           : null,
-      message: Uint8Array.from(message),
+      message,
       review,
       reviewDigestHex: review
         ? connectTransactionReviewDigestHex(review)
         : null,
-      executionRequest,
+      signingKey: null,
       expiresAtMs: this.#dependencies.now() + REQUEST_APPROVAL_TTL_MS,
     };
-    message.fill(0);
-    session.requestSlot = {
-      phase: "awaiting_confirmation",
+    const slot: ActiveRequestSlot = {
+      phase:
+        request.requestType === "sign_request_raw"
+          ? "resolving_signing_key"
+          : "awaiting_confirmation",
       request,
     };
+    session.requestSlot = slot;
+    if (request.requestType === "sign_request_raw") {
+      // A raw request is answered only by the account's registered off-chain
+      // signing key. Read committed state before asking the user: an account
+      // without that key, or with another wallet's key, is refused unprompted.
+      let refusal: OffchainSigningRefusal | null = null;
+      try {
+        const verifiedContext = normalizeContext(
+          await this.#dependencies.assertContext(session.context),
+        );
+        this.#requireSessionMatches(session);
+        if (contextKey(verifiedContext) !== session.contextKey) {
+          throw new Error(
+            "The active wallet context changed before the signing-key lookup.",
+          );
+        }
+        request.signingKey = await this.#resolveRegisteredSigningKey(
+          session,
+          verifiedContext,
+        );
+      } catch (error) {
+        refusal = signingKeyUnavailable(error);
+      }
+      if (
+        this.#sessions.get(session.sessionToken) !== session ||
+        this.#currentContextKey !== session.contextKey ||
+        session.requestSlot !== slot
+      ) {
+        // The session closed while committed state was read: nothing to answer.
+        request.message.fill(0);
+        return { kind: "ignored" };
+      }
+      if (refusal) {
+        this.#finishRequest(session, request);
+        const detail =
+          refusal.cause === undefined
+            ? ""
+            : ` (${errorMessage(refusal.cause)})`;
+        return {
+          kind: "response",
+          frameBase64: this.#encryptResult(session, {
+            type: "sign_result_err",
+            code: refusal.code,
+            message: refusal.message,
+          }),
+          error: `${refusal.message}${detail}`,
+        };
+      }
+      request.expiresAtMs = this.#dependencies.now() + REQUEST_APPROVAL_TTL_MS;
+      slot.phase = "awaiting_confirmation";
+    }
     return {
       kind: "request",
       requestToken,
@@ -1045,39 +1137,55 @@ export class IrohaConnectBoundary {
           "The active wallet context changed before IrohaConnect signing.",
         );
       }
-      let signingMessage = Uint8Array.from(request.message);
+      let signature: ConnectWalletSignature;
       if (request.requestType === "sign_request_tx") {
-        // Re-derive the complete review from the exact bytes under the
-        // re-verified context. Every displayed field, the network, the paired
-        // account and the payload hash must be exactly what the user approved.
-        const reviewed = this.#dependencies.reviewTransaction(
+        const reviewed = this.#reviewTransaction(
           verifiedContext,
-          Uint8Array.from(request.message),
+          request.message,
         );
         if (
           !request.review ||
-          !request.reviewDigestHex ||
-          !isConnectTransactionReview(reviewed.review) ||
-          connectTransactionReviewDigestHex(reviewed.review) !==
-            request.reviewDigestHex ||
           connectTransactionReviewDigestHex(request.review) !==
             request.reviewDigestHex ||
-          reviewed.review.payloadHashHex !== request.review.payloadHashHex ||
-          bytesToHex(reviewed.payloadHash) !== request.review.payloadHashHex ||
-          reviewed.review.authority !== verifiedContext.accountId ||
-          reviewed.review.networkId !== verifiedContext.networkId ||
-          (request.executionRequest &&
-            !isExecutionRequestTransactionReview(reviewed.review))
+          connectTransactionReviewDigestHex(reviewed.review) !==
+            request.reviewDigestHex
         ) {
-          throw new Error(
-            "The transaction review changed after it was approved.",
+          throw new Error("The transaction review changed after approval.");
+        }
+        signature = copySignature(
+          await this.#dependencies.sign(
+            verifiedContext,
+            Uint8Array.from(reviewed.payloadHash),
+          ),
+        );
+      } else {
+        // The key may have been rotated or revoked while the user decided.
+        // Sign, with the wallet's off-chain signing key over the off-chain
+        // envelope, only while committed state still holds exactly the
+        // record read before the prompt: same key and same generation.
+        const signingKey = await this.#resolveRegisteredSigningKey(
+          session,
+          verifiedContext,
+        );
+        this.#requireSessionMatches(session);
+        if (
+          !request.signingKey ||
+          signingKey.publicKeyHex !== request.signingKey.publicKeyHex ||
+          signingKey.generation !== request.signingKey.generation
+        ) {
+          throw new OffchainSigningRefusal(
+            "SIGNING_KEY_CHANGED",
+            "This account's registered off-chain signing key changed while the request awaited approval.",
           );
         }
-        signingMessage = Uint8Array.from(reviewed.payloadHash);
+        signature = copySignature(
+          await this.#dependencies.signRaw(verifiedContext, {
+            domainTag: request.domainTag ?? "",
+            bytes: Uint8Array.from(request.message),
+            signingKey,
+          }),
+        );
       }
-      const signature = copySignature(
-        await this.#dependencies.sign(verifiedContext, signingMessage),
-      );
       this.#requireSessionMatches(session);
       return {
         frameBase64: this.#encryptResult(session, {
@@ -1088,12 +1196,11 @@ export class IrohaConnectBoundary {
       };
     } catch (error) {
       this.#requireSessionMatches(session);
-      const reason = error instanceof Error ? error.message : String(error);
       return {
         frameBase64: this.#encryptResult(session, {
           type: "sign_result_err",
-          code: "SIGNING_FAILED",
-          message: reason,
+          code: isOffchainSigningRefusal(error) ? error.code : "SIGNING_FAILED",
+          message: errorMessage(error),
         }),
         signed: false,
       };
@@ -1135,6 +1242,71 @@ export class IrohaConnectBoundary {
     }
     session.appKey.fill(0);
     session.walletKey.fill(0);
+  }
+
+  /**
+   * The account's registered off-chain signing key, only when it is this
+   * wallet's signing key. Every other outcome is a stable refusal.
+   * `verifiedContext` must come from `assertContext` immediately before.
+   */
+  async #resolveRegisteredSigningKey(
+    session: ActiveSession,
+    verifiedContext: IrohaConnectWalletContext,
+  ): Promise<RegisteredAccountSigningKey> {
+    let registered: RegisteredAccountSigningKey | null;
+    try {
+      const resolved = await this.#dependencies.resolveAccountSigningKey({
+        ...verifiedContext,
+      });
+      registered =
+        resolved === null
+          ? null
+          : normalizeRegisteredAccountSigningKey(resolved);
+    } catch (error) {
+      throw signingKeyUnavailable(error);
+    }
+    if (registered === null) {
+      throw new OffchainSigningRefusal(
+        "SIGNING_KEY_REQUIRED",
+        "This account has no registered off-chain signing key, so the wallet cannot sign raw requests for it.",
+      );
+    }
+    if (
+      session.walletSigningPublicKeyHex === null ||
+      registered.publicKeyHex !== session.walletSigningPublicKeyHex
+    ) {
+      throw new OffchainSigningRefusal(
+        "SIGNING_KEY_MISMATCH",
+        "This account's registered off-chain signing key is not this wallet's signing key.",
+      );
+    }
+    return registered;
+  }
+
+  #reviewTransaction(context: IrohaConnectWalletContext, payload: Uint8Array) {
+    const result = this.#dependencies.reviewTransaction(
+      context,
+      Uint8Array.from(payload),
+    );
+    const { review } = result;
+    if (
+      !isConnectTransactionReview(review) ||
+      review.networkId !== context.networkId ||
+      review.authority !== context.accountId ||
+      review.payloadByteLength !== payload.length ||
+      review.payloadHashHex !== bytesToHex(result.payloadHash)
+    ) {
+      throw new Error("The SDK review does not match the session and payload.");
+    }
+    const unsupported = review.instructions.find(
+      (item) => item.kind === "unknown" || item.kind === "undecoded",
+    );
+    if (unsupported) {
+      throw new Error(
+        `The SDK cannot review instruction ${unsupported.index} (${unsupported.title}) for signing.`,
+      );
+    }
+    return result;
   }
 
   #beginRequestExecution(input: {

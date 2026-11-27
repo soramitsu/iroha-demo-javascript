@@ -7,6 +7,7 @@ type MediaPermissionDetails = {
   mediaTypes?: Array<"video" | "audio">;
   requestingUrl?: string;
   securityOrigin?: string;
+  embeddingOrigin?: string;
 };
 
 type MediaPermissionInput = {
@@ -102,19 +103,11 @@ const isTrustedAppOrigin = (
     return false;
   }
   try {
-    const parsed = new URL(value);
     const trusted = new URL(rendererUrl);
+    if (trusted.username || trusted.password) return false;
     const trustedOrigin = `${trusted.protocol}//${trusted.host}`;
-    return (
-      !parsed.username &&
-      !parsed.password &&
-      !trusted.username &&
-      !trusted.password &&
-      parsed.protocol === trusted.protocol &&
-      parsed.hostname === trusted.hostname &&
-      parsed.port === trusted.port &&
-      value === trustedOrigin
-    );
+    // Electron supplies a serialized origin or its root URL, depending on the callback.
+    return value === trustedOrigin || value === `${trustedOrigin}/`;
   } catch {
     return false;
   }
@@ -148,9 +141,11 @@ const hasTrustedPermissionProvenance = (
   ) {
     return false;
   }
-  const suppliedOrigins = [details.securityOrigin, requestingOrigin].filter(
-    (value) => value !== undefined,
-  );
+  const suppliedOrigins = [
+    details.securityOrigin,
+    details.embeddingOrigin,
+    requestingOrigin,
+  ].filter((value) => value !== undefined);
   return suppliedOrigins.every(
     (candidate) =>
       typeof candidate === "string" &&

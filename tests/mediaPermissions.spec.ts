@@ -82,6 +82,34 @@ describe("Electron media permissions", () => {
     }
   });
 
+  it("accepts the root URLs Electron 44 sends for a main-frame media check", () => {
+    const request = {
+      permission: "media",
+      rendererUrl: "iroha-app://renderer/index.html",
+      requestingOrigin: "iroha-app://renderer/",
+      details: {
+        isMainFrame: true,
+        mediaType: "video" as const,
+        requestingUrl: "iroha-app://renderer/index.html#/kaigi",
+        securityOrigin: "iroha-app://renderer/",
+        embeddingOrigin: "iroha-app://renderer/",
+      },
+    };
+    expect(shouldGrantMediaPermission(request)).toBe(true);
+    for (const origin of [
+      "iroha-app://renderer/other",
+      "iroha-app://renderer/?x",
+      "iroha-app://other/",
+    ]) {
+      expect(
+        shouldGrantMediaPermission({
+          ...request,
+          details: { ...request.details, embeddingOrigin: origin },
+        }),
+      ).toBe(false);
+    }
+  });
+
   it("denies conflicting permission provenance instead of accepting one favorable origin", () => {
     expect(
       shouldGrantMediaPermission({

@@ -1,7 +1,7 @@
 export type EndpointIdentityStatus =
   | "matched"
   | "mismatched"
-  | "changed"
+  | "blocked"
   | "conflicting"
   | "unverified"
   | "unreachable";
@@ -10,14 +10,12 @@ export type EndpointAccessMode = "read-write" | "read-only" | "offline";
 
 export type EndpointFeature =
   | "accountRegistration"
-  | "accountOnboarding"
   | "assetTransfers"
-  | "faucetClaim"
   | "kaigiMeetings"
   | "governanceWrites"
   | "stakingWrites"
   | "subscriptionWrites"
-  | "soraCloudHfSharedLease"
+  | "soraCloudLeases"
   | "vpnSessions"
   | "irohaConnectSessions";
 
@@ -34,47 +32,23 @@ export type EndpointFeatureMap = Record<
 >;
 
 export type EndpointIdentityEvidenceSource =
-  | "account-capabilities"
-  | "genesis-block";
+  | "account-capabilities-v1"
+  | "governance-capabilities-v1"
+  | "blocked-deployment-fingerprint";
 
 export interface EndpointNetworkContext {
   toriiUrl: string;
   chainId: string;
+  networkId: string;
   networkPrefix: number;
+  accountId?: string;
 }
 
 export interface EndpointChainIdentity {
-  /**
-   * Wallet profile label. Current Torii does not publish a chain ID, so an
-   * observed identity carries the configured label unchanged.
-   */
-  chainId: string;
-  networkPrefix: number;
-  /** Canonical checksummed `NetworkId` literal (the genesis block hash). */
+  chainId?: string;
   networkId?: string;
-  /** Lowercase hex of the genesis hash bytes committed by `networkId`. */
-  genesisHash?: string;
-}
-
-export type EndpointNetworkIdentityState =
-  | "pinned-now"
-  | "matches-pin"
-  | "changed"
-  | "unpinned";
-
-export interface EndpointNetworkIdentityPinView {
-  networkId: string;
   networkPrefix: number;
-  confirmedAtMs: number;
-  confirmation: "first-use" | "user-confirmed" | "testnet-current";
-}
-
-export interface EndpointNetworkIdentity {
-  state: EndpointNetworkIdentityState;
-  /** Trusted identity, automatically refreshed for the official TAIRA testnet. */
-  pinned: EndpointNetworkIdentityPinView | null;
-  /** Identity both public sources currently agree on. */
-  observedNetworkId: string | null;
+  genesisHash?: string;
 }
 
 export interface EndpointIdentityEvidence {
@@ -85,9 +59,10 @@ export interface EndpointIdentityEvidence {
 
 export interface EndpointDiagnostic {
   code:
+    | "endpoint_read_only"
     | "endpoint_identity_matched"
     | "endpoint_identity_mismatch"
-    | "endpoint_identity_changed"
+    | "endpoint_deployment_blocked"
     | "endpoint_identity_conflict"
     | "endpoint_identity_unverified"
     | "endpoint_unreachable";
@@ -103,7 +78,6 @@ export interface EndpointInspection {
   accessMode: EndpointAccessMode;
   checkedAtMs: number;
   evidence: EndpointIdentityEvidence[];
-  networkIdentity: EndpointNetworkIdentity;
   features: EndpointFeatureMap;
   diagnostic: EndpointDiagnostic;
 }

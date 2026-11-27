@@ -4,104 +4,69 @@ import {
   detectPreferredLocale,
   getLocaleDirection,
   isSupportedLocale,
+  loadLocaleMessages,
   type SupportedLocale,
-} from "@/i18n/messages";
-import { parseJsonWithoutDuplicateObjectKeys } from "@/utils/json";
+} from "@/i18n/runtimeMessages";
 
-export const LOCALE_STORAGE_KEY = "iroha-demo:locale";
-export const LOCALE_SCHEMA = "iroha-demo-locale";
-export const LOCALE_VERSION = 1 as const;
-
-const MAX_PERSISTED_LOCALE_LENGTH = 1_024;
-
-type PersistedLocale = {
-  schema: typeof LOCALE_SCHEMA;
-  version: typeof LOCALE_VERSION;
-  locale: SupportedLocale;
-};
-
-const parsePersistedLocale = (raw: string): PersistedLocale => {
-  if (raw.length > MAX_PERSISTED_LOCALE_LENGTH) {
-    throw new TypeError("Saved locale exceeds the supported size.");
-  }
-  const value = parseJsonWithoutDuplicateObjectKeys(raw, "Saved locale");
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("Saved locale must be an object.");
-  }
-  const keys = Object.keys(value).sort();
-  if (
-    keys.length !== 3 ||
-    keys[0] !== "locale" ||
-    keys[1] !== "schema" ||
-    keys[2] !== "version"
-  ) {
-    throw new TypeError("Saved locale contains missing or unknown fields.");
-  }
-  const payload = value as Record<string, unknown>;
-  if (
-    payload.schema !== LOCALE_SCHEMA ||
-    payload.version !== LOCALE_VERSION ||
-    typeof payload.locale !== "string" ||
-    !isSupportedLocale(payload.locale)
-  ) {
-    throw new TypeError(
-      "Saved locale schema, version, or value is unsupported.",
-    );
-  }
-  return {
-    schema: LOCALE_SCHEMA,
-    version: LOCALE_VERSION,
-    locale: payload.locale,
-  };
-};
-
-const readPersistedLocale = (): SupportedLocale | null => {
-  const raw = localStorage.getItem(LOCALE_STORAGE_KEY);
-  if (raw === null) {
-    return null;
-  }
-  try {
-    return parsePersistedLocale(raw).locale;
-  } catch {
-    localStorage.removeItem(LOCALE_STORAGE_KEY);
-    return null;
-  }
-};
-
-const persistLocale = (locale: SupportedLocale) => {
-  localStorage.setItem(
-    LOCALE_STORAGE_KEY,
-    JSON.stringify({
-      schema: LOCALE_SCHEMA,
-      version: LOCALE_VERSION,
-      locale,
-    } satisfies PersistedLocale),
-  );
-};
+const LOCALE_KEY = "iroha-demo:locale";
 
 const pickInitialLocale = (): SupportedLocale => {
-  return readPersistedLocale() ?? detectPreferredLocale();
+  const saved = localStorage.getItem(LOCALE_KEY);
+  if (saved && isSupportedLocale(saved)) {
+    return saved;
+  }
+  return detectPreferredLocale();
 };
 
 export const useLocaleStore = defineStore("locale", {
   state: () => ({
     current: pickInitialLocale(),
+    hydrated: false,
+    loading: false,
+    error: "",
+    requestGeneration: 0,
   }),
   actions: {
-    setLocale(locale: SupportedLocale) {
-      if (!isSupportedLocale(locale)) {
-        throw new TypeError("Unsupported locale.");
+    async setLocale(locale: SupportedLocale) {
+      const generation = this.requestGeneration + 1;
+      this.requestGeneration = generation;
+      this.loading = true;
+      this.error = "";
+      try {
+        await loadLocaleMessages(locale);
+      } catch (error) {
+        if (generation === this.requestGeneration) {
+          this.error =
+            error instanceof Error
+              ? error.message
+              : "Unable to load the selected language.";
+        }
+        return false;
+      } finally {
+        if (generation === this.requestGeneration) {
+          this.loading = false;
+        }
+      }
+      if (generation !== this.requestGeneration) {
+        return false;
       }
       this.current = locale;
-      persistLocale(locale);
+      localStorage.setItem(LOCALE_KEY, locale);
       document.documentElement.setAttribute("lang", locale);
       document.documentElement.setAttribute("dir", getLocaleDirection(locale));
+      return true;
     },
-    hydrate() {
-      this.setLocale(
-        readPersistedLocale() ??
-          (isSupportedLocale(this.current) ? this.current : DEFAULT_LOCALE),
-      );
+    async hydrate() {
+      const saved = localStorage.getItem(LOCALE_KEY);
+      const requested =
+        saved && isSupportedLocale(saved)
+          ? saved
+          : this.current || DEFAULT_LOCALE;
+      const loaded = await this.setLocale(requested);
+      if (!loaded && requested !== DEFAULT_LOCALE) {
+        await this.setLocale(DEFAULT_LOCALE);
+      }
+      this.hydrated = true;
     },
   },
 });

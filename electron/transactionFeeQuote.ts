@@ -1,27 +1,13 @@
-import { NetworkId } from "@iroha/iroha-js/canonical-request";
-import type { FeeQuoteResponse } from "@iroha/iroha-js";
-import type { TransactionFeeQuoteView } from "../src/utils/transactionFee";
+import { buildTransactionPayload } from "@iroha/iroha-js";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
-import { buildFirstReleaseAuthorityTransactionDraft } from "./firstReleaseTransaction";
+import { parseNetworkId } from "../src/utils/networkId";
 
 type Instruction = Record<string, unknown>;
 type InstructionFactory = (authority: string) => Instruction;
 
-export const transactionFeeQuoteView = (
-  quote: FeeQuoteResponse,
-): TransactionFeeQuoteView => ({
-  payer: quote.intent.payer,
-  components: quote.components.map((component) => ({
-    kind: component.kind.kind,
-    assetDefinitionId: component.asset_definition_id,
-    maxAmount: component.max_amount,
-  })),
-  nextBlockHeight: String(quote.observation.next_block_height),
-});
-
 export const resolveCanonicalInstructionWireInput = (input: {
   authorityAccountId: string;
-  networkPrefix: number;
+  networkPrefix?: number;
   instruction: Instruction | InstructionFactory;
 }) => {
   const authority = normalizeCanonicalAccountIdLiteral(
@@ -39,9 +25,9 @@ export const resolveCanonicalInstructionWireInput = (input: {
 };
 
 export const buildCanonicalInstructionFeeQuoteRequest = (input: {
-  networkId: NetworkId;
+  networkId: string;
   authority: string;
-  networkPrefix: number;
+  networkPrefix?: number;
   instructions: object[];
   privateKey: Buffer;
   metadata?: Record<string, unknown>;
@@ -54,11 +40,11 @@ export const buildCanonicalInstructionFeeQuoteRequest = (input: {
     "authority",
     input.networkPrefix,
   );
-  const draft = buildFirstReleaseAuthorityTransactionDraft({
-    networkId: input.networkId,
-    networkPrefix: input.networkPrefix,
+  const payload = buildTransactionPayload({
+    networkId: parseNetworkId(input.networkId, "networkId"),
     authority,
     instructions: input.instructions,
+    feePayment: { payer: "authority", chargeLimits: [] },
     metadata: input.metadata,
     creationTimeMs: input.creationTimeMs,
     ttlMs: input.ttlMs,
@@ -66,8 +52,7 @@ export const buildCanonicalInstructionFeeQuoteRequest = (input: {
   });
   return {
     authority,
-    draft,
-    payload: draft.payload,
+    payload,
     canonicalAuth: {
       accountId: authority,
       privateKey: input.privateKey,

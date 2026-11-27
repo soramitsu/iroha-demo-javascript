@@ -4,6 +4,7 @@ import { blake2b } from "@noble/hashes/blake2b";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { NetworkId } from "@iroha/iroha-js/connect-browser";
+const NETWORK_ID_BYTE_LENGTH = 32;
 
 export type ConnectDirection = "app_to_wallet" | "wallet_to_app";
 
@@ -12,36 +13,6 @@ export type ConnectDirection = "app_to_wallet" | "wallet_to_app";
 // controlled WebSocket, base64, Norito, and approval-dialog work in both the
 // renderer and preload.
 export const IROHA_CONNECT_MAX_FRAME_BYTES = 512 * 1024;
-
-/**
- * Exceptional corridor for one `SignRequestTx` whose canonical transaction
- * carries a single native execution-proof instruction (the SORA Cars game
- * settlement). The transaction bound is the SDK's
- * `EXECUTION_PROOF_MAX_ENVELOPE_BYTES_V1`; Torii's wallet egress adds a fixed
- * 472-byte frame around it (element-framed 288-byte session ID, direction,
- * sequence, ciphertext framing, envelope header and Poly1305 tag). Frames in
- * this corridor are admitted only inside an approved session that may sign
- * transactions, with no request in flight, at the next app sequence, and only
- * after AEAD authentication do their contents reach the transaction review.
- */
-export const IROHA_CONNECT_MAX_EXECUTION_TRANSACTION_BYTES = 4 * 1024 * 1024;
-export const IROHA_CONNECT_SIGN_REQUEST_TX_FRAME_OVERHEAD_BYTES = 472;
-export const IROHA_CONNECT_MAX_EXECUTION_REQUEST_FRAME_BYTES =
-  IROHA_CONNECT_MAX_EXECUTION_TRANSACTION_BYTES +
-  IROHA_CONNECT_SIGN_REQUEST_TX_FRAME_OVERHEAD_BYTES;
-
-/** Which ceiling a relay frame reader enforces. */
-export type IrohaConnectFrameLimit = "ordinary" | "execution_request";
-
-export const irohaConnectFrameLimitBytes = (
-  limit: IrohaConnectFrameLimit,
-): number => {
-  if (limit === "ordinary") return IROHA_CONNECT_MAX_FRAME_BYTES;
-  if (limit === "execution_request") {
-    return IROHA_CONNECT_MAX_EXECUTION_REQUEST_FRAME_BYTES;
-  }
-  throw new Error("IrohaConnect frame limit is invalid.");
-};
 
 export interface ConnectPermissions {
   methods: string[];
@@ -224,7 +195,11 @@ export const assertConnectSigningPermission = (
 };
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// Exact UTF-8 only: malformed bytes are an error, and a leading byte-order
+// mark stays in the string (`ignoreBOM` keeps it) instead of being stripped.
+// A decoded Connect string therefore re-encodes to the bytes on the wire, so
+// a domain tag or account cannot be checked and signed as another spelling.
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const APPROVE_DOMAIN = encoder.encode("iroha-connect|approve|v1");
 const RELAY_AUTH_DOMAIN = encoder.encode("iroha-connect|relay-auth|v1");
 const SALT_PREFIX = encoder.encode("iroha-connect|salt|");
@@ -383,20 +358,15 @@ export const hexToBytes = (hex: string) => {
 };
 
 // `String.fromCharCode` takes its arguments on the stack, so large inputs are
-// converted in bounded chunks; per-byte string concatenation is quadratic in
-// practice for multi-megabyte execution-proof requests.
+// converted in bounded chunks.
 const BINARY_STRING_CHUNK = 0x8000;
 
 export const bytesToBase64 = (bytes: Uint8Array) => {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += BINARY_STRING_CHUNK) {
     chunks.push(
-      String.fromCharCode.apply(
-        null,
-        bytes.subarray(
-          offset,
-          offset + BINARY_STRING_CHUNK,
-        ) as unknown as number[],
+      String.fromCharCode(
+        ...bytes.subarray(offset, offset + BINARY_STRING_CHUNK),
       ),
     );
   }
@@ -431,33 +401,30 @@ export const base64ToBytes = (value: string) => {
 
 export const requireBoundedIrohaConnectFrame = (
   bytes: Uint8Array,
-  limit: IrohaConnectFrameLimit = "ordinary",
 ): Uint8Array => {
-  const maximum = irohaConnectFrameLimitBytes(limit);
-  if (bytes.byteLength < 1 || bytes.byteLength > maximum) {
+  if (
+    bytes.byteLength < 1 ||
+    bytes.byteLength > IROHA_CONNECT_MAX_FRAME_BYTES
+  ) {
     throw new Error(
-      `IrohaConnect relay frames must contain 1..${maximum} bytes.`,
+      `IrohaConnect relay frames must contain 1..${IROHA_CONNECT_MAX_FRAME_BYTES} bytes.`,
     );
   }
   return bytes;
 };
 
-export const decodeIrohaConnectFrameBase64 = (
-  value: unknown,
-  limit: IrohaConnectFrameLimit = "ordinary",
-): Uint8Array => {
-  const maximum = irohaConnectFrameLimitBytes(limit);
+export const decodeIrohaConnectFrameBase64 = (value: unknown): Uint8Array => {
   if (
     typeof value !== "string" ||
     value.length < 4 ||
-    value.length > Math.ceil(maximum / 3) * 4 ||
+    value.length > Math.ceil(IROHA_CONNECT_MAX_FRAME_BYTES / 3) * 4 ||
     value.trim() !== value
   ) {
     throw new Error("IrohaConnect frame base64 is invalid or oversized.");
   }
   let bytes: Uint8Array;
   try {
-    bytes = requireBoundedIrohaConnectFrame(base64ToBytes(value), limit);
+    bytes = requireBoundedIrohaConnectFrame(base64ToBytes(value));
   } catch (error) {
     throw new Error("IrohaConnect frame base64 is invalid or oversized.", {
       cause: error,
@@ -471,9 +438,7 @@ export const decodeIrohaConnectFrameBase64 = (
 
 export const readIrohaConnectRelayFrame = async (
   data: unknown,
-  limit: IrohaConnectFrameLimit = "ordinary",
 ): Promise<Uint8Array> => {
-  const maximum = irohaConnectFrameLimitBytes(limit);
   let bytes: Uint8Array;
   if (data instanceof Uint8Array) {
     bytes = data;
@@ -482,55 +447,19 @@ export const readIrohaConnectRelayFrame = async (
   } else if (ArrayBuffer.isView(data)) {
     bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   } else if (typeof Blob !== "undefined" && data instanceof Blob) {
-    if (data.size < 1 || data.size > maximum) {
+    if (data.size < 1 || data.size > IROHA_CONNECT_MAX_FRAME_BYTES) {
       throw new Error(
-        `IrohaConnect relay frames must contain 1..${maximum} bytes.`,
+        `IrohaConnect relay frames must contain 1..${IROHA_CONNECT_MAX_FRAME_BYTES} bytes.`,
       );
     }
     bytes = new Uint8Array(await data.arrayBuffer());
   } else {
     throw new Error("IrohaConnect relay returned a non-binary frame.");
   }
-  return requireBoundedIrohaConnectFrame(bytes, limit);
+  return requireBoundedIrohaConnectFrame(bytes);
 };
 
-/**
- * Renderer admission for a frame received inside an IrohaConnect session.
- *
- * Every frame keeps the ordinary ceiling unless the session is approved and no
- * signing request is awaiting the user. Only then may one frame use the
- * execution-request corridor, and it must structurally be an app-to-wallet
- * ciphertext frame for this exact session. Preload repeats every check, binds
- * the sequence and permissions, and authenticates the ciphertext before any
- * of its contents are reviewed.
- */
-export const readIrohaConnectSessionRelayFrame = async (
-  data: unknown,
-  admission: { sid: string; approved: boolean; requestPending: boolean },
-): Promise<Uint8Array> => {
-  const corridorOpen = admission.approved && !admission.requestPending;
-  const bytes = await readIrohaConnectRelayFrame(
-    data,
-    corridorOpen ? "execution_request" : "ordinary",
-  );
-  if (bytes.length > IROHA_CONNECT_MAX_FRAME_BYTES) {
-    const frame = decodeConnectCiphertextFrame(bytes);
-    if (
-      frame.sid !== admission.sid ||
-      frame.direction !== "app_to_wallet" ||
-      frame.ciphertextDirection !== "app_to_wallet"
-    ) {
-      throw new Error(
-        "An execution-size IrohaConnect frame must be app-to-wallet ciphertext for the approved session.",
-      );
-    }
-  }
-  return bytes;
-};
-
-// The reflected CRC-64/XZ table is split into 32-bit halves so the per-byte
-// loop runs on plain numbers; BigInt arithmetic per byte takes seconds on a
-// multi-megabyte execution-proof envelope.
+// Keep the per-byte CRC calculation in unsigned 32-bit halves.
 const CRC64_XZ_TABLES = (() => {
   const low = new Uint32Array(256);
   const high = new Uint32Array(256);
@@ -1043,7 +972,13 @@ const decodeFixedBytes = (
 const decodeStringPayload = (bytes: Uint8Array, label: string) => {
   const cursor = createCursor(bytes);
   const length = readU64(cursor, `${label} string length`);
-  const value = decoder.decode(readBytes(cursor, length, label));
+  const stringBytes = readBytes(cursor, length, label);
+  let value: string;
+  try {
+    value = decoder.decode(stringBytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8`);
+  }
   ensureExact(cursor, label);
   return value;
 };
@@ -1075,7 +1010,6 @@ const decodeByteVecPayload = (bytes: Uint8Array, label: string) => {
   const count = readU64(cursor, `${label} count`);
   const payload = readBytes(cursor, count, label);
   ensureExact(cursor, label);
-  // `readBytes` already returns an owned copy.
   return payload;
 };
 
@@ -1264,7 +1198,7 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   const constraintsCursor = createCursor(constraintsPayload);
   const networkIdBytes = requireByteLength(
     readField(constraintsCursor, "open.constraints.network_id"),
-    NetworkId.BYTE_LENGTH,
+    NETWORK_ID_BYTE_LENGTH,
     "open.constraints.network_id",
   );
   let networkId: string;
@@ -1822,7 +1756,7 @@ export const encodeCiphertextConnectFrame = (input: {
   ]);
 };
 
-const parseConnectFrame = (bytes: Uint8Array) => {
+export const decodeConnectFrame = (bytes: Uint8Array): ConnectFrameSummary => {
   const cursor = createCursor(bytes);
   const sidBytes = decodeFixedBytes(
     readField(cursor, "frame.sid"),
@@ -1842,75 +1776,6 @@ const parseConnectFrame = (bytes: Uint8Array) => {
   const kindBodyLength = readU64(kindCursor, "frame.kind.length");
   const kindBody = readBytes(kindCursor, kindBodyLength, "frame.kind.body");
   ensureExact(kindCursor, "frame.kind");
-  return { sidBytes, direction, seq, kindTag, kindBody };
-};
-
-export interface ConnectCiphertextFrame {
-  sid: string;
-  direction: ConnectDirection;
-  seq: number;
-  ciphertextDirection: ConnectDirection;
-  /** Exact AEAD bytes (ciphertext plus Poly1305 tag), never hex-expanded. */
-  aead: Uint8Array;
-}
-
-const decodeCiphertextKindBody = (kindBody: Uint8Array) => {
-  const cipherCursor = createCursor(kindBody);
-  const ciphertextDirection = decodeDirectionPayload(
-    readField(cipherCursor, "ciphertext.dir"),
-  );
-  const aead = decodeByteVecPayload(
-    readField(cipherCursor, "ciphertext.aead"),
-    "ciphertext.aead",
-  );
-  ensureExact(cipherCursor, "ciphertext");
-  return { ciphertextDirection, aead };
-};
-
-/** Strictly decode one ciphertext frame, keeping the AEAD as bytes. */
-export const decodeConnectCiphertextFrame = (
-  bytes: Uint8Array,
-): ConnectCiphertextFrame => {
-  const parsed = parseConnectFrame(bytes);
-  if (parsed.kindTag !== 1) {
-    throw new Error("IrohaConnect frame is not a ciphertext frame.");
-  }
-  const { ciphertextDirection, aead } = decodeCiphertextKindBody(
-    parsed.kindBody,
-  );
-  return {
-    sid: bytesToBase64Url(parsed.sidBytes),
-    direction: parsed.direction,
-    seq: parsed.seq,
-    ciphertextDirection,
-    aead,
-  };
-};
-
-/** The routing fields a relay reader needs before handing a frame to preload. */
-export type ConnectFrameRoutingSummary = Pick<
-  ConnectFrameSummary,
-  "sid" | "direction" | "seq" | "kind" | "control"
->;
-
-/** Routing summary of a ciphertext frame without hex-expanding its AEAD. */
-export const decodeConnectCiphertextFrameSummary = (
-  bytes: Uint8Array,
-): ConnectFrameRoutingSummary => {
-  const frame = decodeConnectCiphertextFrame(bytes);
-  frame.aead.fill(0);
-  return {
-    sid: frame.sid,
-    direction: frame.direction,
-    seq: frame.seq,
-    kind: "ciphertext",
-    control: null,
-  };
-};
-
-export const decodeConnectFrame = (bytes: Uint8Array): ConnectFrameSummary => {
-  const { sidBytes, direction, seq, kindTag, kindBody } =
-    parseConnectFrame(bytes);
 
   if (kindTag === 0) {
     return {
@@ -1928,7 +1793,15 @@ export const decodeConnectFrame = (bytes: Uint8Array): ConnectFrameSummary => {
     throw new Error(`unsupported Connect frame kind tag: ${kindTag}`);
   }
 
-  const { ciphertextDirection, aead } = decodeCiphertextKindBody(kindBody);
+  const cipherCursor = createCursor(kindBody);
+  const cipherDirection = decodeDirectionPayload(
+    readField(cipherCursor, "ciphertext.dir"),
+  );
+  const aead = decodeByteVecPayload(
+    readField(cipherCursor, "ciphertext.aead"),
+    "ciphertext.aead",
+  );
+  ensureExact(cipherCursor, "ciphertext");
   return {
     sid: bytesToBase64Url(sidBytes),
     sidHex: bytesToHex(sidBytes),
@@ -1937,7 +1810,7 @@ export const decodeConnectFrame = (bytes: Uint8Array): ConnectFrameSummary => {
     kind: "ciphertext",
     control: null,
     ciphertext: {
-      direction: ciphertextDirection,
+      direction: cipherDirection,
       aeadHex: bytesToHex(aead),
       aeadLength: aead.length,
     },

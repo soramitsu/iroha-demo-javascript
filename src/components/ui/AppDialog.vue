@@ -23,7 +23,7 @@
             v-if="showClose"
             type="button"
             class="ui-dialog-close"
-            :aria-label="closeLabel"
+            :aria-label="closeLabel || title"
             :disabled="busy"
             @click="requestClose"
           >
@@ -60,7 +60,7 @@ const props = withDefaults(
   {
     description: "",
     eyebrow: "",
-    closeLabel: "Close",
+    closeLabel: "",
     showClose: true,
     closeOnBackdrop: true,
     busy: false,

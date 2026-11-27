@@ -7,12 +7,15 @@ import {
   readFileSync,
   readdirSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
-  REVIEWED_IROHA_COMMIT,
-  verifyInstalledReleaseDependencies,
-} from "./iroha-js-release-source.mjs";
-import { resolveNativeBuildRequirement } from "./postinstallNativeCheck.mjs";
+  resolveCurrentIrohaSdkRoot,
+  resolveIrohaSourceGitRevision,
+} from "./iroha-sdk-current.mjs";
+import {
+  resolveNativeBuildRequirement,
+  resolveNativeProvenanceRequirement,
+} from "./postinstallNativeCheck.mjs";
 
 const DEFAULT_PACKET_TUNNEL_BUNDLE_ID = "org.sora.wallet.demo.packet-tunnel";
 const FIRST_RELEASE_PRODUCT_FILENAME = "SORA Wallet";
@@ -31,12 +34,6 @@ const BUILDER_ARCH_NAMES = new Map([
   [1, "x64"],
   [3, "arm64"],
 ]);
-const RELEASE_NATIVE_PROVENANCE = Object.freeze({
-  cargoProfile: "release",
-  sourceGitRevision: REVIEWED_IROHA_COMMIT,
-  sourceTreeClean: true,
-});
-
 const assertDirectory = (path, label, inspectPath = lstatSync) => {
   let stats;
   try {
@@ -155,35 +152,24 @@ const exactDirectoryEntries = (
 const isAtOrBelow = (entry, root) =>
   entry === root || entry.startsWith(`${root}/`);
 
-export const verifyReleaseSdkSelection = (
-  context,
-  {
-    environment = process.env,
-    verifyInstalledSdk = verifyInstalledReleaseDependencies,
-  } = {},
-) => {
-  const irohaRoot = environment.IROHA_ROOT;
-  if (typeof irohaRoot !== "string" || !irohaRoot) {
+const currentReleaseProvenance = (projectRoot) => {
+  const requirement = resolveNativeProvenanceRequirement();
+  if (!requirement) {
     throw new Error(
-      "First-release packaging requires the authenticated IROHA_ROOT release source.",
+      "Packaging requires the release build profile and exact reviewed Iroha revision.",
     );
   }
-  const marker = verifyInstalledSdk(context.packager.projectDir, irohaRoot);
-  if (
-    !marker ||
-    typeof marker !== "object" ||
-    marker.source_commit !== REVIEWED_IROHA_COMMIT
-  ) {
-    throw new Error(
-      "First-release packaging requires the exact reviewed installed Iroha SDK.",
-    );
-  }
-  return marker;
+  const sdkRoot = resolveCurrentIrohaSdkRoot({ projectRoot });
+  resolveIrohaSourceGitRevision({ sdkRoot });
+  return requirement;
 };
 
 export const verifyReleaseNativeStaging = (
   context,
-  { inspectNativeBinding = resolveNativeBuildRequirement } = {},
+  {
+    inspectNativeBinding = resolveNativeBuildRequirement,
+    resolveProvenance = currentReleaseProvenance,
+  } = {},
 ) => {
   const archName = BUILDER_ARCH_NAMES.get(context.arch);
   const supported =
@@ -203,7 +189,7 @@ export const verifyReleaseNativeStaging = (
     stagedRoot,
     platformKey,
     undefined,
-    RELEASE_NATIVE_PROVENANCE,
+    resolveProvenance(context.packager.projectDir),
   );
   if (result.shouldBuild) {
     throw new Error(
@@ -254,7 +240,8 @@ export const verifyPackagedRuntimeContents = (
   context,
   {
     inspectPath = lstatSync,
-    listArchive = listPackage,
+    listArchive = (archive) =>
+      listPackage(archive).map((entry) => entry.split(sep).join("/")),
     readDirectory = readdirSync,
   } = {},
 ) => {
@@ -551,7 +538,6 @@ export const stageMacVpnController = (
 };
 
 export default async function afterPack(context) {
-  verifyReleaseSdkSelection(context);
   const staging = verifyReleaseNativeStaging(context);
   const packaged = verifyPackagedRuntimeContents(context);
   verifyPackagedNativePairMatchesStaging(staging, packaged);

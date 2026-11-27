@@ -4,8 +4,42 @@ import {
   SUPPORTED_LOCALES,
   translate,
   type SupportedLocale,
-} from "@/i18n/messages";
+} from "@/i18n/runtimeMessages";
 import { useLocaleStore } from "@/stores/locale";
+
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+
+const formatterKey = (
+  locale: SupportedLocale,
+  options: Intl.DateTimeFormatOptions | Intl.NumberFormatOptions | undefined,
+) => `${locale}\n${JSON.stringify(options ?? {})}`;
+
+const dateTimeFormatter = (
+  locale: SupportedLocale,
+  options?: Intl.DateTimeFormatOptions,
+) => {
+  const key = formatterKey(locale, options);
+  let formatter = dateTimeFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    dateTimeFormatters.set(key, formatter);
+  }
+  return formatter;
+};
+
+const numberFormatter = (
+  locale: SupportedLocale,
+  options?: Intl.NumberFormatOptions,
+) => {
+  const key = formatterKey(locale, options);
+  let formatter = numberFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, options);
+    numberFormatters.set(key, formatter);
+  }
+  return formatter;
+};
 
 export const useAppI18n = () => {
   const localeStore = useLocaleStore();
@@ -18,13 +52,11 @@ export const useAppI18n = () => {
     options?: Intl.DateTimeFormatOptions,
   ) => {
     const normalized = typeof value === "string" ? new Date(value) : value;
-    return new Intl.DateTimeFormat(localeStore.current, options).format(
-      normalized,
-    );
+    return dateTimeFormatter(localeStore.current, options).format(normalized);
   };
 
   const n = (value: number, options?: Intl.NumberFormatOptions) =>
-    new Intl.NumberFormat(localeStore.current, options).format(value);
+    numberFormatter(localeStore.current, options).format(value);
 
   const locales = computed(() => SUPPORTED_LOCALES);
 
@@ -35,9 +67,7 @@ export const useAppI18n = () => {
     })),
   );
 
-  const setLocale = (locale: SupportedLocale) => {
-    localeStore.setLocale(locale);
-  };
+  const setLocale = (locale: SupportedLocale) => localeStore.setLocale(locale);
 
   return {
     localeStore,

@@ -1,5 +1,5 @@
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
-import { normalizeFirstReleaseAssetDefinitionId } from "./assetDefinitionId";
+import { normalizeCanonicalAssetDefinitionId } from "./assetDefinitionId";
 
 export const SUBSCRIPTION_MUTATION_DRAFT_VERSION = 1 as const;
 
@@ -127,6 +127,7 @@ const TRIGGER_OPERATIONS = new Set([
 const LOWERCASE_EVEN_HEX = /^(?:[0-9a-f]{2})+$/u;
 const CANONICAL_QUANTITY = /^(?:0|[1-9][0-9]*)(?:\.(?:[0-9]{0,27}[1-9]))?$/u;
 const POSITIVE_DECIMAL_INTEGER = /^[1-9][0-9]*$/u;
+const MAX_U64 = (1n << 64n) - 1n;
 const UTC_DAY_MS = 86_400_000;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -386,7 +387,7 @@ const decodeSubscriptionPlanExpectation = (
     if (typeof amount !== "string" || !CANONICAL_QUANTITY.test(amount)) {
       throw new Error(`${label}.pricing.detail.amount is not canonical.`);
     }
-    const assetDefinition = normalizeFirstReleaseAssetDefinitionId(
+    const assetDefinition = normalizeCanonicalAssetDefinitionId(
       pricingDetail.asset_definition,
       `${label}.pricing.detail.asset_definition`,
     );
@@ -405,7 +406,7 @@ const decodeSubscriptionPlanExpectation = (
       pricingDetail.unit_key,
       `${label}.pricing.detail.unit_key`,
     );
-    const assetDefinition = normalizeFirstReleaseAssetDefinitionId(
+    const assetDefinition = normalizeCanonicalAssetDefinitionId(
       pricingDetail.asset_definition,
       `${label}.pricing.detail.asset_definition`,
     );
@@ -683,7 +684,7 @@ const decodeSubscriptionState = (
     throw new Error(`${label}.failure_count exceeds u32.`);
   }
   return {
-    plan_id: normalizeFirstReleaseAssetDefinitionId(
+    plan_id: normalizeCanonicalAssetDefinitionId(
       state.plan_id,
       `${label}.plan_id`,
     ),
@@ -819,13 +820,12 @@ const requireRegisterTrigger = (
     triggerId: string;
     kind: "billing" | "usage";
     authority: string;
-    maxCycles: string;
     subscriptionId?: string;
     chargeAtMs?: number;
   },
   inspectTriggerAction: InspectTriggerAction,
   label: string,
-) => {
+): string => {
   const trigger = requireRecord(
     requireInstructionVariant(
       draft.wire_id,
@@ -886,16 +886,14 @@ const requireRegisterTrigger = (
     summary.max_cycles,
     `${label} trigger action summary.max_cycles`,
   );
-  if (!POSITIVE_DECIMAL_INTEGER.test(maxCycles)) {
+  if (
+    !POSITIVE_DECIMAL_INTEGER.test(maxCycles) ||
+    BigInt(maxCycles) > MAX_U64
+  ) {
     throw new Error(
-      `${label} trigger action summary.max_cycles must be a positive decimal integer.`,
+      `${label} trigger action summary.max_cycles must be a canonical positive u64.`,
     );
   }
-  requireEqual(
-    maxCycles,
-    expected.maxCycles,
-    `${label} trigger action summary.max_cycles`,
-  );
   if (expected.kind === "billing") {
     requireEqual(
       summary.subscription_id,
@@ -914,6 +912,7 @@ const requireRegisterTrigger = (
       `${label} trigger action summary.trigger_id`,
     );
   }
+  return maxCycles;
 };
 
 const requireUnregisterTrigger = (
@@ -1115,7 +1114,6 @@ export const decodeSubscriptionCreateMutationDraft = (
     plan: Record<string, unknown>;
     firstChargeMs?: number;
     resolvedChargeWindow?: SubscriptionResolvedChargeWindow;
-    ivmMaxCycles: string;
     networkPrefix: number;
   },
   decodeInstruction: DecodeInstruction,
@@ -1195,9 +1193,6 @@ export const decodeSubscriptionCreateMutationDraft = (
       `${label}.first_charge_ms`,
     );
   }
-  if (!POSITIVE_DECIMAL_INTEGER.test(expected.ivmMaxCycles)) {
-    throw new Error("Reviewed IVM max cycle limit is not canonical.");
-  }
   const usagePlan = plan.pricing.kind === "usage";
   requireEqual(
     usageTriggerId !== null,
@@ -1243,14 +1238,13 @@ export const decodeSubscriptionCreateMutationDraft = (
     resultingSubscription,
     `${label}.tx_instructions[0]`,
   );
-  requireRegisterTrigger(
+  const triggerMaxCycles = requireRegisterTrigger(
     txInstructions[1]!,
     decodedInstructions[1]!,
     {
       triggerId: billingTriggerId,
       kind: "billing",
       authority: expected.authority,
-      maxCycles: expected.ivmMaxCycles,
       subscriptionId: expected.subscriptionId,
       chargeAtMs: firstChargeMs,
     },
@@ -1259,17 +1253,21 @@ export const decodeSubscriptionCreateMutationDraft = (
   );
   let cursor = 2;
   if (usageTriggerId !== null) {
-    requireRegisterTrigger(
+    const usageTriggerMaxCycles = requireRegisterTrigger(
       txInstructions[cursor]!,
       decodedInstructions[cursor]!,
       {
         triggerId: usageTriggerId,
         kind: "usage",
         authority: expected.authority,
-        maxCycles: expected.ivmMaxCycles,
       },
       inspectTriggerAction,
       `${label}.tx_instructions[${cursor}]`,
+    );
+    requireEqual(
+      usageTriggerMaxCycles,
+      triggerMaxCycles,
+      `${label}.tx_instructions trigger max_cycles consistency`,
     );
     cursor += 1;
   }
@@ -1421,7 +1419,6 @@ const assertActionStateTransition = (
 const assertActionInstructionSequence = (
   draft: SubscriptionActionMutationDraft,
   inspectTriggerAction: InspectTriggerAction,
-  ivmMaxCycles: string,
 ) => {
   const { tx_instructions, decoded_instructions, subscription_id, details } =
     draft;
@@ -1463,7 +1460,6 @@ const assertActionInstructionSequence = (
         triggerId: details.billing_trigger_id,
         kind: "billing",
         authority: draft.authority,
-        maxCycles: ivmMaxCycles,
         subscriptionId: subscription_id,
         chargeAtMs: details.effective_charge_ms ?? undefined,
       },
@@ -1478,7 +1474,6 @@ const assertActionInstructionSequence = (
         triggerId: details.billing_trigger_id,
         kind: "billing",
         authority: draft.authority,
-        maxCycles: ivmMaxCycles,
         subscriptionId: subscription_id,
         chargeAtMs: details.effective_charge_ms ?? undefined,
       },
@@ -1519,7 +1514,6 @@ export const decodeSubscriptionActionMutationDraft = (
     chargeAtMs?: number;
     resolvedChargeWindow?: SubscriptionResolvedChargeWindow;
     cancelMode?: SubscriptionCancelMode;
-    ivmMaxCycles: string;
     networkPrefix: number;
   },
   decodeInstruction: DecodeInstruction,
@@ -1575,9 +1569,6 @@ export const decodeSubscriptionActionMutationDraft = (
       currentSubscription.provider,
       "Current live subscription plan provider",
     );
-  }
-  if (!POSITIVE_DECIMAL_INTEGER.test(expected.ivmMaxCycles)) {
-    throw new Error("Reviewed IVM max cycle limit is not canonical.");
   }
   const details = requireRecord(payload.details, `${label}.details`);
   requireExactKeys(
@@ -1699,11 +1690,7 @@ export const decodeSubscriptionActionMutationDraft = (
     tx_instructions: txInstructions,
     decoded_instructions: decodedInstructions,
   };
-  assertActionInstructionSequence(
-    draft,
-    inspectTriggerAction,
-    expected.ivmMaxCycles,
-  );
+  assertActionInstructionSequence(draft, inspectTriggerAction);
   return draft;
 };
 
