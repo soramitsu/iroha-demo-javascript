@@ -4,7 +4,7 @@ import {
   buildCanonicalInstructionFeeQuoteRequest,
   resolveCanonicalInstructionWireInput,
 } from "../electron/transactionFeeQuote";
-import { TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 const buildTransactionPayloadMock = vi.hoisted(() =>
   vi.fn((input: unknown) => {

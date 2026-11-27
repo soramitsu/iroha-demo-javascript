@@ -138,7 +138,7 @@ const explorerUrl = computed(
     CHAIN_PRESETS.find(
       (preset) =>
         preset.connection.toriiUrl === session.connection.toriiUrl &&
-        preset.connection.networkId === session.connection.networkId &&
+        preset.connection.chainId === session.connection.chainId &&
         preset.connection.networkPrefix === session.connection.networkPrefix,
     )?.explorerUrl ?? "",
 );

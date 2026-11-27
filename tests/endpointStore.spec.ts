@@ -3,7 +3,8 @@ import { createPinia, setActivePinia } from "pinia";
 import { inspectEndpoint } from "@/services/iroha";
 import { useEndpointStore } from "@/stores/endpoint";
 import type { EndpointInspection } from "@/types/endpointInspection";
-import { TAIRA_CHAIN_ID, TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 vi.mock("@/services/iroha", () => ({
   inspectEndpoint: vi.fn(),

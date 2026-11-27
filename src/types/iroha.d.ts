@@ -1,3 +1,4 @@
+import type { TransactionReview as ConnectTransactionReview } from "@iroha/iroha-js";
 import type { OfflineBridge } from "./offline";
 import type { SccpBridge } from "./sccp";
 import type { BackupBridge } from "./backup";
@@ -342,6 +343,8 @@ export type IrohaConnectProcessedFrame =
       domainTag: string | null;
       byteLength: number;
       payloadPreviewHex: string;
+      /** Decoded payload review for `sign_request_tx`; null for raw requests. */
+      review: ConnectTransactionReview | null;
     }
   | { kind: "ignored" };
 
@@ -785,12 +788,14 @@ export interface IrohaBridge
   ): Promise<AssetTransferConfirmation>;
   cancelAssetTransfer(input: CancelAssetTransferInput): void;
 
+  confirmEndpointIdentity(toriiUrl: string, networkId: string): Promise<void>;
   setIrohaConnectContext(input: IrohaConnectWalletContext): void;
   resetIrohaConnectBoundary(): void;
   prepareIrohaConnectSession(input: {
     context: IrohaConnectWalletContext;
     sid: string;
     appPublicKeyHex: string;
+    nonceBase64Url: string;
     relayToken: string;
     requestedNetworkId: string;
     permissions: IrohaConnectPermissions | null;
@@ -798,10 +803,14 @@ export interface IrohaBridge
   approveIrohaConnectSession(input: {
     approvalToken: string;
   }): Promise<{ sessionToken: string; frameBase64: string }>;
+  /**
+   * Asynchronous: a raw request first reads the account's registered
+   * off-chain signing key and is refused in-band without one.
+   */
   processIrohaConnectFrame(input: {
     sessionToken: string;
     frameBase64: string;
-  }): IrohaConnectProcessedFrame;
+  }): Promise<IrohaConnectProcessedFrame>;
   approveIrohaConnectRequest(input: {
     sessionToken: string;
     requestToken: string;
@@ -811,6 +820,8 @@ export interface IrohaBridge
     requestToken: string;
   }): { frameBase64: string };
   closeIrohaConnectSession(input: { sessionToken: string }): void;
+  /** Take the pending `iroha://connect?...` link opened from another app. */
+  takePendingIrohaConnectDeepLink(): Promise<string | null>;
   fetchAccountAssets(input: {
     toriiUrl: string;
     networkId: string;

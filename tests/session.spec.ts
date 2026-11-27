@@ -9,8 +9,8 @@ import {
 import {
   DEFAULT_CHAIN_PRESET,
   MINAMOTO_CHAIN_PRESET,
-  TAIRA_CHAIN_PRESET,
 } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 
 vi.mock("@iroha/iroha-js/browser", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@iroha/iroha-js/browser")>()),

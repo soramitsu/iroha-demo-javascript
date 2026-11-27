@@ -22,7 +22,7 @@ That sibling layout is also the production dependency layout declared by
 Release jobs build the native addon from that exact source with
 `IROHA_JS_NATIVE_BUILD_PROFILE=release`; the wallet's native-boundary check
 requires the resulting provenance to name the same Iroha commit before it can
-be packaged. CI installs the exact Rust 1.93.1 toolchain, primes dependencies
+be packaged. CI installs the exact Rust 1.99.1 toolchain, primes dependencies
 from the tracked lockfile, and then performs the authenticated native build
 offline with the SDK's required single-job, non-incremental settings.
 
@@ -39,11 +39,12 @@ an unsigned or unverifiable Iroha commit cannot enter a first-release build.
 
 ## Required verification
 
-Run locally against the same reviewed Iroha checkout:
+Prepare the JavaScript SDK in the reviewed Iroha checkout with its own
+`npm ci` and `npm run build:dist`. Then verify the wallet with Node 24 or later:
 
 ```bash
 npm ci
-npm run build:sdk
+npm run prepare:sdk
 npm run verify
 npm run build
 ```
@@ -74,6 +75,12 @@ route fails the gate; there is no diagnostic compatibility mode.
 The macOS build stages `SoraVpnController.app`, the packet engine, and the
 PacketTunnel extension before Electron packaging. The current `.app` layout is
 mandatory.
+
+Installer builds require `IROHA_JS_NATIVE_BUILD_PROFILE=release` and
+`IROHA_JS_NATIVE_SOURCE_GIT_REVISION` set to the exact reviewed sibling
+revision. The Windows signing check uses `WIN_EXPECTED_CERT_THUMBPRINT`
+from the release certificate and checks trusted timestamps. macOS verifies
+the stapled notarization ticket before uploading artifacts.
 
 Native VPN tunnel controllers ship only in the macOS and Linux artifacts. The
 Windows wallet can inspect Torii VPN state exposed through read-only wallet

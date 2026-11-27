@@ -17,6 +17,8 @@ import assert from "node:assert/strict";
 import {
   createCurrentReadApiFixture,
   createLocalFixtureTls,
+  fixtureIdentityResponse,
+  isolatedElectronEnv,
   verifyCurrentReadApiBridge,
 } from "./current-read-api-fixture.mjs";
 // Playwright debug logs can include secret fill arguments before error handling.
@@ -59,8 +61,8 @@ const fillSecret = async (locator, value, stage) => {
     throw new Error(`${stage} failed.`);
   }
 };
-const networkId =
-  "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
+const { NetworkId } = await import("@iroha/iroha-js/connect-browser");
+const networkId = NetworkId.fromBytes(new Uint8Array(32).fill(0x17)).literal;
 const fixtureTls = createLocalFixtureTls(cwd);
 const readApiFixture = await createCurrentReadApiFixture({
   tls: fixtureTls,
@@ -89,23 +91,12 @@ const server = createServer(fixtureTls.options, (req, res) => {
     readOnlyQuery,
   });
   res.setHeader("Content-Type", "application/json");
-  if (req.method === "GET" && req.url === "/v1/accounts/capabilities")
-    res.end(
-      JSON.stringify({
-        schema_version: 1,
-        network_id: networkId,
-        network_prefix: 369,
-        allowed_signing: ["ed25519"],
-      }),
-    );
-  else if (req.method === "GET" && req.url === "/v1/explorer/blocks/1")
-    res.end(
-      JSON.stringify({ height: 1, hash: networkId, prev_block_hash: null }),
-    );
+  const identity = fixtureIdentityResponse(req.url, networkId);
+  if (req.method === "GET" && identity) res.end(JSON.stringify(identity));
   else if (req.method === "GET" && req.url === "/openapi.json")
     res.end(JSON.stringify({ openapi: "3.1.0", paths: {} }));
   else if (readOnlyQuery)
-    res.end(JSON.stringify({ items: [], next_cursor: null }));
+    res.end(JSON.stringify({ items: [], next_cursor: null, total: 0 }));
   else {
     res.statusCode = 404;
     res.end("{}");
@@ -113,18 +104,15 @@ const server = createServer(fixtureTls.options, (req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const endpoint = `https://127.0.0.1:${server.address().port}`;
-const env = {
-  ...process.env,
-  NODE_EXTRA_CA_CERTS: readApiFixture.caPath,
-  IROHA_WALLET_TEST_PROFILE: cwd,
-  IROHA_WALLET_TEST_STORAGE_KEY: randomBytes(32).toString("hex"),
-};
+const env = isolatedElectronEnv({
+  profile: cwd,
+  storageKeyHex: randomBytes(32).toString("hex"),
+  fixture: { caPath: fixtureTls.caPath, port: server.address().port },
+});
 const args = ["-r", join(root, "scripts/e2e/isolated-electron.cjs"), root];
 // A first native call in each real Electron process may spend up to 60s on
 // the SDK's dirty-source verification before the renderer can respond.
 const appTimeout = 75_000;
-delete env.ELECTRON_RUN_AS_NODE;
-delete env.ELECTRON_RENDERER_URL;
 let app;
 let page;
 const closeApp = async (instance) => {

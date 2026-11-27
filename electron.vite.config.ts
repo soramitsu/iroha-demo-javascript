@@ -26,16 +26,6 @@ const sharedAliases = [
     find: /^@\//u,
     replacement: `${resolveFromRoot("src")}/`,
   },
-  {
-    find: /^@noble\/ciphers\/chacha$/u,
-    replacement: resolveFromRoot("node_modules/@noble/ciphers/chacha.js"),
-  },
-  {
-    find: /^@noble\/hashes\/webcrypto\.js$/u,
-    replacement: resolveFromRoot(
-      "node_modules/@scure/bip39/node_modules/@noble/hashes/webcrypto.js",
-    ),
-  },
   // Pin every runtime entry to the byte-verified current distribution.
   ...buildIrohaSdkAliases(irohaSdkRoot),
 ];
@@ -50,14 +40,12 @@ const rendererAliases = [
     resolveCurrentIrohaConnectWidgetRoot({ projectRoot }),
   ),
 ];
-const sharedDedupe = ["@noble/curves", "@noble/hashes"];
 
 export default defineConfig({
   main: {
     define: nativeSourceDefine,
     resolve: {
       alias: sharedAliases,
-      dedupe: sharedDedupe,
     },
     build: {
       outDir: "dist/main",
@@ -66,7 +54,7 @@ export default defineConfig({
         formats: ["es"],
       },
       rollupOptions: {
-        external: ["electron", /^@iroha\/iroha-js(?:\/|$)/u],
+        external: ["electron"],
         output: {
           entryFileNames: "index.mjs",
         },
@@ -77,7 +65,6 @@ export default defineConfig({
     define: nativeSourceDefine,
     resolve: {
       alias: sharedAliases,
-      dedupe: sharedDedupe,
     },
     plugins: [
       {
@@ -101,7 +88,6 @@ export default defineConfig({
       outDir: "dist/preload",
       rollupOptions: {
         input: resolveFromRoot("electron/preload.ts"),
-        external: [/^@iroha\/iroha-js(?:\/|$)/u],
       },
     },
   },
@@ -116,7 +102,6 @@ export default defineConfig({
     },
     resolve: {
       alias: rendererAliases,
-      dedupe: sharedDedupe,
     },
     plugins: [vue()],
     server: {

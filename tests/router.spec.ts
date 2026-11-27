@@ -4,7 +4,7 @@ import { AccountAddress } from "@iroha/iroha-js/browser";
 import { createPinia, setActivePinia } from "pinia";
 import router, { APP_NAV_ITEMS, NETWORK_HUB_PATH } from "@/router";
 import { SESSION_STORAGE_KEY, SESSION_STORAGE_SCHEMA } from "@/stores/session";
-import { TAIRA_CHAIN_PRESET } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 import { useSessionStore } from "@/stores/session";
 
 const SAVED_PUBLIC_KEY =

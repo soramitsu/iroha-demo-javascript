@@ -2,20 +2,56 @@ import * as http from "node:http";
 import * as https from "node:https";
 import type { IncomingHttpHeaders } from "node:http";
 import { sanitizeFetchInit } from "./preload-utils";
+import { isLoopbackEndpointUrl } from "../src/utils/endpoint";
 
 const RAW_UTF8_HEADERS_INIT_KEY = "__irohaRawUtf8Headers";
+export class ResponseByteLimitError extends Error {}
+
+export const NODE_FETCH_MAX_BODY_BYTES = 8 * 1024 * 1024;
+/**
+ * Largest response one request may opt into. Only a caller that reads a
+ * known large public document (the Torii OpenAPI inventory) raises its own
+ * budget; every other response keeps {@link NODE_FETCH_MAX_BODY_BYTES}.
+ */
+export const NODE_FETCH_MAX_RESPONSE_BYTES_CEILING = 32 * 1024 * 1024;
+export const NODE_FETCH_MAX_URL_CHARACTERS = 8 * 1024;
+export const NODE_FETCH_TIMEOUT_MS = 120_000;
+const FORBIDDEN_REQUEST_HEADERS = new Set([
+  "connection",
+  "content-length",
+  "host",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+export type NodeFetchOptions = Readonly<{
+  /** Response budget for this request, at most the documented ceiling. */
+  maxResponseBytes?: number;
+}>;
+
+const resolveMaxResponseBytes = (options: NodeFetchOptions | undefined) => {
+  const requested = options?.maxResponseBytes;
+  if (requested === undefined) {
+    return NODE_FETCH_MAX_BODY_BYTES;
+  }
+  if (
+    !Number.isSafeInteger(requested) ||
+    requested < 1 ||
+    requested > NODE_FETCH_MAX_RESPONSE_BYTES_CEILING
+  ) {
+    throw new RangeError(
+      `nodeFetch maxResponseBytes must be an integer between 1 and ${NODE_FETCH_MAX_RESPONSE_BYTES_CEILING}.`,
+    );
+  }
+  return requested;
+};
+
 type RawUtf8FetchInit = RequestInit & {
   [RAW_UTF8_HEADERS_INIT_KEY]?: Record<string, string>;
 };
-
-export class ResponseByteLimitError extends Error {
-  constructor() {
-    super("Response exceeds its byte bound.");
-    this.name = "ResponseByteLimitError";
-  }
-}
-
-export type NodeFetchOptions = { maxResponseBytes?: number };
 
 const normalizeResponseHeaders = (headers: IncomingHttpHeaders) => {
   const normalized = new Headers();
@@ -100,29 +136,44 @@ const resolveAbortSignal = (
   init?: RequestInit,
 ) => init?.signal ?? (isRequestInput(input) ? input.signal : undefined);
 
+const requireRequestBodyWithinLimit = (byteLength: number): void => {
+  if (byteLength > NODE_FETCH_MAX_BODY_BYTES) {
+    throw new Error(
+      `nodeFetch request body exceeds ${NODE_FETCH_MAX_BODY_BYTES} bytes.`,
+    );
+  }
+};
+
 const normalizeBodyBuffer = async (body: unknown): Promise<Buffer | null> => {
   if (body == null) {
     return null;
   }
   if (Buffer.isBuffer(body)) {
+    requireRequestBodyWithinLimit(body.byteLength);
     return body;
   }
   if (typeof body === "string") {
+    requireRequestBodyWithinLimit(Buffer.byteLength(body, "utf8"));
     return Buffer.from(body, "utf8");
   }
   if (body instanceof ArrayBuffer) {
+    requireRequestBodyWithinLimit(body.byteLength);
     return Buffer.from(body);
   }
   if (ArrayBuffer.isView(body)) {
+    requireRequestBodyWithinLimit(body.byteLength);
     return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
   }
   if (
     typeof URLSearchParams !== "undefined" &&
     body instanceof URLSearchParams
   ) {
-    return Buffer.from(body.toString(), "utf8");
+    const encoded = body.toString();
+    requireRequestBodyWithinLimit(Buffer.byteLength(encoded, "utf8"));
+    return Buffer.from(encoded, "utf8");
   }
   if (typeof Blob !== "undefined" && body instanceof Blob) {
+    requireRequestBodyWithinLimit(body.size);
     return Buffer.from(await body.arrayBuffer());
   }
   if (typeof ReadableStream !== "undefined" && body instanceof ReadableStream) {
@@ -130,13 +181,96 @@ const normalizeBodyBuffer = async (body: unknown): Promise<Buffer | null> => {
       "nodeFetch does not support ReadableStream request bodies.",
     );
   }
-  return Buffer.from(String(body), "utf8");
+  throw new TypeError("nodeFetch received an unsupported request body type.");
+};
+
+const readBoundedRequestStream = async (
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal | null,
+): Promise<Buffer> => {
+  const reader = stream.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let deadline: ReturnType<typeof setTimeout> | null = null;
+  let abortListener: (() => void) | null = null;
+
+  const consume = async () => {
+    let complete = false;
+    while (!complete) {
+      const { done, value } = await reader.read();
+      if (done) {
+        complete = true;
+        continue;
+      }
+      if (!ArrayBuffer.isView(value)) {
+        throw new Error("nodeFetch Request bodies must yield byte chunks.");
+      }
+      const bytes = Buffer.from(
+        value.buffer,
+        value.byteOffset,
+        value.byteLength,
+      );
+      totalBytes += bytes.byteLength;
+      if (totalBytes > NODE_FETCH_MAX_BODY_BYTES) {
+        throw new Error(
+          `nodeFetch request body exceeds ${NODE_FETCH_MAX_BODY_BYTES} bytes.`,
+        );
+      }
+      chunks.push(bytes);
+    }
+    return Buffer.concat(chunks, totalBytes);
+  };
+
+  const deadlinePromise = new Promise<never>((_resolve, reject) => {
+    deadline = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `nodeFetch request body exceeded its ${NODE_FETCH_TIMEOUT_MS} ms deadline.`,
+          ),
+        ),
+      NODE_FETCH_TIMEOUT_MS,
+    );
+    deadline.unref?.();
+  });
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    if (!signal) {
+      return;
+    }
+    abortListener = () => reject(createAbortError());
+    if (signal.aborted) {
+      abortListener();
+      return;
+    }
+    signal.addEventListener("abort", abortListener, { once: true });
+  });
+
+  try {
+    return await Promise.race([consume(), deadlinePromise, abortPromise]);
+  } catch (error) {
+    void reader.cancel(error).catch(() => undefined);
+    throw error;
+  } finally {
+    if (deadline !== null) {
+      clearTimeout(deadline);
+    }
+    if (signal && abortListener) {
+      signal.removeEventListener("abort", abortListener);
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Cancellation settles the outstanding read; the cloned Request stream
+      // is discarded even if its tee branch has not released synchronously.
+    }
+  }
 };
 
 const readRequestBody = async (
   input: Parameters<typeof fetch>[0],
   init: RequestInit | undefined,
   method: string,
+  signal?: AbortSignal | null,
 ) => {
   if (method === "GET" || method === "HEAD") {
     return null;
@@ -145,7 +279,8 @@ const readRequestBody = async (
     return normalizeBodyBuffer(init.body);
   }
   if (isRequestInput(input)) {
-    return normalizeBodyBuffer(await input.clone().arrayBuffer());
+    const body = input.clone().body;
+    return body ? readBoundedRequestStream(body, signal) : null;
   }
   return null;
 };
@@ -240,48 +375,70 @@ const normalizeRequestHeaders = (
 export const nodeFetch = async (
   input: Parameters<typeof fetch>[0],
   init?: Parameters<typeof fetch>[1],
-  options: NodeFetchOptions = {},
+  options?: NodeFetchOptions,
 ): Promise<Response> => {
-  const { maxResponseBytes } = options;
-  if (
-    maxResponseBytes !== undefined &&
-    (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 0)
-  )
-    throw new RangeError(
-      "Response byte bound must be a non-negative safe integer.",
-    );
+  const maxResponseBytes = resolveMaxResponseBytes(options);
   const sanitizedInit = sanitizeFetchInit(init) as RawUtf8FetchInit | undefined;
   const rawUtf8Headers = normalizeRawUtf8Headers(sanitizedInit);
   const method = normalizeMethod(input, sanitizedInit);
   const signal = resolveAbortSignal(input, sanitizedInit);
-  const url = new URL(normalizeUrl(input));
+  const urlText = normalizeUrl(input);
+  if (urlText.length > NODE_FETCH_MAX_URL_CHARACTERS) {
+    throw new Error("nodeFetch URL exceeds its first-release length limit.");
+  }
+  const url = new URL(urlText);
 
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new Error("nodeFetch only supports http and https URLs.");
   }
+  if (url.username || url.password) {
+    throw new Error("nodeFetch URLs must not include credentials.");
+  }
+  if (url.hash) {
+    throw new Error("nodeFetch URLs must not include fragments.");
+  }
+  if (url.protocol === "http:" && !isLoopbackEndpointUrl(url)) {
+    throw new Error("nodeFetch requires HTTPS for non-loopback URLs.");
+  }
 
-  const body = await readRequestBody(input, sanitizedInit, method);
+  const body = await readRequestBody(input, sanitizedInit, method, signal);
+  if (body && body.byteLength > NODE_FETCH_MAX_BODY_BYTES) {
+    throw new Error(
+      `nodeFetch request body exceeds ${NODE_FETCH_MAX_BODY_BYTES} bytes.`,
+    );
+  }
   const headers = normalizeRequestHeaders(
     input,
     sanitizedInit?.headers,
     rawUtf8Headers,
   );
-  if (
-    body &&
-    !Object.keys(headers).some((key) => key.toLowerCase() === "content-length")
-  ) {
+  for (const key of Object.keys(headers)) {
+    if (FORBIDDEN_REQUEST_HEADERS.has(key.toLowerCase())) {
+      delete headers[key];
+    }
+  }
+  if (body) {
     headers["content-length"] = String(body.byteLength);
   }
 
   return await new Promise<Response>((resolve, reject) => {
     const transport = url.protocol === "https:" ? https.request : http.request;
     let settled = false;
+    let deadline: ReturnType<typeof setTimeout> | null = null;
+
+    const clearDeadline = () => {
+      if (deadline !== null) {
+        clearTimeout(deadline);
+        deadline = null;
+      }
+    };
 
     const finishResolve = (response: Response) => {
       if (settled) {
         return;
       }
       settled = true;
+      clearDeadline();
       resolve(response);
     };
 
@@ -290,6 +447,7 @@ export const nodeFetch = async (
         return;
       }
       settled = true;
+      clearDeadline();
       reject(error);
     };
 
@@ -302,43 +460,45 @@ export const nodeFetch = async (
       (response) => {
         const chunks: Buffer[] = [];
         const status = response.statusCode ?? 500;
+        // HEAD and 204/205/304 responses carry no body; their Content-Length
+        // describes the representation, not bytes this request will read.
         const hasBody =
           method !== "HEAD" &&
           status !== 204 &&
           status !== 205 &&
           status !== 304;
-        let responseBytes = 0;
-        const rejectOversizedResponse = () => {
-          chunks.length = 0;
-          const error = new ResponseByteLimitError();
-          finishReject(error);
-          nodeRequest.destroy(error);
-        };
+        let responseBodyBytes = 0;
         response.on("error", finishReject);
+
         const declaredLength = response.headers["content-length"];
+        const declaredLengthText = Array.isArray(declaredLength)
+          ? declaredLength[0]
+          : declaredLength;
         if (
           hasBody &&
-          maxResponseBytes !== undefined &&
-          declaredLength !== undefined &&
-          (typeof declaredLength !== "string" ||
-            !/^(?:0|[1-9][0-9]*)$/u.test(declaredLength) ||
-            Number(declaredLength) > maxResponseBytes)
+          declaredLengthText &&
+          /^\d+$/u.test(declaredLengthText) &&
+          Number(declaredLengthText) > maxResponseBytes
         ) {
-          rejectOversizedResponse();
+          const error = new ResponseByteLimitError(
+            `nodeFetch response body exceeds ${maxResponseBytes} bytes.`,
+          );
+          finishReject(error);
+          response.destroy(error);
           return;
         }
 
         response.on("data", (chunk) => {
-          if (settled) return;
           const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          if (
-            maxResponseBytes !== undefined &&
-            bytes.byteLength > maxResponseBytes - responseBytes
-          ) {
-            rejectOversizedResponse();
+          responseBodyBytes += bytes.byteLength;
+          if (responseBodyBytes > maxResponseBytes) {
+            const error = new ResponseByteLimitError(
+              `nodeFetch response body exceeds ${maxResponseBytes} bytes.`,
+            );
+            finishReject(error);
+            response.destroy(error);
             return;
           }
-          responseBytes += bytes.byteLength;
           if (hasBody) chunks.push(bytes);
         });
         response.on("end", () => {
@@ -352,6 +512,8 @@ export const nodeFetch = async (
               }),
             );
           } catch (error) {
+            // A status or header the Fetch API cannot represent rejects the
+            // request instead of escaping the socket callback.
             finishReject(error);
           }
         });
@@ -359,6 +521,21 @@ export const nodeFetch = async (
     );
 
     nodeRequest.on("error", finishReject);
+    nodeRequest.setTimeout(NODE_FETCH_TIMEOUT_MS, () => {
+      const error = new Error(
+        `nodeFetch socket was idle for ${NODE_FETCH_TIMEOUT_MS} ms.`,
+      );
+      finishReject(error);
+      nodeRequest.destroy(error);
+    });
+    deadline = setTimeout(() => {
+      const error = new Error(
+        `nodeFetch exceeded its ${NODE_FETCH_TIMEOUT_MS} ms deadline.`,
+      );
+      finishReject(error);
+      nodeRequest.destroy(error);
+    }, NODE_FETCH_TIMEOUT_MS);
+    deadline.unref?.();
 
     const abortSignal = signal;
     const onAbort = () => {

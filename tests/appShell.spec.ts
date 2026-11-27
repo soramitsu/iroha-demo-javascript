@@ -6,7 +6,8 @@ import { createPinia, setActivePinia } from "pinia";
 import App from "@/App.vue";
 import { useSessionStore } from "@/stores/session";
 import { useEndpointStore } from "@/stores/endpoint";
-import { MINAMOTO_CHAIN_PRESET, TAIRA_CHAIN_PRESET } from "@/constants/chains";
+import { MINAMOTO_CHAIN_PRESET } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 import { translate } from "@/i18n/messages";
 import type { EndpointInspection } from "@/types/endpointInspection";
 

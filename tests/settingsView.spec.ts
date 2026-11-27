@@ -5,8 +5,8 @@ import SettingsView from "@/views/SettingsView.vue";
 import {
   DEFAULT_CHAIN_PRESET,
   MINAMOTO_CHAIN_PRESET,
-  TAIRA_CHAIN_PRESET,
 } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 import { translate } from "@/i18n/messages";
 import { useEndpointStore } from "@/stores/endpoint";
 import { useLocaleStore } from "@/stores/locale";
@@ -316,7 +316,7 @@ describe("SettingsView", () => {
       DEFAULT_CHAIN_PRESET.connection.chainId,
     );
     expect(wrapper.get('[data-testid="observed-network-id"]').text()).toBe(
-      DEFAULT_CHAIN_PRESET.connection.networkId,
+      t("Not observed"),
     );
   });
 
@@ -475,18 +475,18 @@ describe("SettingsView", () => {
       '[data-testid="settings-torii-url-input"]',
     );
 
-    await endpointInput.setValue("http://candidate-a.example/");
+    await endpointInput.setValue("https://candidate-a.example/");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
-    await endpointInput.setValue("http://candidate-b.example/");
+    await endpointInput.setValue("https://candidate-b.example/");
     await wrapper.get("form").trigger("submit");
     await flushPromises();
 
-    const resolveNewer = resolvers.get("http://candidate-b.example");
+    const resolveNewer = resolvers.get("https://candidate-b.example");
     if (!resolveNewer) throw new Error("newer candidate resolver missing");
     resolveNewer(
       matchingInspection({
-        toriiUrl: "http://candidate-b.example",
+        toriiUrl: "https://candidate-b.example",
         chainId: session.connection.chainId,
         networkId: session.connection.networkId,
         networkPrefix: session.connection.networkPrefix,
@@ -494,16 +494,16 @@ describe("SettingsView", () => {
     );
     await flushPromises();
 
-    expect(session.connection.toriiUrl).toBe("http://candidate-b.example");
+    expect(session.connection.toriiUrl).toBe("https://candidate-b.example");
     expect(endpointStore.inspection?.toriiUrl).toBe(
-      "http://candidate-b.example",
+      "https://candidate-b.example",
     );
 
-    const resolveOlder = resolvers.get("http://candidate-a.example");
+    const resolveOlder = resolvers.get("https://candidate-a.example");
     if (!resolveOlder) throw new Error("older candidate resolver missing");
     resolveOlder(
       matchingInspection({
-        toriiUrl: "http://candidate-a.example",
+        toriiUrl: "https://candidate-a.example",
         chainId: session.connection.chainId,
         networkId: session.connection.networkId,
         networkPrefix: session.connection.networkPrefix,
@@ -511,9 +511,9 @@ describe("SettingsView", () => {
     );
     await flushPromises();
 
-    expect(session.connection.toriiUrl).toBe("http://candidate-b.example");
+    expect(session.connection.toriiUrl).toBe("https://candidate-b.example");
     expect(endpointStore.inspection?.toriiUrl).toBe(
-      "http://candidate-b.example",
+      "https://candidate-b.example",
     );
     expect(endpointStore.writeAllowed).toBe(true);
   });

@@ -8,6 +8,7 @@
     "tests/**/*.ts"
   ],
   "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "baseUrl": ".",
     "paths": {
       "@/*": ["src/*"],
@@ -15,7 +16,7 @@
         "../iroha/javascript/iroha_js/index.d.ts"
       ],
       "@iroha/iroha-js/address": [
-        "../iroha/javascript/iroha_js/index.d.ts"
+        "../iroha/javascript/iroha_js/address.d.ts"
       ],
       "@iroha/iroha-js/connect-browser": [
         "../iroha/javascript/iroha_js/connect.browser.d.ts"
@@ -27,10 +28,7 @@
         "../iroha/javascript/iroha_js/smart-contract-deployment.d.ts"
       ],
       "@iroha/iroha-js/crypto": [
-        "../iroha/javascript/iroha_js/index.d.ts"
-      ],
-      "@iroha/iroha-js/sccp": [
-        "../iroha/javascript/iroha_js/index.d.ts"
+        "../iroha/javascript/iroha_js/crypto.d.ts"
       ],
       "@iroha/connect-widget/sakura": [
         "../iroha/javascript/iroha_connect_widget/sakura.d.ts"

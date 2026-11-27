@@ -1,6 +1,6 @@
 # AGENT NOTES — iroha-demo-javascript
 
-Last updated: 2026-11-08
+Last updated: 2026-11-27
 
 ## Contract policy
 
@@ -27,6 +27,8 @@ active development.
   contracts such as `/v1/gov/capabilities` may add cross-checks but must never
   be the only identity source: a network upgrade that extends a feature
   inventory must not block every write.
+- Electron main independently cross-checks both public sources before pinning the endpoint. The official TAIRA profile follows verified resets. Other identity changes require native Settings approval. Only the exact official TAIRA and Minamoto origin/profile pairs can authorize writes.
+- Connect pairing binds the relay, network, app key and nonce. Use the SDK’s transaction review and sign its payload hash after approval. Raw requests require the registered off-chain signing key.
 - Quote the unsigned transaction through `POST /v1/fees/quote`, bind the
   returned typed `fee_payment` intent, sign, submit, and require finalized
   block evidence.
@@ -77,8 +79,6 @@ active development.
 - `src/services/iroha.ts`: renderer-facing typed bridge.
 - `src/types/iroha.d.ts`: exposed current bridge schemas.
 - `src/stores/session.ts`: persisted non-secret wallet/network state.
-- `scripts/build-current-iroha-sdk.mjs`: exact sibling `src` to `dist`
-  publication.
 - `scripts/iroha-sdk-current.mjs`: direct sibling SDK export and byte-equivalence
   gate.
 - `scripts/iroha-connect-widget-current.mjs`: sibling `@iroha/connect-widget`
@@ -91,7 +91,7 @@ active development.
 ```bash
 npm run dev
 npm run lint
-npm run build:sdk
+npm run prepare:sdk
 npm run typecheck
 npm test
 npm run build

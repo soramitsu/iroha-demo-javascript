@@ -74,9 +74,9 @@ The final deployment receipt is
 The generic Kagemusha enrollment and Kaigi relay routes remain different
 contracts and are not fallbacks.
 
-## Explicit network identity
+## Deployment identity
 
-The wallet now pins:
+The deployment verified on 2026-11-08 had the following identity.
 
 ```text
 chainId:      fc56984b-2be7-431d-840e-21514d1883f0
@@ -87,14 +87,12 @@ I105 prefix:  369
 The pin was reconciled on 2026-11-08 with the independently retained deployment
 identity in sibling `../boi_poc_scenarios/networks/taira-identity.json` and that
 repository's October 22 reset record. The public SCCP capabilities response
-agreed with its exact NetworkId bytes. Endpoint discovery is a comparison
-against the pin, never a source of automatic signing trust.
+agreed with its exact NetworkId bytes. The wallet discovers the current value from the two public identity sources. Electron main verifies the sources independently and refreshes the official TAIRA pin when a reset changes the genesis block.
 
 Before wallet creation, the SDK reads the public account capabilities. The wallet
 compares their NetworkId and I105 prefix with the selected profile and checks
 the NetworkId against the hash of block 1. Missing or conflicting evidence
-keeps writes disabled. Selecting an account also enables a vault-authenticated
-governance cross-check. Governance upgrades can advertise additional routes and
+keeps writes disabled. The governance view reads its capabilities with canonical authentication. Governance upgrades can advertise additional routes and
 proposal kinds. Each wallet operation still requires its own contract and
 advertised OpenAPI dependencies. Settings also
 discards a pending candidate check if the selected account changes before its
@@ -129,7 +127,7 @@ binary preserves the separately verified OVH source and retained transforms
 described below.
 
 The public preflight makes credential-free reads only. It checks liveness,
-readiness, advertised operations, the pinned NetworkId, and all three typed
+readiness, advertised operations, the independently cross-checked NetworkId, and all three typed
 SCCP read APIs. It reports both SCCP launch gates separately from API success.
 For another trusted test endpoint, explicitly supply `E2E_TORII_URL` and its
 independently verified `E2E_NETWORK_ID`; a mismatch fails the check.

@@ -3,9 +3,16 @@ import { x25519 } from "@noble/curves/ed25519";
 import { blake2b } from "@noble/hashes/blake2b";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
-import { NetworkId } from "@iroha/iroha-js/browser";
+import { NetworkId } from "@iroha/iroha-js/connect-browser";
+const NETWORK_ID_BYTE_LENGTH = 32;
 
 export type ConnectDirection = "app_to_wallet" | "wallet_to_app";
+
+// The first-release relay contract deliberately caps one complete frame above
+// Torii's default 256 KiB signed-transaction ceiling. This bounds attacker-
+// controlled WebSocket, base64, Norito, and approval-dialog work in both the
+// renderer and preload.
+export const IROHA_CONNECT_MAX_FRAME_BYTES = 512 * 1024;
 
 export interface ConnectPermissions {
   methods: string[];
@@ -173,6 +180,10 @@ export const assertConnectSigningPermission = (
   if (!permissions?.methods.includes(method)) {
     throw new Error(`IrohaConnect Open permissions do not grant ${method}.`);
   }
+  // `resources` scopes raw signing to exact domain tags. SignRequestTx has no
+  // resource selector, so a session may grant both methods: transaction
+  // requests need only `sign_transaction` (each one is decoded and approved
+  // individually), while raw requests stay limited to the listed domains.
   if (
     request.type === "sign_request_raw" &&
     (!request.domainTag || !permissions.resources?.includes(request.domainTag))
@@ -181,15 +192,14 @@ export const assertConnectSigningPermission = (
       `IrohaConnect Open permissions do not grant raw-signing domain "${request.domainTag || ""}".`,
     );
   }
-  if (request.type === "sign_request_tx" && permissions.resources !== null) {
-    throw new Error(
-      "IrohaConnect transaction signing requires unrestricted resources because SignRequestTx has no resource selector.",
-    );
-  }
 };
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// Exact UTF-8 only: malformed bytes are an error, and a leading byte-order
+// mark stays in the string (`ignoreBOM` keeps it) instead of being stripped.
+// A decoded Connect string therefore re-encodes to the bytes on the wire, so
+// a domain tag or account cannot be checked and signed as another spelling.
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const APPROVE_DOMAIN = encoder.encode("iroha-connect|approve|v1");
 const RELAY_AUTH_DOMAIN = encoder.encode("iroha-connect|relay-auth|v1");
 const SALT_PREFIX = encoder.encode("iroha-connect|salt|");
@@ -199,6 +209,7 @@ const X25519_HKDF_SALT = encoder.encode("iroha:x25519:hkdf:v1");
 const X25519_HKDF_INFO = encoder.encode("iroha:x25519:session-key");
 const NORITO_MAGIC = encoder.encode("NRT0");
 const CONNECT_AAD_PREFIX = encoder.encode("connect:v1");
+const CONNECT_SID_PREFIX = encoder.encode("iroha-connect|sid|");
 const ENVELOPE_V1_SCHEMA = Uint8Array.from([
   0x69, 0x47, 0xaf, 0xe3, 0xe8, 0xa8, 0x54, 0x46, 0xd6, 0xa3, 0xee, 0x7b, 0xb1,
   0xa3, 0x7c, 0x0a,
@@ -290,15 +301,32 @@ const requireByteLength = (
   return bytes;
 };
 
+/**
+ * Norito byte elements as the Torii Connect relay encodes and requires them in
+ * plaintext frames: every byte is its own u64-length-prefixed element. The
+ * relay decodes and re-encodes every frame, so raw byte arrays are rejected
+ * and never delivered.
+ */
+const encodeByteElements = (bytes: Uint8Array) =>
+  concatBytes(...Array.from(bytes, (byte) => encodeField(Uint8Array.of(byte))));
+
+/** Norito `[u8; N]` (a 32-byte array occupies 288 bytes). */
+const encodeFixedBytes = (bytes: Uint8Array, length: number, label: string) =>
+  encodeByteElements(requireByteLength(bytes, length, label));
+
 const hexCharCode = (value: number) => (value < 10 ? 48 + value : 87 + value);
 
 export const bytesToHex = (bytes: Uint8Array) => {
   const chars = new Uint8Array(bytes.length * 2);
-  bytes.forEach((value, index) => {
-    chars[index * 2] = hexCharCode(value >> 4);
-    chars[index * 2 + 1] = hexCharCode(value & 0x0f);
-  });
-  return decoder.decode(chars);
+  try {
+    bytes.forEach((value, index) => {
+      chars[index * 2] = hexCharCode(value >> 4);
+      chars[index * 2 + 1] = hexCharCode(value & 0x0f);
+    });
+    return decoder.decode(chars);
+  } finally {
+    chars.fill(0);
+  }
 };
 
 export const hexToBytes = (hex: string) => {
@@ -352,6 +380,66 @@ export const base64ToBytes = (value: string) => {
     out[index] = binary.charCodeAt(index);
   }
   return out;
+};
+
+export const requireBoundedIrohaConnectFrame = (
+  bytes: Uint8Array,
+): Uint8Array => {
+  if (
+    bytes.byteLength < 1 ||
+    bytes.byteLength > IROHA_CONNECT_MAX_FRAME_BYTES
+  ) {
+    throw new Error(
+      `IrohaConnect relay frames must contain 1..${IROHA_CONNECT_MAX_FRAME_BYTES} bytes.`,
+    );
+  }
+  return bytes;
+};
+
+export const decodeIrohaConnectFrameBase64 = (value: unknown): Uint8Array => {
+  if (
+    typeof value !== "string" ||
+    value.length < 4 ||
+    value.length > Math.ceil(IROHA_CONNECT_MAX_FRAME_BYTES / 3) * 4 ||
+    value.trim() !== value
+  ) {
+    throw new Error("IrohaConnect frame base64 is invalid or oversized.");
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = requireBoundedIrohaConnectFrame(base64ToBytes(value));
+  } catch (error) {
+    throw new Error("IrohaConnect frame base64 is invalid or oversized.", {
+      cause: error,
+    });
+  }
+  if (bytesToBase64(bytes) !== value) {
+    throw new Error("IrohaConnect frame base64 is not canonical.");
+  }
+  return bytes;
+};
+
+export const readIrohaConnectRelayFrame = async (
+  data: unknown,
+): Promise<Uint8Array> => {
+  let bytes: Uint8Array;
+  if (data instanceof Uint8Array) {
+    bytes = data;
+  } else if (data instanceof ArrayBuffer) {
+    bytes = new Uint8Array(data);
+  } else if (ArrayBuffer.isView(data)) {
+    bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+    if (data.size < 1 || data.size > IROHA_CONNECT_MAX_FRAME_BYTES) {
+      throw new Error(
+        `IrohaConnect relay frames must contain 1..${IROHA_CONNECT_MAX_FRAME_BYTES} bytes.`,
+      );
+    }
+    bytes = new Uint8Array(await data.arrayBuffer());
+  } else {
+    throw new Error("IrohaConnect relay returned a non-binary frame.");
+  }
+  return requireBoundedIrohaConnectFrame(bytes);
 };
 
 const CRC64_XZ_TABLE = (() => {
@@ -447,10 +535,68 @@ const encodeAppMetaPayload = (
     encodeOption(iconHash, encodeString),
   ]);
 
-const encodeConstraintsPayload = (networkId: string) =>
-  encodeStruct([NetworkId.parse(networkId).toBytes()]);
+const exactNetworkIdBytes = (networkId: string, label = "networkId") => {
+  if (
+    typeof networkId !== "string" ||
+    !networkId ||
+    networkId.trim() !== networkId
+  ) {
+    throw new Error(`${label} must be an exact canonical NetworkId literal`);
+  }
+  try {
+    return NetworkId.parse(networkId).toBytes();
+  } catch {
+    throw new Error(`${label} must be an exact canonical NetworkId literal`);
+  }
+};
 
-const encodeWalletSignaturePayload = (payload: {
+const encodeConstraintsPayload = (networkId: string) =>
+  encodeStruct([exactNetworkIdBytes(networkId, "open.constraints.network_id")]);
+
+export const assertConnectSessionCommitment = (input: {
+  sid: string;
+  networkId: string;
+  appPublicKeyHex: string;
+  nonceBase64Url: string;
+}): void => {
+  const sidBytes = requireByteLength(
+    base64UrlToBytes(input.sid),
+    32,
+    "Connect sid",
+  );
+  if (bytesToBase64Url(sidBytes) !== input.sid) {
+    throw new Error("Connect sid must be canonical 32-byte base64url");
+  }
+  const nonce = requireByteLength(
+    base64UrlToBytes(input.nonceBase64Url),
+    16,
+    "Connect nonce",
+  );
+  if (bytesToBase64Url(nonce) !== input.nonceBase64Url) {
+    throw new Error("Connect nonce must be canonical 16-byte base64url");
+  }
+  const appPublicKey = requireByteLength(
+    hexToBytes(input.appPublicKeyHex),
+    32,
+    "Connect app public key",
+  );
+  const expectedSid = blake2b(
+    concatBytes(
+      CONNECT_SID_PREFIX,
+      exactNetworkIdBytes(input.networkId, "Connect networkId"),
+      appPublicKey,
+      nonce,
+    ),
+    { dkLen: 32 },
+  );
+  if (bytesToBase64Url(expectedSid) !== input.sid) {
+    throw new Error(
+      "Connect sid does not bind the exact NetworkId, app public key, and nonce",
+    );
+  }
+};
+
+const requireEd25519WalletSignature = (payload: {
   algorithmCode: number;
   signatureBase64: string;
 }) => {
@@ -458,10 +604,39 @@ const encodeWalletSignaturePayload = (payload: {
   if (payload.algorithmCode !== 0) {
     throw new Error("Connect wallet signatures must use Ed25519");
   }
-  requireByteLength(signatureBytes, 64, "wallet signature");
-  return encodeStruct([
+  return requireByteLength(signatureBytes, 64, "wallet signature");
+};
+
+/**
+ * `WalletSignatureV1` inside the end-to-end encrypted envelope, in the layout
+ * the `@iroha/iroha-js` app session decodes (u8 algorithm, raw byte vector).
+ * The relay never sees it; change it only in lockstep with the SDK.
+ */
+const encodeWalletSignaturePayload = (payload: {
+  algorithmCode: number;
+  signatureBase64: string;
+}) =>
+  encodeStruct([
     Uint8Array.of(payload.algorithmCode),
-    encodeByteVec(signatureBytes),
+    encodeByteVec(requireEd25519WalletSignature(payload)),
+  ]);
+
+/**
+ * `WalletSignatureV1` in a plaintext Approve frame, in the layout the live
+ * Torii relay decodes before relaying: `Algorithm` as a u32 discriminant and
+ * `Signature` as a u64 element count followed by element-framed bytes.
+ */
+const encodeRelayWalletSignaturePayload = (payload: {
+  algorithmCode: number;
+  signatureBase64: string;
+}) => {
+  const signatureBytes = requireEd25519WalletSignature(payload);
+  return encodeStruct([
+    encodeU32(payload.algorithmCode),
+    concatBytes(
+      encodeU64(signatureBytes.length),
+      encodeByteElements(signatureBytes),
+    ),
   ]);
 };
 
@@ -469,7 +644,7 @@ const encodeControlPayload = (payload: ConnectControlPayload) => {
   switch (payload.type) {
     case "open": {
       const body = encodeStruct([
-        requireByteLength(
+        encodeFixedBytes(
           hexToBytes(payload.appPublicKeyHex),
           32,
           "open.app_pk",
@@ -484,7 +659,7 @@ const encodeControlPayload = (payload: ConnectControlPayload) => {
     }
     case "approve": {
       const body = encodeStruct([
-        requireByteLength(
+        encodeFixedBytes(
           hexToBytes(payload.walletPublicKeyHex),
           32,
           "approve.wallet_pk",
@@ -492,7 +667,7 @@ const encodeControlPayload = (payload: ConnectControlPayload) => {
         encodeString(payload.accountId),
         encodeOption(payload.permissions, encodePermissionsPayload),
         encodeOption(payload.proof, encodeSignInProofPayload),
-        encodeWalletSignaturePayload(payload.signature),
+        encodeRelayWalletSignaturePayload(payload.signature),
       ]);
       return concatBytes(encodeU32(1), encodeU64(body.length), body);
     }
@@ -571,7 +746,7 @@ export const encodeControlConnectFrame = (input: {
 }) => {
   const controlPayload = encodeControlPayload(input.control);
   return encodeStruct([
-    requireByteLength(base64UrlToBytes(input.sid), 32, "frame.sid"),
+    encodeFixedBytes(base64UrlToBytes(input.sid), 32, "frame.sid"),
     encodeDirection(input.direction),
     encodeU64(input.seq),
     concatBytes(encodeU32(0), encodeU64(controlPayload.length), controlPayload),
@@ -743,10 +918,44 @@ const readField = (cursor: Cursor, label: string) => {
   return readBytes(cursor, length, label);
 };
 
+const readByteElements = (
+  cursor: Cursor,
+  length: number,
+  label: string,
+): Uint8Array => {
+  const out = new Uint8Array(length);
+  for (let index = 0; index < length; index += 1) {
+    const element = readField(cursor, `${label}[${index}]`);
+    if (element.length !== 1) {
+      throw new RangeError(`${label} must use one-byte Norito elements`);
+    }
+    out[index] = element[0]!;
+  }
+  return out;
+};
+
+/** Strict inverse of {@link encodeFixedBytes}. */
+const decodeFixedBytes = (
+  payload: Uint8Array,
+  length: number,
+  label: string,
+): Uint8Array => {
+  const cursor = createCursor(payload);
+  const out = readByteElements(cursor, length, label);
+  ensureExact(cursor, label);
+  return out;
+};
+
 const decodeStringPayload = (bytes: Uint8Array, label: string) => {
   const cursor = createCursor(bytes);
   const length = readU64(cursor, `${label} string length`);
-  const value = decoder.decode(readBytes(cursor, length, label));
+  const stringBytes = readBytes(cursor, length, label);
+  let value: string;
+  try {
+    value = decoder.decode(stringBytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8`);
+  }
   ensureExact(cursor, label);
   return value;
 };
@@ -891,9 +1100,46 @@ const decodeWalletSignaturePayload = (bytes: Uint8Array, label: string) => {
   };
 };
 
+/** Strict inverse of {@link encodeRelayWalletSignaturePayload}. */
+const decodeRelayWalletSignaturePayload = (
+  bytes: Uint8Array,
+  label: string,
+) => {
+  const cursor = createCursor(bytes);
+  const algorithmField = readField(cursor, `${label}.algorithm`);
+  if (algorithmField.length !== 4) {
+    throw new Error(`${label}.algorithm must be a u32 discriminant`);
+  }
+  const algorithmCode = readU32(
+    createCursor(algorithmField),
+    `${label}.algorithm`,
+  );
+  const signatureCursor = createCursor(readField(cursor, `${label}.signature`));
+  const count = readU64(signatureCursor, `${label}.signature.length`);
+  if (algorithmCode !== 0) {
+    throw new Error(`${label}.algorithm must be Ed25519`);
+  }
+  if (count !== 64) {
+    throw new RangeError(`${label}.signature must be 64 bytes`);
+  }
+  const signatureBytes = readByteElements(
+    signatureCursor,
+    count,
+    `${label}.signature`,
+  );
+  ensureExact(signatureCursor, `${label}.signature`);
+  ensureExact(cursor, label);
+  return {
+    algorithmCode,
+    algorithmLabel: algorithmLabel(algorithmCode),
+    signatureHex: bytesToHex(signatureBytes),
+    signatureBase64: bytesToBase64(signatureBytes),
+  };
+};
+
 const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   const cursor = createCursor(bytes);
-  const appPublicKey = requireByteLength(
+  const appPublicKey = decodeFixedBytes(
     readField(cursor, "open.app_pk"),
     32,
     "open.app_pk",
@@ -927,13 +1173,17 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   );
   const constraintsPayload = readField(cursor, "open.constraints");
   const constraintsCursor = createCursor(constraintsPayload);
-  const networkId = NetworkId.fromBytes(
-    requireByteLength(
-      readField(constraintsCursor, "open.constraints.network_id"),
-      32,
-      "open.constraints.network_id",
-    ),
-  ).literal;
+  const networkIdBytes = requireByteLength(
+    readField(constraintsCursor, "open.constraints.network_id"),
+    NETWORK_ID_BYTE_LENGTH,
+    "open.constraints.network_id",
+  );
+  let networkId: string;
+  try {
+    networkId = NetworkId.fromBytes(networkIdBytes).toString();
+  } catch {
+    throw new Error("open.constraints.network_id is not a canonical NetworkId");
+  }
   ensureExact(constraintsCursor, "open.constraints");
   const permissions = decodeOptionPayload(
     readField(cursor, "open.permissions"),
@@ -952,7 +1202,7 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
 
 const decodeApproveControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   const cursor = createCursor(bytes);
-  const walletPublicKey = requireByteLength(
+  const walletPublicKey = decodeFixedBytes(
     readField(cursor, "approve.wallet_pk"),
     32,
     "approve.wallet_pk",
@@ -971,7 +1221,7 @@ const decodeApproveControlBody = (bytes: Uint8Array): ConnectControlPayload => {
     "approve.proof",
     decodeSignInProofPayload,
   );
-  const signature = decodeWalletSignaturePayload(
+  const signature = decodeRelayWalletSignaturePayload(
     readField(cursor, "approve.sig_wallet"),
     "approve.sig_wallet",
   );
@@ -1476,7 +1726,7 @@ export const encodeCiphertextConnectFrame = (input: {
     encodeByteVec(input.aead),
   ]);
   return encodeStruct([
-    requireByteLength(base64UrlToBytes(input.sid), 32, "frame.sid"),
+    encodeFixedBytes(base64UrlToBytes(input.sid), 32, "frame.sid"),
     encodeDirection(input.direction),
     encodeU64(input.seq),
     concatBytes(encodeU32(1), encodeU64(ciphertextBody.length), ciphertextBody),
@@ -1485,7 +1735,7 @@ export const encodeCiphertextConnectFrame = (input: {
 
 export const decodeConnectFrame = (bytes: Uint8Array): ConnectFrameSummary => {
   const cursor = createCursor(bytes);
-  const sidBytes = requireByteLength(
+  const sidBytes = decodeFixedBytes(
     readField(cursor, "frame.sid"),
     32,
     "frame.sid",
@@ -1551,8 +1801,8 @@ export const hashConnectSignInProof = (proof: ConnectSignInProof) =>
   blake2b(encodeSignInProofPayload(proof), { dkLen: 32 });
 
 export const buildApprovePreimage = (input: {
-  networkId: string;
   sid: string;
+  networkId: string;
   appPublicKeyHex: string;
   walletPublicKeyHex: string;
   accountId: string;
@@ -1560,6 +1810,11 @@ export const buildApprovePreimage = (input: {
   permissions?: ConnectPermissions | null;
   proof?: ConnectSignInProof | null;
 }) => {
+  if (input.permissions || input.proof) {
+    throw new Error(
+      "IrohaConnect v1 approval does not support permissions or sign-in proof payloads",
+    );
+  }
   const taggedField = (tag: string, value: Uint8Array) => {
     const tagBytes = encoder.encode(tag);
     return concatBytes(
@@ -1578,14 +1833,15 @@ export const buildApprovePreimage = (input: {
   if (!relayToken) {
     throw new Error("IrohaConnect approval requires the relay token");
   }
-  const networkIdBytes = NetworkId.parse(input.networkId).toBytes();
+  const networkIdBytes = exactNetworkIdBytes(
+    input.networkId,
+    "approval networkId",
+  );
+  const constraints = encodeConstraintsPayload(input.networkId);
   const fields = [
     taggedField("domain", APPROVE_DOMAIN),
     taggedField("network_id", networkIdBytes),
-    taggedField(
-      "constraints",
-      blake2b(encodeStruct([networkIdBytes]), { dkLen: 32 }),
-    ),
+    taggedField("constraints", blake2b(constraints, { dkLen: 32 })),
     taggedField("sid", sidBytes),
     taggedField(
       "app_pk",
@@ -1605,22 +1861,6 @@ export const buildApprovePreimage = (input: {
     ),
     taggedField("account_id", encoder.encode(input.accountId)),
   ];
-  if (input.permissions) {
-    fields.push(
-      taggedField(
-        "permissions",
-        blake2b(encodePermissionsPayload(input.permissions), { dkLen: 32 }),
-      ),
-    );
-  }
-  if (input.proof) {
-    fields.push(
-      taggedField(
-        "proof",
-        blake2b(encodeSignInProofPayload(input.proof), { dkLen: 32 }),
-      ),
-    );
-  }
   fields.push(
     taggedField(
       "relay_auth",
@@ -1636,56 +1876,85 @@ export const deriveConnectDirectionKeys = (
   preview: ConnectPreview,
   walletPublicKeyHex: string,
 ) => {
-  const sharedSecret = x25519.getSharedSecret(
-    hexToBytes(preview.privateKeyHex),
-    hexToBytes(walletPublicKeyHex),
-  );
-  const sessionKey = hkdf(
-    sha256,
-    sharedSecret,
-    X25519_HKDF_SALT,
-    X25519_HKDF_INFO,
-    32,
-  );
-  const salt = blake2b(
-    concatBytes(SALT_PREFIX, base64UrlToBytes(preview.sid)),
-    { dkLen: 32 },
-  );
-  return {
-    appKey: hkdf(sha256, sessionKey, salt, APP_INFO, 32),
-    walletKey: hkdf(sha256, sessionKey, salt, WALLET_INFO, 32),
-  };
+  const privateKey = hexToBytes(preview.privateKeyHex);
+  const walletPublicKey = hexToBytes(walletPublicKeyHex);
+  let sharedSecret: Uint8Array | null = null;
+  let sessionKey: Uint8Array | null = null;
+  try {
+    sharedSecret = x25519.getSharedSecret(privateKey, walletPublicKey);
+    sessionKey = hkdf(
+      sha256,
+      sharedSecret,
+      X25519_HKDF_SALT,
+      X25519_HKDF_INFO,
+      32,
+    );
+    const salt = blake2b(
+      concatBytes(SALT_PREFIX, base64UrlToBytes(preview.sid)),
+      { dkLen: 32 },
+    );
+    try {
+      return {
+        appKey: hkdf(sha256, sessionKey, salt, APP_INFO, 32),
+        walletKey: hkdf(sha256, sessionKey, salt, WALLET_INFO, 32),
+      };
+    } finally {
+      salt.fill(0);
+    }
+  } finally {
+    privateKey.fill(0);
+    walletPublicKey.fill(0);
+    sharedSecret?.fill(0);
+    sessionKey?.fill(0);
+  }
 };
 
-export const generateWalletConnectKeyPair = () => {
+export const generateConnectWalletKeyPair = () => {
   const privateKey = x25519.utils.randomPrivateKey();
-  return {
-    privateKeyHex: bytesToHex(privateKey),
-    publicKeyHex: bytesToHex(x25519.getPublicKey(privateKey)),
-  };
+  try {
+    return {
+      privateKeyHex: bytesToHex(privateKey),
+      publicKeyHex: bytesToHex(x25519.getPublicKey(privateKey)),
+    };
+  } finally {
+    privateKey.fill(0);
+  }
 };
 
-export const deriveWalletConnectDirectionKeys = (input: {
+export const deriveConnectWalletDirectionKeys = (input: {
   sid: string;
   appPublicKeyHex: string;
   walletPrivateKeyHex: string;
 }) => {
-  const sharedSecret = x25519.getSharedSecret(
-    hexToBytes(input.walletPrivateKeyHex),
-    hexToBytes(input.appPublicKeyHex),
-  );
-  const sessionKey = hkdf(
-    sha256,
-    sharedSecret,
-    X25519_HKDF_SALT,
-    X25519_HKDF_INFO,
-    32,
-  );
-  const salt = blake2b(concatBytes(SALT_PREFIX, base64UrlToBytes(input.sid)), {
-    dkLen: 32,
-  });
-  return {
-    appKey: hkdf(sha256, sessionKey, salt, APP_INFO, 32),
-    walletKey: hkdf(sha256, sessionKey, salt, WALLET_INFO, 32),
-  };
+  const privateKey = hexToBytes(input.walletPrivateKeyHex);
+  const appPublicKey = hexToBytes(input.appPublicKeyHex);
+  let sharedSecret: Uint8Array | null = null;
+  let sessionKey: Uint8Array | null = null;
+  try {
+    sharedSecret = x25519.getSharedSecret(privateKey, appPublicKey);
+    sessionKey = hkdf(
+      sha256,
+      sharedSecret,
+      X25519_HKDF_SALT,
+      X25519_HKDF_INFO,
+      32,
+    );
+    const salt = blake2b(
+      concatBytes(SALT_PREFIX, base64UrlToBytes(input.sid)),
+      { dkLen: 32 },
+    );
+    try {
+      return {
+        appKey: hkdf(sha256, sessionKey, salt, APP_INFO, 32),
+        walletKey: hkdf(sha256, sessionKey, salt, WALLET_INFO, 32),
+      };
+    } finally {
+      salt.fill(0);
+    }
+  } finally {
+    privateKey.fill(0);
+    appPublicKey.fill(0);
+    sharedSecret?.fill(0);
+    sessionKey?.fill(0);
+  }
 };

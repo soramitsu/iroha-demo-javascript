@@ -48,6 +48,9 @@ describe("canonical account-address boundary", () => {
     }).accountId;
 
     expect(() =>
+      normalizeCanonicalAccountIdLiteral(` ${mainnetLiteral}`, "accountId"),
+    ).toThrow();
+    expect(() =>
       normalizeCanonicalAccountIdLiteral("alice@wonderland", "accountId", 369),
     ).toThrow();
     expect(() =>

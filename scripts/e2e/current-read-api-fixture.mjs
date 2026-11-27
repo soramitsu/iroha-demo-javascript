@@ -2,6 +2,13 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:https";
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import {
+  TAIRA_CHAIN_ID,
+  TAIRA_TORII_URL,
+} from "../../src/utils/firstReleaseNetworkIdentity.ts";
+
+export { TAIRA_CHAIN_ID, TAIRA_TORII_URL };
+const releaseHost = new URL(TAIRA_TORII_URL).hostname;
 
 /** Trust this temporary loopback certificate only in the Electron test child. */
 export const createLocalFixtureTls = (directory) => {
@@ -18,9 +25,9 @@ export const createLocalFixtureTls = (directory) => {
       "-days",
       "1",
       "-subj",
-      "/CN=localhost",
+      `/CN=${releaseHost}`,
       "-addext",
-      "subjectAltName=IP:127.0.0.1,DNS:localhost",
+      `subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:${releaseHost}`,
       "-keyout",
       keyPath,
       "-out",
@@ -36,6 +43,57 @@ export const createLocalFixtureTls = (directory) => {
       rmSync(caPath, { force: true });
     },
   };
+};
+
+/** Environment for one isolated Electron child talking to this fixture. */
+export const isolatedElectronEnv = ({ profile, fixture, storageKeyHex }) => {
+  const env = {
+    ...process.env,
+    IROHA_WALLET_TEST_PROFILE: profile,
+    IROHA_WALLET_TEST_STORAGE_KEY: storageKeyHex,
+    IROHA_WALLET_TEST_TORII: JSON.stringify({
+      host: releaseHost,
+      port: fixture.port,
+      caPath: fixture.caPath,
+    }),
+    NODE_EXTRA_CA_CERTS: fixture.caPath,
+  };
+  for (const name of [
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_RENDERER_URL",
+    "NODE_OPTIONS",
+    "VITE_DEFAULT_TORII_URL",
+    "VITE_DEFAULT_CHAIN_ID",
+    "VITE_DEFAULT_CHAIN_PRESET",
+  ]) {
+    delete env[name];
+  }
+  return env;
+};
+
+/** Both public sources must report the exact same genesis NetworkId. */
+export const fixtureIdentityResponse = (
+  path,
+  networkId,
+  networkPrefix = 369,
+) => {
+  if (path === "/v1/accounts/capabilities") {
+    return {
+      schema_version: 1,
+      network_id: networkId,
+      network_prefix: networkPrefix,
+      allowed_signing: ["ed25519"],
+    };
+  }
+  if (path === "/v1/explorer/blocks/1") {
+    return {
+      height: 1,
+      hash: networkId,
+      created_at: "2026-01-01T00:00:00Z",
+      prev_block_hash: null,
+    };
+  }
+  return null;
 };
 
 export const createCurrentReadApiFixture = async ({ tls, networkId }) => {
@@ -77,6 +135,12 @@ export const createCurrentReadApiFixture = async ({ tls, networkId }) => {
   const requests = [];
   const server = createServer(tls.options, (req, res) => {
     const path = new URL(req.url, "https://localhost").pathname;
+    const identity = fixtureIdentityResponse(path, networkId);
+    if (req.method === "GET" && identity) {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify(identity));
+      return;
+    }
     const canonicalAuth = [
       "x-iroha-account",
       "x-iroha-signature",

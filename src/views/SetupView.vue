@@ -231,7 +231,7 @@ const activeNetworkPreset = computed(() =>
   CHAIN_PRESETS.find(
     (preset) =>
       preset.connection.toriiUrl === connectionForm.toriiUrl &&
-      preset.connection.networkId === connectionForm.networkId &&
+      preset.connection.chainId === connectionForm.chainId &&
       preset.connection.networkPrefix === connectionForm.networkPrefix,
   ),
 );

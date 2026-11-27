@@ -1,12 +1,34 @@
+import { requireClipboardText } from "./clipboard";
+import { ToriiClient, discoverNetworkIdentity } from "@iroha/iroha-js";
+import {
+  TAIRA_TORII_URL,
+  TAIRA_NETWORK_PREFIX,
+  MINAMOTO_TORII_URL,
+  MINAMOTO_NETWORK_PREFIX,
+} from "../src/utils/firstReleaseNetworkIdentity";
+import {
+  NetworkIdentityPinStore,
+  pinMatchesIdentity,
+} from "./networkIdentityPinStore";
+import { nodeFetch } from "./nodeFetch";
+import { normalizeEndpointUrl } from "../src/utils/endpoint";
+import { assertTrustedMainFrameIpcSender } from "./ipcTrustedMainFrame";
+import {
+  IROHA_CONNECT_DEEP_LINK_AVAILABLE_CHANNEL,
+  IROHA_CONNECT_TAKE_DEEP_LINK_CHANNEL,
+} from "./irohaConnectDeepLinkChannels";
+import { formatConnectTransactionReviewLines } from "../src/utils/connectTransactionReview";
 import {
   app,
   BrowserWindow,
+  clipboard,
   desktopCapturer,
   dialog,
   ipcMain,
   nativeTheme,
   protocol,
   session,
+  shell,
   systemPreferences,
 } from "electron";
 import { fileURLToPath } from "node:url";
@@ -19,7 +41,8 @@ import { registerWalletFileHandlers } from "./walletFiles";
 import { SecureVault } from "./secureVault";
 import {
   extractKaigiDeepLinkFromArgv,
-  parseKaigiDeepLinkToHashRoute,
+  parseWalletDeepLink,
+  extractIrohaConnectDeepLinkFromArgv,
 } from "./deepLink";
 import {
   registerDisplayMediaRequestHandler,
@@ -29,11 +52,14 @@ import {
   RENDERER_PROTOCOL_PRIVILEGES,
   RENDERER_PROTOCOL_SCHEME,
   readRendererProtocolAsset,
+  rendererSecurityHeadersForDestination,
+  isTrustedRendererNavigationUrl,
+  isSafeExternalNavigationUrl,
   resolveRendererEntryUrl,
 } from "./rendererProtocol";
 import {
   IROHA_CONNECT_CONFIRMATION_CHANNEL,
-  type IrohaConnectConfirmation,
+  isIrohaConnectConfirmation,
 } from "./irohaConnectBoundary";
 import {
   SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL,
@@ -63,6 +89,7 @@ const getTrustedRendererUrl = () =>
 let mainWindow: BrowserWindow | null = null;
 let appearance: AppearanceController;
 const appearanceReadiness = new WeakMap<BrowserWindow, AppearanceReadiness>();
+let pendingIrohaConnectUri = extractIrohaConnectDeepLinkFromArgv(process.argv);
 let pendingKaigiHashRoute: string | null = extractKaigiDeepLinkFromArgv(
   process.argv,
 );
@@ -128,6 +155,31 @@ const queueKaigiHashRoute = (hashRoute: string | null) => {
   }
 };
 
+const queueIrohaConnectDeepLink = (uri: string | null) => {
+  if (!uri) {
+    return;
+  }
+  pendingIrohaConnectUri = uri;
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) {
+    return;
+  }
+  if (window.isMinimized()) window.restore();
+  window.focus();
+  if (!window.webContents.isLoadingMainFrame()) {
+    window.webContents.send(IROHA_CONNECT_DEEP_LINK_AVAILABLE_CHANNEL);
+  }
+};
+
+const handleWalletDeepLink = (url: string) => {
+  const link = parseWalletDeepLink(url);
+  if (link?.kind === "kaigi") {
+    queueKaigiHashRoute(link.hashRoute);
+  } else if (link?.kind === "connect") {
+    queueIrohaConnectDeepLink(link.uri);
+  }
+};
+
 const registerKaigiProtocol = () => {
   if (process.defaultApp && process.argv.length >= 2) {
     app.setAsDefaultProtocolClient("iroha", process.execPath, [
@@ -155,7 +207,9 @@ const registerRendererProtocol = () => {
         status: 200,
         headers: {
           "Content-Type": asset.contentType,
-          "X-Content-Type-Options": "nosniff",
+          ...rendererSecurityHeadersForDestination(
+            request.destination || request.headers.get("Sec-Fetch-Dest") || "",
+          ),
         },
       });
     } catch {
@@ -166,11 +220,12 @@ const registerRendererProtocol = () => {
 
 app.on("second-instance", (_event, argv) => {
   queueKaigiHashRoute(extractKaigiDeepLinkFromArgv(argv));
+  queueIrohaConnectDeepLink(extractIrohaConnectDeepLinkFromArgv(argv));
 });
 
 app.on("open-url", (event, url) => {
   event.preventDefault();
-  queueKaigiHashRoute(parseKaigiDeepLinkToHashRoute(url));
+  handleWalletDeepLink(url);
 });
 
 const createWindow = () => {
@@ -193,6 +248,17 @@ const createWindow = () => {
       webSecurity: true,
     },
   });
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (isSafeExternalNavigationUrl(url))
+      void shell.openExternal(url).catch(() => undefined);
+    return { action: "deny" };
+  });
+  const guardNavigation = (event: { url: string; preventDefault(): void }) => {
+    if (!isTrustedRendererNavigationUrl(event.url, getTrustedRendererUrl()))
+      event.preventDefault();
+  };
+  window.webContents.on("will-navigate", guardNavigation);
+  window.webContents.on("will-redirect", guardNavigation);
   appearanceReadiness.set(
     window,
     new AppearanceReadiness(
@@ -223,47 +289,125 @@ const vpnRuntime = new VpnRuntime({
 });
 const secureVault = new SecureVault(app.getPath("userData"));
 
+const pins = new NetworkIdentityPinStore(app.getPath("userData"));
+const discoverIdentity = async (toriiUrl: string) => {
+  const client = new ToriiClient(toriiUrl, {
+    fetchImpl: nodeFetch,
+    maxRetries: 0,
+  });
+  const result = await discoverNetworkIdentity(client, {
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (
+    (toriiUrl === TAIRA_TORII_URL &&
+      result.networkPrefix !== TAIRA_NETWORK_PREFIX) ||
+    (toriiUrl === MINAMOTO_TORII_URL &&
+      result.networkPrefix !== MINAMOTO_NETWORK_PREFIX)
+  )
+    throw new Error(
+      "Endpoint reports a different network prefix from its release profile.",
+    );
+  return {
+    networkId: result.networkId.literal,
+    networkPrefix: result.networkPrefix,
+  };
+};
+const registerNetworkIdentityHandlers = () => {
+  ipcMain.handle("network-identity:resolve", async (event, url: string) => {
+    assertTrustedMainFrameIpcEvent(event);
+    const endpoint = normalizeEndpointUrl(url);
+    const identity = await discoverIdentity(endpoint);
+    const pin = pins.pinFirstUse(endpoint, identity);
+    return { ...pin, matchesObservation: pinMatchesIdentity(pin, identity) };
+  });
+  ipcMain.handle(
+    "network-identity:confirm",
+    async (event, url: string, expectedId: string) => {
+      assertTrustedMainFrameIpcEvent(event);
+      const owner = BrowserWindow.fromWebContents(event.sender);
+      if (!owner) throw new Error("Wallet window is unavailable.");
+      const endpoint = normalizeEndpointUrl(url);
+      const identity = await discoverIdentity(endpoint);
+      const previous = pins.read(endpoint);
+      if (!previous || identity.networkId !== expectedId)
+        throw new Error("Endpoint identity changed during review.");
+      if (pinMatchesIdentity(previous, identity)) return;
+      const answer = await dialog.showMessageBox(owner, {
+        type: "warning",
+        buttons: ["Cancel", "Trust new network"],
+        defaultId: 0,
+        cancelId: 0,
+        message: "Trust the new network identity for this endpoint?",
+        detail: [
+          endpoint,
+          "Previously trusted: " + previous.networkId,
+          "Observed: " + identity.networkId,
+        ].join("\n"),
+      });
+      if (answer.response !== 1) return;
+      const current = await discoverIdentity(endpoint);
+      if (
+        !pinMatchesIdentity(identity, current) ||
+        !pinMatchesIdentity(previous, pins.read(endpoint) ?? current)
+      ) {
+        throw new Error("Endpoint identity changed during review.");
+      }
+      pins.replaceConfirmed(endpoint, current);
+    },
+  );
+};
+
+const handleTrustedIpc = (
+  channel: string,
+  handler: Parameters<typeof ipcMain.handle>[1],
+) => {
+  ipcMain.handle(channel, (event, ...args) => {
+    assertTrustedMainFrameIpcEvent(event);
+    return handler(event, ...args);
+  });
+};
+
 const registerVpnHandlers = () => {
-  ipcMain.handle("vpn:getAvailability", (_event, input) =>
+  handleTrustedIpc("vpn:getAvailability", (_event, input) =>
     vpnRuntime.getAvailability(input),
   );
-  ipcMain.handle("vpn:getProfile", (_event, input) =>
+  handleTrustedIpc("vpn:getProfile", (_event, input) =>
     vpnRuntime.getProfile(input),
   );
-  ipcMain.handle("vpn:getStatus", (_event, input) =>
+  handleTrustedIpc("vpn:getStatus", (_event, input) =>
     vpnRuntime.getStatus(input),
   );
-  ipcMain.handle("vpn:connect", (_event, input) => vpnRuntime.connect(input));
-  ipcMain.handle("vpn:disconnect", (_event, input) =>
+  handleTrustedIpc("vpn:connect", (_event, input) => vpnRuntime.connect(input));
+  handleTrustedIpc("vpn:disconnect", (_event, input) =>
     vpnRuntime.disconnect(input),
   );
-  ipcMain.handle("vpn:disconnectLocal", () => vpnRuntime.disconnectLocal());
-  ipcMain.handle("vpn:repair", () => vpnRuntime.repair());
-  ipcMain.handle("vpn:listReceipts", (_event, input) =>
+  handleTrustedIpc("vpn:disconnectLocal", () => vpnRuntime.disconnectLocal());
+  handleTrustedIpc("vpn:repair", () => vpnRuntime.repair());
+  handleTrustedIpc("vpn:listReceipts", (_event, input) =>
     vpnRuntime.listReceipts(input),
   );
 };
 
 const registerVaultHandlers = () => {
-  ipcMain.handle("vault:isAvailable", () => secureVault.isAvailable());
-  ipcMain.handle("vault:storeAccountSecret", (_event, input) =>
+  handleTrustedIpc("vault:isAvailable", () => secureVault.isAvailable());
+  handleTrustedIpc("vault:storeAccountSecret", (_event, input) =>
     secureVault.storeAccountSecret(input),
   );
-  ipcMain.handle("vault:getAccountSecretMaterial", (_event, input) =>
+  handleTrustedIpc("vault:getAccountSecretMaterial", (_event, input) =>
     secureVault.getAccountSecretMaterial(input.accountId),
   );
-  ipcMain.handle("vault:listAccountSecretFlags", (_event, input) =>
+  handleTrustedIpc("vault:listAccountSecretFlags", (_event, input) =>
     secureVault.listAccountSecretFlags(
       Array.isArray(input?.accountIds) ? input.accountIds : [],
     ),
   );
-  ipcMain.handle("vault:storeKaigiHostSessionSecret", (_event, input) =>
+  handleTrustedIpc("vault:storeKaigiHostSessionSecret", (_event, input) =>
     secureVault.storeKaigiHostSessionSecret(input),
   );
-  ipcMain.handle("vault:getKaigiHostSessionSecret", (_event, input) =>
+  handleTrustedIpc("vault:getKaigiHostSessionSecret", (_event, input) =>
     secureVault.getKaigiHostSessionSecret(input?.secretId),
   );
-  ipcMain.handle("vault:deleteKaigiHostSessionSecret", (_event, input) =>
+  handleTrustedIpc("vault:deleteKaigiHostSessionSecret", (_event, input) =>
     secureVault.deleteKaigiHostSessionSecret(input?.secretId),
   );
 };
@@ -278,17 +422,29 @@ const confirmationText = (value: unknown, maxLength = 512) =>
     .trim()
     .slice(0, maxLength);
 
-const isIrohaConnectConfirmation = (
-  value: unknown,
-): value is IrohaConnectConfirmation => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return false;
-  }
-  const kind = (value as { kind?: unknown }).kind;
-  return (
-    kind === "session" ||
-    kind === "sign_request_raw" ||
-    kind === "sign_request_tx"
+const assertTrustedMainFrameIpcEvent = (
+  event: Electron.IpcMainInvokeEvent,
+): void => {
+  assertTrustedMainFrameIpcSender({
+    owner: BrowserWindow.fromWebContents(event.sender),
+    mainWindow,
+    senderFrame: event.senderFrame,
+    mainFrame: event.sender.mainFrame,
+    trustedRendererUrl: getTrustedRendererUrl(),
+  });
+};
+
+const registerIrohaConnectDeepLinkHandler = () => {
+  ipcMain.handle(
+    IROHA_CONNECT_TAKE_DEEP_LINK_CHANNEL,
+    (event, ...args: unknown[]) => {
+      assertTrustedMainFrameIpcEvent(event);
+      if (args.length)
+        throw new Error("Unexpected IrohaConnect deep-link arguments.");
+      const uri = pendingIrohaConnectUri;
+      pendingIrohaConnectUri = null;
+      return uri;
+    },
   );
 };
 
@@ -296,13 +452,9 @@ const registerIrohaConnectConfirmationHandler = () => {
   ipcMain.handle(
     IROHA_CONNECT_CONFIRMATION_CHANNEL,
     async (event, input: unknown) => {
+      assertTrustedMainFrameIpcEvent(event);
       const owner = BrowserWindow.fromWebContents(event.sender);
-      if (
-        !owner ||
-        owner !== mainWindow ||
-        owner.isDestroyed() ||
-        !isIrohaConnectConfirmation(input)
-      ) {
+      if (!owner || !isIrohaConnectConfirmation(input)) {
         return false;
       }
       const requestKind =
@@ -315,16 +467,26 @@ const registerIrohaConnectConfirmationHandler = () => {
         `Account: ${confirmationText(input.accountId)}`,
         `Session: ${confirmationText(input.sid)}`,
         `Endpoint: ${confirmationText(input.toriiUrl)}`,
-        `Chain: ${confirmationText(input.chainId)}`,
+        `Network ID: ${confirmationText(input.networkId)}`,
+        `Network prefix: ${input.networkPrefix}`,
       ];
       if (input.kind === "session") {
         detail.push(
           `Methods: ${confirmationText(input.permissions?.methods.join(", ") || "none")}`,
-          `Resources: ${confirmationText(input.permissions?.resources?.join(", ") || (input.permissions?.resources === null ? "unrestricted" : "none"))}`,
+          `Raw-signing domains: ${confirmationText(input.permissions?.resources?.join(", ") || (input.permissions?.resources === null ? "unrestricted" : "none"))}`,
+        );
+      } else if (input.kind === "sign_request_tx") {
+        // Every decoded instruction is listed; the wallet signs only the
+        // payload hash shown here.
+        detail.push(
+          "",
+          ...formatConnectTransactionReviewLines(input.review).map(
+            (line) => (/^ */u.exec(line)?.[0] ?? "") + line.trimStart(),
+          ),
         );
       } else {
         detail.push(
-          `Domain: ${confirmationText(input.domainTag || "not applicable")}`,
+          `Domain: ${confirmationText(input.domainTag)}`,
           `Bytes: ${Number.isSafeInteger(input.byteLength) ? input.byteLength : 0}`,
           `Preview: ${confirmationText(input.payloadPreviewHex, 192)}`,
         );
@@ -425,21 +587,27 @@ app.whenReady().then(async () => {
     mainWindow.webContents.send("appearance:changed", state);
   });
   registerRendererProtocol();
+  registerNetworkIdentityHandlers();
+  handleTrustedIpc("clipboard:writeText", (_event, text: unknown) =>
+    clipboard.writeText(requireClipboardText(text)),
+  );
   registerVpnHandlers();
   registerVaultHandlers();
+  registerIrohaConnectDeepLinkHandler();
   registerIrohaConnectConfirmationHandler();
   registerSoraCloudLeaseJoinConfirmationHandler();
-  registerMediaPermissionHandlers(
-    session.defaultSession,
-    getTrustedRendererUrl,
+  registerMediaPermissionHandlers(session.defaultSession, {
+    getRendererUrl: getTrustedRendererUrl,
+    getTrustedWebContents: () => mainWindow?.webContents ?? null,
     requestSystemMediaAccess,
     getSystemMediaAccessStatus,
-  );
-  registerDisplayMediaRequestHandler(
-    session.defaultSession,
-    () => desktopCapturer.getSources({ types: ["screen", "window"] }),
-    getTrustedRendererUrl,
-  );
+  });
+  registerDisplayMediaRequestHandler(session.defaultSession, {
+    getSources: () =>
+      desktopCapturer.getSources({ types: ["screen", "window"] }),
+    getRendererUrl: getTrustedRendererUrl,
+    getTrustedMainFrame: () => mainWindow?.webContents.mainFrame ?? null,
+  });
   registerKaigiProtocol();
   createWindow();
 

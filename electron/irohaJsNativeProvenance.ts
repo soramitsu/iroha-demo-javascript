@@ -33,6 +33,7 @@ if (!GIT_REVISION_PATTERN.test(REVIEWED_IROHA_SOURCE_GIT_REVISION)) {
 const REQUIRED_NATIVE_BUILD_PROVENANCE_VERSION = 4;
 const REQUIRED_NATIVE_BUILD_EXECUTION_POLICY = "trusted-local-cargo-v1";
 const MAX_CHECKSUM_MANIFEST_BYTES = 1024 * 1024;
+const MAX_NATIVE_MODULE_BYTES = 256 * 1024 * 1024;
 const SNAPSHOT_DIRECTORY_PREFIX = "sora-iroha-js-native-v1-";
 const SNAPSHOT_DIRECTORY_PATTERN =
   /^sora-iroha-js-native-v1-([1-9][0-9]{0,9})-([A-Za-z0-9]{6})$/u;
@@ -66,7 +67,23 @@ interface MaterializedSnapshot {
   nativeSize: number;
 }
 
-const defaultReadBinaryFile: ReadBinaryFile = (path) => readFileSync(path);
+const defaultReadBinaryFile: ReadBinaryFile = (path) => {
+  const metadata = lstatSync(path);
+  const maximumBytes = path.endsWith(CHECKSUM_FILENAME)
+    ? MAX_CHECKSUM_MANIFEST_BYTES
+    : MAX_NATIVE_MODULE_BYTES;
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    metadata.size <= 0 ||
+    metadata.size > maximumBytes
+  ) {
+    throw new Error(
+      "Packaged native provenance file is not a bounded regular file.",
+    );
+  }
+  return readFileSync(path);
+};
 const materializedSnapshotsByKey = new Map<string, MaterializedSnapshot>();
 const materializedSnapshotKeysByDirectory = new Map<string, string>();
 let snapshotExitCleanupRegistered = false;

@@ -1,18 +1,21 @@
 #!/usr/bin/env node
 
 import assert from "node:assert/strict";
+import { DEFAULT_TORII_URL, normalizeToriiUrl } from "./testnet-preflight.mjs";
 import { configureCurrentWalletNative } from "../current-wallet-native.mjs";
 
 configureCurrentWalletNative();
-const { AccountAddress, LocalSigningContext, NetworkId, ToriiClient } =
-  await import("@iroha/iroha-js");
+const {
+  AccountAddress,
+  LocalSigningContext,
+  NetworkId,
+  ToriiClient,
+  discoverNetworkIdentity,
+} = await import("@iroha/iroha-js");
 const { buildCanonicalJsonRequest } = await import(
   "@iroha/iroha-js/canonical-request"
 );
 
-const DEFAULT_TORII_URL = "https://taira.sora.org";
-const DEFAULT_NETWORK_ID =
-  "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
 const TAIRA_NETWORK_PREFIX = 369;
 const GOVERNANCE_ABI_VERSION = 1;
 const DATA_MODEL_VERSION = 4;
@@ -53,24 +56,9 @@ const REQUIRED_OPERATIONS = [
   "GET /v1/explorer/metrics",
 ];
 
-const normalizeBaseUrl = (value) => {
-  const parsed = new URL(String(value ?? "").trim());
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("E2E_TORII_URL must use HTTP or HTTPS.");
-  }
-  parsed.hash = "";
-  parsed.search = "";
-  parsed.pathname = parsed.pathname.replace(/\/+$/u, "");
-  return parsed.toString().replace(/\/$/u, "");
-};
-
-const toriiUrl = normalizeBaseUrl(
+const toriiUrl = normalizeToriiUrl(
   process.env.E2E_TORII_URL ?? DEFAULT_TORII_URL,
 );
-const expectedNetworkId = NetworkId.parse(
-  process.env.E2E_NETWORK_ID ?? DEFAULT_NETWORK_ID,
-);
-
 const requireOperatorCredential = (name) => {
   const value = String(process.env[name] ?? "").trim();
   if (!value) {
@@ -89,6 +77,17 @@ if (!/^(?:[0-9a-fA-F]{2})+$/u.test(operatorPrivateKeyHex)) {
     "E2E_PRIVATE_KEY_HEX must be non-empty, even-length hexadecimal.",
   );
 }
+const identity = await discoverNetworkIdentity(new ToriiClient(toriiUrl), {
+  signal: AbortSignal.timeout(15_000),
+});
+const expectedNetworkId = identity.networkId;
+assert.equal(identity.networkPrefix, TAIRA_NETWORK_PREFIX);
+if (process.env.E2E_NETWORK_ID)
+  assert.equal(
+    expectedNetworkId.literal,
+    NetworkId.parse(process.env.E2E_NETWORK_ID).literal,
+  );
+
 const operatorPrivateKey = Buffer.from(operatorPrivateKeyHex, "hex");
 
 const fetchJson = async (path, init = {}) => {

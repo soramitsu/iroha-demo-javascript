@@ -5,7 +5,7 @@ import SetupView from "@/views/SetupView.vue";
 import { translate } from "@/i18n/messages";
 import { useSessionStore } from "@/stores/session";
 import type { ConnectionConfig } from "@/stores/session";
-import { TAIRA_CHAIN_PRESET } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 import { accountAddressBridge } from "./helpers/accountAddressBridge";
 
 const deriveAccountAddressMock = vi.fn();

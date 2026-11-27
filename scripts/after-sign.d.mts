@@ -3,16 +3,16 @@ import type { Stats } from "node:fs";
 export type AfterSignContext = Readonly<{
   electronPlatformName?: string;
   appOutDir: string;
-  packager?: Readonly<{
-    appInfo?: Readonly<{ productFilename?: string }>;
+  packager: Readonly<{
+    appInfo: Readonly<{ productFilename: string }>;
   }>;
 }>;
 
 export type AfterSignProcessResult = Readonly<{
   error?: unknown;
   status: number | null;
-  stdout?: string | Buffer;
   stderr?: string | Buffer;
+  stdout?: string | Buffer;
 }>;
 
 export type AfterSignRunProcess = (
@@ -20,9 +20,10 @@ export type AfterSignRunProcess = (
   args: readonly string[],
   options: Readonly<{
     encoding?: "utf8";
-    env?: Readonly<Record<string, string>>;
-    stdio: "ignore" | "pipe";
-    windowsHide: true;
+    env: Readonly<Record<string, string>>;
+    input?: string | Buffer;
+    stdio?: "ignore";
+    windowsHide?: true;
   }>,
 ) => AfterSignProcessResult;
 
@@ -30,24 +31,20 @@ export type AfterSignDependencies = Readonly<{
   environment?: NodeJS.ProcessEnv;
   inspectPath?: (
     path: string,
-  ) => Pick<Stats, "isSymbolicLink"> &
-    Partial<Pick<Stats, "isDirectory" | "isFile">>;
+  ) => Pick<Stats, "isDirectory" | "isFile" | "isSymbolicLink">;
   runProcess?: AfterSignRunProcess;
 }>;
 
-export function verifyWindowsNativeAuthenticode(
+export function verifyWindowsPackageAuthenticode(
   context: AfterSignContext,
   dependencies?: AfterSignDependencies,
 ): void;
 
-export function verifyMacVpnPostSign(
+export function verifyMacPackageSignatures(
   context: AfterSignContext,
   dependencies?: AfterSignDependencies,
 ): void;
 
-export function verifySignedPackage(
+export default function verifyPackagedSignatures(
   context: AfterSignContext,
-  dependencies?: AfterSignDependencies,
 ): void;
-
-export default verifySignedPackage;

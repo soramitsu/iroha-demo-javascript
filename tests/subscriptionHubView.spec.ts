@@ -14,7 +14,8 @@ import {
   reconcileSubscriptionMutation,
 } from "@/services/iroha";
 import type { SubscriptionListItemView } from "@/types/iroha";
-import { TAIRA_CHAIN_ID, TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 vi.mock("@/services/iroha", async () => ({
   ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,

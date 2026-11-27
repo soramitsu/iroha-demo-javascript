@@ -8,7 +8,7 @@ shipped.
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 24 or newer
 - the current Iroha checkout at `../iroha`
 - Rust and the native build prerequisites required by
   `../iroha/javascript/iroha_js`
@@ -19,11 +19,7 @@ The SDK dependency is intentionally direct:
 @iroha/iroha-js -> ../iroha/javascript/iroha_js
 ```
 
-`npm install` runs the native postinstall checks. `npm run build:sdk` publishes
-the sibling SDK's current `src` tree to `dist`; `npm run prepare:sdk` then
-requires both trees to be byte-for-byte identical and verifies the exact APIs
-this wallet uses. Development, typecheck, test, and build entrypoints run these
-gates automatically. They never download or select an older SDK.
+Prepare the sibling SDK with its own `npm ci` and `npm run build:dist` before installing the wallet. Run `npm run prepare:sdk` here to verify that the SDK distribution matches its source and exports the APIs the wallet uses. Wallet builds stage the native binding outside the sibling checkout.
 
 ## Development
 
@@ -36,7 +32,7 @@ Verification:
 
 ```bash
 npm run lint
-npm run build:sdk
+npm run prepare:sdk
 npm run typecheck
 npm test
 npm run build
@@ -72,6 +68,7 @@ selector, authentication, and response-bound contracts.
 - **Wallet / Send / Receive** — authenticated balances and history,
   transparent asset transfers, signed alias resolution, and the explorer's
   canonical account QR contract.
+- **IrohaConnect** — pair from a wallet-role link or QR. Both approval surfaces show the SDK-decoded transaction before signing its payload hash. Raw-message requests use the account’s registered off-chain signing key and approved domain.
 - **Staking** — exact Nexus lifecycle v1 and public-lane validator, stake,
   reward, bond, finalize, claim, and registration contracts. New unbond
   scheduling stays disabled until Torii publishes a wallet-safe public policy
@@ -114,14 +111,11 @@ TAIRA is the default profile:
 ```text
 Torii:        https://taira.sora.org
 chainId:      fc56984b-2be7-431d-840e-21514d1883f0
-NetworkId:    hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774
+NetworkId:    discovered from account capabilities and the genesis block
 I105 prefix:  369
 ```
 
-The archived `809574f5-…` Taira deployment fingerprint is deny-listed for
-writes. Minamoto remains a selectable profile, but operations requiring a
-canonical signed request remain fail-closed until its exact `NetworkId` is
-configured and independently verified.
+Electron verifies both identity sources and stores a per-endpoint pin. The official TAIRA profile follows verified testnet resets automatically. Other endpoints keep their first verified identity until you confirm a change in Settings. Writes require the exact TAIRA or Minamoto release profile and its advertised operations. Custom endpoints support reads.
 
 ## Read-only live contract gate
 

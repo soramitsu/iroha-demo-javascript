@@ -25,12 +25,14 @@ vi.mock("node:https", async (importOriginal) => {
 type MockRequest = EventEmitter & {
   end: ReturnType<typeof vi.fn>;
   destroy: ReturnType<typeof vi.fn>;
+  setTimeout: ReturnType<typeof vi.fn>;
 };
 
 type MockResponse = EventEmitter & {
   statusCode: number;
   statusMessage: string;
   headers: Record<string, string | string[] | undefined>;
+  destroy: ReturnType<typeof vi.fn>;
 };
 
 const createMockRequest = (): MockRequest => {
@@ -42,6 +44,7 @@ const createMockRequest = (): MockRequest => {
     }
     request.emit("close");
   });
+  request.setTimeout = vi.fn();
   return request;
 };
 
@@ -54,6 +57,11 @@ const createMockResponse = (input: {
   response.statusCode = input.statusCode;
   response.statusMessage = input.statusMessage;
   response.headers = input.headers ?? {};
+  response.destroy = vi.fn((error?: unknown) => {
+    if (error) {
+      response.emit("error", error);
+    }
+  });
   return response;
 };
 
@@ -65,6 +73,40 @@ describe("nodeFetch", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("rejects plaintext transport to non-loopback hosts", async () => {
+    const { nodeFetch } = await import("../electron/nodeFetch");
+
+    await expect(nodeFetch("http://torii.example/health")).rejects.toThrow(
+      "requires HTTPS for non-loopback URLs",
+    );
+    expect(httpRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects URL credentials and fragments before opening a socket", async () => {
+    const { nodeFetch } = await import("../electron/nodeFetch");
+
+    await expect(
+      nodeFetch("https://user:secret@torii.example/health"),
+    ).rejects.toThrow("must not include credentials");
+    await expect(
+      nodeFetch("https://torii.example/health#unexpected"),
+    ).rejects.toThrow("must not include fragments");
+    expect(httpsRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized URLs before parsing or opening a socket", async () => {
+    const { NODE_FETCH_MAX_URL_CHARACTERS, nodeFetch } = await import(
+      "../electron/nodeFetch"
+    );
+
+    await expect(
+      nodeFetch(
+        `https://torii.example/${"a".repeat(NODE_FETCH_MAX_URL_CHARACTERS)}`,
+      ),
+    ).rejects.toThrow("URL exceeds its first-release length limit");
+    expect(httpsRequestMock).not.toHaveBeenCalled();
   });
 
   it("performs GET requests and returns JSON responses", async () => {
@@ -98,7 +140,7 @@ describe("nodeFetch", () => {
     );
 
     const { nodeFetch } = await import("../electron/nodeFetch");
-    const response = await nodeFetch("http://taira.sora.org/health", {
+    const response = await nodeFetch("http://127.0.0.1/health", {
       method: "GET",
       headers: {
         Accept: "application/json",
@@ -144,7 +186,7 @@ describe("nodeFetch", () => {
     );
 
     const { nodeFetch } = await import("../electron/nodeFetch");
-    const response = await nodeFetch("http://taira.sora.org/submit", {
+    const response = await nodeFetch("http://127.0.0.1/submit", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -157,7 +199,7 @@ describe("nodeFetch", () => {
       Buffer.from('{"hello":"world"}', "utf8"),
     );
     const [url, options, callback] = httpRequestMock.mock.calls[0] ?? [];
-    expect(String(url)).toBe("http://taira.sora.org/submit");
+    expect(String(url)).toBe("http://127.0.0.1/submit");
     expect(options).toMatchObject({
       method: "POST",
       headers: {
@@ -167,6 +209,294 @@ describe("nodeFetch", () => {
     });
     expect(callback).toEqual(expect.any(Function));
     await expect(response.json()).resolves.toEqual({ ok: true });
+  });
+
+  it("replaces caller-supplied framing headers with the exact body length", async () => {
+    const request = createMockRequest();
+    httpRequestMock.mockImplementation(
+      (
+        _url: URL,
+        _options: unknown,
+        callback: (response: MockResponse) => void,
+      ) => {
+        const response = createMockResponse({
+          statusCode: 204,
+          statusMessage: "No Content",
+        });
+        queueMicrotask(() => {
+          callback(response);
+          queueMicrotask(() => response.emit("end"));
+        });
+        return request;
+      },
+    );
+
+    const { nodeFetch } = await import("../electron/nodeFetch");
+    await nodeFetch("http://127.0.0.1/submit", {
+      method: "POST",
+      headers: {
+        Host: "internal.invalid",
+        "Content-Length": "999999",
+        "Transfer-Encoding": "chunked",
+      },
+      body: "safe",
+    });
+
+    const [, options] = httpRequestMock.mock.calls[0] ?? [];
+    expect(options).toMatchObject({
+      headers: { "content-length": "4" },
+    });
+    expect(options.headers).not.toHaveProperty("Host");
+    expect(options.headers).not.toHaveProperty("Content-Length");
+    expect(options.headers).not.toHaveProperty("Transfer-Encoding");
+  });
+
+  it("rejects oversized responses before buffering their body", async () => {
+    const request = createMockRequest();
+    const { NODE_FETCH_MAX_BODY_BYTES, nodeFetch } = await import(
+      "../electron/nodeFetch"
+    );
+    const response = createMockResponse({
+      statusCode: 200,
+      statusMessage: "OK",
+      headers: { "content-length": String(NODE_FETCH_MAX_BODY_BYTES + 1) },
+    });
+    httpRequestMock.mockImplementation(
+      (
+        _url: URL,
+        _options: unknown,
+        callback: (value: MockResponse) => void,
+      ) => {
+        queueMicrotask(() => callback(response));
+        return request;
+      },
+    );
+
+    await expect(nodeFetch("http://127.0.0.1/oversized")).rejects.toThrow(
+      "nodeFetch response body exceeds",
+    );
+    expect(response.destroy).toHaveBeenCalled();
+  });
+
+  it("lets one request raise its response budget up to the ceiling", async () => {
+    const {
+      NODE_FETCH_MAX_BODY_BYTES,
+      NODE_FETCH_MAX_RESPONSE_BYTES_CEILING,
+      nodeFetch,
+    } = await import("../electron/nodeFetch");
+    const respondWith = (declaredLength: number) => {
+      const request = createMockRequest();
+      const response = createMockResponse({
+        statusCode: 200,
+        statusMessage: "OK",
+        headers: { "content-length": String(declaredLength) },
+      });
+      httpRequestMock.mockImplementation(
+        (
+          _url: URL,
+          _options: unknown,
+          callback: (value: MockResponse) => void,
+        ) => {
+          queueMicrotask(() => {
+            callback(response);
+            response.emit("data", Buffer.from("{}"));
+            response.emit("end");
+          });
+          return request;
+        },
+      );
+      return response;
+    };
+
+    // Above the default budget, within the raised one.
+    respondWith(NODE_FETCH_MAX_BODY_BYTES + 1);
+    const raised = await nodeFetch("http://127.0.0.1/openapi.json", undefined, {
+      maxResponseBytes: NODE_FETCH_MAX_RESPONSE_BYTES_CEILING,
+    });
+    await expect(raised.text()).resolves.toBe("{}");
+
+    // The default stays in force for every other request.
+    const defaulted = respondWith(NODE_FETCH_MAX_BODY_BYTES + 1);
+    await expect(nodeFetch("http://127.0.0.1/other")).rejects.toThrow(
+      `nodeFetch response body exceeds ${NODE_FETCH_MAX_BODY_BYTES} bytes.`,
+    );
+    expect(defaulted.destroy).toHaveBeenCalled();
+
+    // A raised budget is still a budget.
+    const oversized = respondWith(NODE_FETCH_MAX_RESPONSE_BYTES_CEILING + 1);
+    await expect(
+      nodeFetch("http://127.0.0.1/openapi.json", undefined, {
+        maxResponseBytes: NODE_FETCH_MAX_RESPONSE_BYTES_CEILING,
+      }),
+    ).rejects.toThrow("nodeFetch response body exceeds");
+    expect(oversized.destroy).toHaveBeenCalled();
+  });
+
+  it("rejects a response budget outside its bounds before opening a socket", async () => {
+    const { NODE_FETCH_MAX_RESPONSE_BYTES_CEILING, nodeFetch } = await import(
+      "../electron/nodeFetch"
+    );
+    for (const maxResponseBytes of [
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      NODE_FETCH_MAX_RESPONSE_BYTES_CEILING + 1,
+    ]) {
+      await expect(
+        nodeFetch("http://127.0.0.1/openapi.json", undefined, {
+          maxResponseBytes,
+        }),
+      ).rejects.toThrow(RangeError);
+    }
+    expect(httpRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["POST", 204],
+    ["GET", 205],
+    ["GET", 304],
+    ["HEAD", 200],
+  ] as const)(
+    "returns a null body for %s with status %i",
+    async (method, statusCode) => {
+      const request = createMockRequest();
+      const { NODE_FETCH_MAX_BODY_BYTES, nodeFetch } = await import(
+        "../electron/nodeFetch"
+      );
+      const response = createMockResponse({
+        statusCode,
+        statusMessage: "",
+        // HEAD and 304 describe a representation this request never reads,
+        // so even an over-limit declared length must not reject them.
+        headers:
+          method === "HEAD" || statusCode === 304
+            ? { "content-length": String(NODE_FETCH_MAX_BODY_BYTES + 1) }
+            : {},
+      });
+      httpRequestMock.mockImplementation(
+        (
+          _url: URL,
+          _options: unknown,
+          callback: (value: MockResponse) => void,
+        ) => {
+          queueMicrotask(() => {
+            callback(response);
+            response.emit("end");
+          });
+          return request;
+        },
+      );
+
+      const result = await nodeFetch(
+        "http://127.0.0.1/v1/pipeline/transactions",
+        { method },
+      );
+
+      expect(result.status).toBe(statusCode);
+      expect(result.body).toBeNull();
+      await expect(result.text()).resolves.toBe("");
+      expect(response.destroy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects a status the Fetch API cannot represent instead of throwing from the socket callback", async () => {
+    const request = createMockRequest();
+    const response = createMockResponse({
+      statusCode: 999,
+      statusMessage: "",
+    });
+    httpRequestMock.mockImplementation(
+      (
+        _url: URL,
+        _options: unknown,
+        callback: (value: MockResponse) => void,
+      ) => {
+        queueMicrotask(() => {
+          callback(response);
+          response.emit("end");
+        });
+        return request;
+      },
+    );
+    const { nodeFetch } = await import("../electron/nodeFetch");
+
+    await expect(nodeFetch("http://127.0.0.1/odd-status")).rejects.toThrow(
+      RangeError,
+    );
+  });
+
+  it("rejects oversized Blob request bodies before copying or opening a socket", async () => {
+    const { NODE_FETCH_MAX_BODY_BYTES, nodeFetch } = await import(
+      "../electron/nodeFetch"
+    );
+    const oversized = new Blob([new Uint8Array(NODE_FETCH_MAX_BODY_BYTES + 1)]);
+
+    await expect(
+      nodeFetch("http://127.0.0.1/oversized-request", {
+        method: "POST",
+        body: oversized,
+      }),
+    ).rejects.toThrow("nodeFetch request body exceeds");
+    expect(httpRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized strings and unsupported body types before opening a socket", async () => {
+    const { NODE_FETCH_MAX_BODY_BYTES, nodeFetch } = await import(
+      "../electron/nodeFetch"
+    );
+
+    await expect(
+      nodeFetch("http://127.0.0.1/oversized-string", {
+        method: "POST",
+        body: "x".repeat(NODE_FETCH_MAX_BODY_BYTES + 1),
+      }),
+    ).rejects.toThrow("nodeFetch request body exceeds");
+    await expect(
+      nodeFetch("http://127.0.0.1/unsupported-body", {
+        method: "POST",
+        body: { compatibility: "forbidden" } as never,
+      }),
+    ).rejects.toThrow("unsupported request body type");
+    expect(httpRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("bounds Request-object bodies while reading instead of copying them first", async () => {
+    const { NODE_FETCH_MAX_BODY_BYTES, nodeFetch } = await import(
+      "../electron/nodeFetch"
+    );
+    const request = new Request("http://127.0.0.1/oversized-request-object", {
+      method: "POST",
+      body: new Uint8Array(NODE_FETCH_MAX_BODY_BYTES + 1),
+    });
+    const arrayBufferSpy = vi.spyOn(Request.prototype, "arrayBuffer");
+
+    await expect(nodeFetch(request)).rejects.toThrow(
+      "nodeFetch request body exceeds",
+    );
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+    expect(httpRequestMock).not.toHaveBeenCalled();
+  });
+
+  it("can abort while a Request-object body stream is still being read", async () => {
+    const { nodeFetch } = await import("../electron/nodeFetch");
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        // Leave the body pending until the caller aborts it.
+      },
+    });
+    const request = new Request("http://127.0.0.1/pending-request-object", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    const controller = new AbortController();
+    const pending = nodeFetch(request, { signal: controller.signal });
+
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(httpRequestMock).not.toHaveBeenCalled();
   });
 
   it("encodes account IDs in JSON request bodies as UTF-8 bytes", async () => {
@@ -196,9 +526,10 @@ describe("nodeFetch", () => {
       },
     );
 
-    const body = JSON.stringify({ payload: "current-request" });
+    const accountId = "testuロ1NtルaFbdカ";
+    const body = JSON.stringify({ account_id: accountId });
     const { nodeFetch } = await import("../electron/nodeFetch");
-    const response = await nodeFetch("http://taira.sora.org/v1/example", {
+    const response = await nodeFetch("http://127.0.0.1/onboard", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -225,7 +556,7 @@ describe("nodeFetch", () => {
 
     const { nodeFetch } = await import("../electron/nodeFetch");
     const controller = new AbortController();
-    const promise = nodeFetch("http://taira.sora.org/slow", {
+    const promise = nodeFetch("http://127.0.0.1/slow", {
       signal: controller.signal,
     });
 
@@ -235,6 +566,28 @@ describe("nodeFetch", () => {
       name: "AbortError",
     });
     expect(request.destroy).toHaveBeenCalled();
+  });
+
+  it("enforces a wall-clock deadline even when a peer could keep the socket active", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = createMockRequest();
+      httpRequestMock.mockReturnValue(request);
+      const { NODE_FETCH_TIMEOUT_MS, nodeFetch } = await import(
+        "../electron/nodeFetch"
+      );
+      const pending = nodeFetch("http://127.0.0.1/drip");
+      const rejection = expect(pending).rejects.toThrow(
+        `exceeded its ${NODE_FETCH_TIMEOUT_MS} ms deadline`,
+      );
+
+      await vi.advanceTimersByTimeAsync(NODE_FETCH_TIMEOUT_MS);
+
+      await rejection;
+      expect(request.destroy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("encodes raw UTF-8 headers for Node transport without passing them through Request", async () => {
@@ -273,7 +626,7 @@ describe("nodeFetch", () => {
       ).__irohaSupportsRawUtf8Headers,
     ).not.toBe(true);
     const accountId = "testuロ1NtルaFbdカ";
-    const response = await nodeFetch("http://taira.sora.org/v1/vpn/profile", {
+    const response = await nodeFetch("http://127.0.0.1/v1/vpn/profile", {
       method: "GET",
       headers: {
         "X-Iroha-Account": accountId,
@@ -288,7 +641,7 @@ describe("nodeFetch", () => {
 
     expect(response.ok).toBe(true);
     const [url, options, callback] = httpRequestMock.mock.calls[0] ?? [];
-    expect(String(url)).toBe("http://taira.sora.org/v1/vpn/profile");
+    expect(String(url)).toBe("http://127.0.0.1/v1/vpn/profile");
     expect(options).toMatchObject({
       method: "GET",
       headers: {
@@ -327,7 +680,7 @@ describe("nodeFetch", () => {
     );
 
     const { nodeFetch } = await import("../electron/nodeFetch");
-    const input = new Request("http://taira.sora.org/v1/vpn/sessions", {
+    const input = new Request("http://127.0.0.1/v1/vpn/sessions", {
       method: "POST",
       headers: {
         Accept: "application/json",
@@ -353,131 +706,4 @@ describe("nodeFetch", () => {
       expect.any(Function),
     );
   });
-
-  it.each([
-    ["POST", 204],
-    ["GET", 205],
-    ["GET", 304],
-    ["HEAD", 200],
-  ] as const)(
-    "returns a null body for %s with status %i",
-    async (method, statusCode) => {
-      const request = createMockRequest();
-      const response = createMockResponse({
-        statusCode,
-        statusMessage: "",
-        headers:
-          method === "HEAD" || statusCode === 304
-            ? { "content-length": "512" }
-            : {},
-      });
-      httpRequestMock.mockImplementation((_url, _options, callback) => {
-        queueMicrotask(() => {
-          callback(response);
-          response.emit("end");
-        });
-        return request;
-      });
-      const { nodeFetch } = await import("../electron/nodeFetch");
-      const result = await nodeFetch(
-        "http://torii.example/v1/pipeline/transactions",
-        { method },
-        { maxResponseBytes: 0 },
-      );
-      expect(result.status).toBe(statusCode);
-      expect(result.body).toBeNull();
-      await expect(result.text()).resolves.toBe("");
-    },
-  );
-
-  it.each([
-    ["without a declared length", {}],
-    ["with a misleading declared length", { "content-length": "1" }],
-  ])("destroys the response at the byte limit %s", async (_label, headers) => {
-    const request = createMockRequest();
-    const response = createMockResponse({
-      statusCode: 200,
-      statusMessage: "OK",
-      headers,
-    });
-    httpRequestMock.mockImplementation((_url, _options, callback) => {
-      queueMicrotask(() => {
-        callback(response);
-        response.emit("data", Buffer.from("1234"));
-        response.emit("data", Buffer.from("5"));
-        response.emit("data", Buffer.alloc(1024));
-        response.emit("end");
-      });
-      return request;
-    });
-    const { nodeFetch, ResponseByteLimitError } = await import(
-      "../electron/nodeFetch"
-    );
-    await expect(
-      nodeFetch("http://torii.example/history", undefined, {
-        maxResponseBytes: 4,
-      }),
-    ).rejects.toBeInstanceOf(ResponseByteLimitError);
-    expect(request.destroy).toHaveBeenCalledTimes(1);
-  });
-
-  it("rejects oversized Content-Length before receiving any body", async () => {
-    const request = createMockRequest();
-    const response = createMockResponse({
-      statusCode: 200,
-      statusMessage: "OK",
-      headers: { "content-length": "5" },
-    });
-    httpRequestMock.mockImplementation((_url, _options, callback) => {
-      queueMicrotask(() => callback(response));
-      return request;
-    });
-    const { nodeFetch, ResponseByteLimitError } = await import(
-      "../electron/nodeFetch"
-    );
-    await expect(
-      nodeFetch("http://torii.example/history", undefined, {
-        maxResponseBytes: 4,
-      }),
-    ).rejects.toBeInstanceOf(ResponseByteLimitError);
-    expect(response.listenerCount("data")).toBe(0);
-    expect(request.destroy).toHaveBeenCalledTimes(1);
-  });
-
-  it("accepts a response exactly at the optional byte limit", async () => {
-    const request = createMockRequest();
-    const response = createMockResponse({
-      statusCode: 200,
-      statusMessage: "OK",
-      headers: { "content-length": "4" },
-    });
-    httpRequestMock.mockImplementation((_url, _options, callback) => {
-      queueMicrotask(() => {
-        callback(response);
-        response.emit("data", Buffer.from("12"));
-        response.emit("data", Buffer.from("34"));
-        response.emit("end");
-      });
-      return request;
-    });
-    const { nodeFetch } = await import("../electron/nodeFetch");
-    const result = await nodeFetch("http://torii.example/history", undefined, {
-      maxResponseBytes: 4,
-    });
-    await expect(result.text()).resolves.toBe("1234");
-    expect(request.destroy).not.toHaveBeenCalled();
-  });
-
-  it.each([-1, NaN, Infinity, 1.5])(
-    "rejects an invalid byte bound %s before opening a socket",
-    async (maxResponseBytes) => {
-      const { nodeFetch } = await import("../electron/nodeFetch");
-      await expect(
-        nodeFetch("http://torii.example/history", undefined, {
-          maxResponseBytes,
-        }),
-      ).rejects.toThrow("safe integer");
-      expect(httpRequestMock).not.toHaveBeenCalled();
-    },
-  );
 });

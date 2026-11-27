@@ -6,7 +6,7 @@ import type {
   VpnLocalController,
   VpnControllerStatus,
 } from "../electron/vpnController";
-import { TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 const getVpnProfileMock = vi.fn();
 const createVpnQuoteMock = vi.fn();

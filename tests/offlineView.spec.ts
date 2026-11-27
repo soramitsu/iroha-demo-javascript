@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import OfflineView from "@/views/OfflineView.vue";
 import { useSessionStore } from "@/stores/session";
-import { TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 const read = vi.fn();
 vi.mock("@/services/iroha", () => ({

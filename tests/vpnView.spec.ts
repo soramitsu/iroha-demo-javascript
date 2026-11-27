@@ -6,7 +6,7 @@ import VpnView from "@/views/VpnView.vue";
 import { useEndpointStore } from "@/stores/endpoint";
 import { useSessionStore } from "@/stores/session";
 import { useVpnStore } from "@/stores/vpn";
-import { TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 const ALICE_ACCOUNT_ID =
   "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";

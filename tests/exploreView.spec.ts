@@ -7,10 +7,9 @@ import ExploreView from "@/views/ExploreView.vue";
 import {
   MINAMOTO_CHAIN_PRESET,
   MINAMOTO_EXPLORER_URL,
-  TAIRA_CHAIN_PRESET,
   TAIRA_EXPLORER_URL,
-  TAIRA_NETWORK_ID,
 } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET, TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 import { SESSION_STORAGE_KEY, useSessionStore } from "@/stores/session";
 
 const getExplorerMetricsMock = vi.fn();

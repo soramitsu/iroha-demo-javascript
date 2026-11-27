@@ -1,7 +1,11 @@
 // Loopback-only Torii fixture. All meeting records originate from the signed
 // transactions received on this server. Keep request bodies and invites in memory.
 import { createServer } from "node:https";
-import { createLocalFixtureTls } from "./current-read-api-fixture.mjs";
+import {
+  createLocalFixtureTls,
+  fixtureIdentityResponse,
+  TAIRA_TORII_URL,
+} from "./current-read-api-fixture.mjs";
 import { isDeepStrictEqual } from "node:util";
 
 class FixtureAssertion extends Error {}
@@ -254,16 +258,17 @@ export async function createKaigiToriiFixture(sdk, directory) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const bytes = Buffer.concat(chunks);
-      if (path === "/v1/accounts/capabilities")
-        return send({
-          schema_version: 1,
-          network_id:
-            mode === "foreign-network"
-              ? foreignNetwork.literal
-              : network.literal,
-          network_prefix: mode === "mismatch" ? 753 : networkPrefix,
-          allowed_signing: ["ed25519"],
-        });
+      const observedNetwork =
+        mode === "reset" ||
+        (mode === "genesis-conflict" && path === "/v1/explorer/blocks/1")
+          ? foreignNetwork
+          : network;
+      const identity = fixtureIdentityResponse(
+        path,
+        observedNetwork.literal,
+        mode === "mismatch" ? 753 : networkPrefix,
+      );
+      if (req.method === "GET" && identity) return send(identity);
       if (path === "/openapi.json") {
         const advertised = { ...paths };
         if (mode === "no-signals")
@@ -275,14 +280,6 @@ export async function createKaigiToriiFixture(sdk, directory) {
           abi_version: 1,
           data_model_version: 4,
           crypto: { sm: { acceleration: { policy: "scalar-only" } } },
-        });
-      if (path === "/v1/explorer/blocks/1")
-        return send({
-          hash: ["foreign-network", "genesis-conflict"].includes(mode)
-            ? foreignNetwork.literal
-            : network.literal,
-          height: 1,
-          prev_block_hash: null,
         });
       if (path === "/v1/fees/quote" && req.method === "POST") {
         const signer = verifyRead(req, url, bytes);
@@ -408,7 +405,7 @@ export async function createKaigiToriiFixture(sdk, directory) {
         req.method === "POST" &&
         /\/v1\/accounts\/[^/]+\/(?:assets|transactions)\/query$/.test(path)
       )
-        return send({ items: [], next_cursor: null });
+        return send({ items: [], next_cursor: null, total: 0 });
       return send({}, 404);
     } catch (error) {
       // A library error may contain an encoded payload. Expose only our fixed
@@ -425,7 +422,9 @@ export async function createKaigiToriiFixture(sdk, directory) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {
     caPath: tls.caPath,
-    endpoint: "https://127.0.0.1:" + server.address().port,
+    endpoint: TAIRA_TORII_URL,
+    port: server.address().port,
+    resetNetworkId: foreignNetwork.literal,
     networkId: network.literal,
     networkPrefix,
     addParticipant(identity, { ownsCallDomain }) {

@@ -23,11 +23,12 @@ const hexToBuffer = (value: string, label: string): Buffer => {
 };
 
 const requireAccountLiteral = (value: string, label: string): string => {
-  const literal = trimString(value);
-  if (!literal) {
-    throw new Error(`${label} must be a non-empty string.`);
+  if (typeof value !== "string" || !value || value !== value.trim()) {
+    throw new Error(
+      `${label} must be an exact canonical I105 account literal.`,
+    );
   }
-  return literal;
+  return value;
 };
 
 export const normalizeCanonicalAccountIdLiteral = (
@@ -38,9 +39,13 @@ export const normalizeCanonicalAccountIdLiteral = (
   const literal = requireAccountLiteral(value, label);
   if (networkPrefix === undefined) {
     const parsed = AccountAddress.parseEncoded(literal);
-    return parsed.address.toI105(
-      parsed.chainDiscriminant ?? DEFAULT_NETWORK_PREFIX,
-    );
+    if (
+      parsed.chainDiscriminant === undefined ||
+      parsed.chainDiscriminant === null
+    ) {
+      throw new Error(`${label} has no I105 network prefix.`);
+    }
+    return parsed.address.toI105(parsed.chainDiscriminant);
   }
   const prefix = normalizeNetworkPrefix(networkPrefix);
   return AccountAddress.parseEncoded(literal, prefix).address.toI105(prefix);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountCapabilitiesV1 } from "@iroha/iroha-js";
 import { resolveWalletSigningCapabilities } from "../electron/walletSigningCapabilities";
-import { TAIRA_CHAIN_PRESET } from "../src/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 
 const context = {
   toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,

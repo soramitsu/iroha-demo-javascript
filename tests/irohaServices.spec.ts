@@ -12,7 +12,8 @@ import {
   confirmAssetTransfer,
   cancelAssetTransfer,
 } from "@/services/iroha";
-import { TAIRA_CHAIN_ID, TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 const ACCOUNT_ID = "testuﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV";
 const DESTINATION_ACCOUNT_ID =

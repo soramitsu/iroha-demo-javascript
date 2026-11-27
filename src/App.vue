@@ -298,18 +298,32 @@ watch(
   () =>
     [
       session.connection.toriiUrl,
+      session.connection.chainId,
       session.connection.networkId,
       session.connection.networkPrefix,
       session.activeAccountId,
     ] as const,
-  ([toriiUrl, networkId, networkPrefix, accountId]) => {
-    void endpointStatus.inspect({
+  async ([toriiUrl, chainId, networkId, networkPrefix, accountId]) => {
+    const inspection = await endpointStatus.inspect({
       toriiUrl,
-      chainId: session.connection.chainId,
+      chainId,
       networkId,
       networkPrefix,
       accountId: accountId || undefined,
     });
+    const trusted =
+      inspection?.identityStatus === "matched" &&
+      inspection.observed?.networkId;
+    if (
+      trusted &&
+      trusted !== networkId &&
+      session.connection.toriiUrl === toriiUrl &&
+      session.connection.chainId === chainId &&
+      session.connection.networkPrefix === networkPrefix
+    ) {
+      session.updateConnection({ networkId: trusted });
+      session.persistState();
+    }
   },
   { immediate: true },
 );

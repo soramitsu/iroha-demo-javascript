@@ -6,6 +6,10 @@
     "src/utils/accountId.ts",
     "src/utils/assetId.ts",
     "src/utils/chainMetadata.ts",
+    "src/utils/connectTransactionReview.ts",
+    "src/utils/irohaConnect.ts",
+    "src/utils/firstReleaseNetworkIdentity.ts",
+    "src/types/connectTransactionReview.ts",
     "src/utils/errorMessage.ts",
     "src/utils/endpoint.ts",
     "src/utils/endpointFeatures.ts",
@@ -15,8 +19,6 @@
     "src/utils/networkId.ts",
     "src/utils/quantity.ts",
     "src/utils/secretLike.ts",
-    "src/utils/sccpDataSnapshot.ts",
-    "src/utils/sccpProverUrl.ts",
     "src/utils/signingAlgorithms.ts",
     "src/utils/soracloud.ts",
     "src/utils/soraswapConnectWire.ts",
@@ -39,7 +41,7 @@
         "../iroha/javascript/iroha_js/index.d.ts"
       ],
       "@iroha/iroha-js/address": [
-        "../iroha/javascript/iroha_js/index.d.ts"
+        "../iroha/javascript/iroha_js/address.d.ts"
       ],
       "@iroha/iroha-js/connect-browser": [
         "../iroha/javascript/iroha_js/connect.browser.d.ts"
@@ -51,10 +53,7 @@
         "../iroha/javascript/iroha_js/smart-contract-deployment.d.ts"
       ],
       "@iroha/iroha-js/crypto": [
-        "../iroha/javascript/iroha_js/index.d.ts"
-      ],
-      "@iroha/iroha-js/sccp": [
-        "../iroha/javascript/iroha_js/index.d.ts"
+        "../iroha/javascript/iroha_js/crypto.d.ts"
       ],
       "@iroha/iroha-js/transaction-codec": [
         "../iroha/javascript/iroha_js/transaction-codec.d.ts"

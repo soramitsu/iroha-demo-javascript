@@ -9,7 +9,8 @@ import {
 } from "@/services/iroha";
 import { useSubscriptionStore } from "@/stores/subscriptions";
 import type { SubscriptionListItemView } from "@/types/iroha";
-import { TAIRA_CHAIN_ID, TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 vi.mock("@/services/iroha", () => ({
   listSubscriptionPlans: vi.fn(),

@@ -35,24 +35,9 @@ export default defineConfig({
         find: /^@\//u,
         replacement: `${resolve(__dirname, "src")}/`,
       },
-      {
-        find: /^@noble\/ciphers\/chacha$/u,
-        replacement: resolve(
-          __dirname,
-          "node_modules/@noble/ciphers/chacha.js",
-        ),
-      },
-      {
-        find: /^@noble\/hashes\/webcrypto\.js$/u,
-        replacement: resolve(
-          __dirname,
-          "node_modules/@scure/bip39/node_modules/@noble/hashes/webcrypto.js",
-        ),
-      },
       ...buildIrohaSdkAliases(irohaSdkRoot),
       ...buildIrohaConnectWidgetAliases(irohaConnectWidgetRoot),
     ],
-    dedupe: ["@noble/curves", "@noble/hashes"],
   },
   test: {
     // Keep normal and coverage runs on the same native-SDK worker model.
@@ -66,6 +51,7 @@ export default defineConfig({
     environment: "jsdom",
     fileParallelism: false,
     globals: true,
+    globalSetup: ["./vitest.global-setup.ts"],
     setupFiles: ["./vitest.setup.ts"],
     coverage: {
       clean: true,

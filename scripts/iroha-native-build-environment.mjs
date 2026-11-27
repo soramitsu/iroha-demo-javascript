@@ -6,8 +6,7 @@ import { basename, join, resolve } from "node:path";
 
 // Must equal the channel pinned by the sibling Iroha rust-toolchain.toml.
 export const IROHA_NATIVE_RUST_TOOLCHAIN = "1.99.1";
-// The current SDK native build requires an explicit macOS deployment target;
-// Electron 39 itself requires macOS 12 or later.
+// An explicit deployment target is part of the SDK native build identity.
 export const IROHA_NATIVE_MACOS_DEPLOYMENT_TARGET = "12.0";
 
 const fail = (message) => {

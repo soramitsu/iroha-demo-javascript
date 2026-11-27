@@ -57,10 +57,25 @@
           ></span>
           <span>{{ t("Upload QR image") }}</span>
         </button>
+        <button
+          type="button"
+          class="header-connect-button secondary"
+          :disabled="connectBusy"
+          @click="connectScanner.start"
+        >
+          {{ cameraScanning ? t("Stop scanner") : t("Scan QR Code") }}
+        </button>
+        <video
+          v-if="cameraScanning"
+          ref="videoRef"
+          autoplay
+          muted
+          playsinline
+        />
         <input
-          ref="connectScanner.fileInputRef"
+          ref="fileInputRef"
           type="file"
-          accept="image/*"
+          accept="image/png,image/jpeg,image/webp"
           class="sr-only"
           :aria-label="t('Upload QR image')"
           @change="connectScanner.decodeFile"
@@ -83,7 +98,11 @@
           <span class="kv-value">{{ scannedConnectSession.sid }}</span>
         </div>
         <div class="kv monospace">
-          <span class="kv-label">{{ t("Network ID") }}</span>
+          <span class="kv-label">{{ t("Chain ID") }}</span>
+          <span class="kv-value">{{ session.connection.chainId }}</span>
+        </div>
+        <div class="kv monospace">
+          <span class="kv-label">{{ t("NetworkId") }}</span>
           <span class="kv-value">{{ scannedConnectSession.networkId }}</span>
         </div>
         <div v-if="scannedConnectSession.node" class="kv monospace">
@@ -168,7 +187,11 @@
         v-for="detail in pendingConnectRequest?.details || []"
         :key="detail.label"
         class="kv"
-        :class="{ monospace: detail.monospace }"
+        :class="{
+          monospace: detail.monospace,
+          'review-row': detail.wide,
+          error: detail.warning,
+        }"
       >
         <span class="kv-label">{{ detail.label }}</span>
         <span class="kv-value">{{ detail.value }}</span>
@@ -203,7 +226,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import { useAppI18n } from "@/composables/useAppI18n";
 import { useQrScanner } from "@/composables/useQrScanner";
@@ -217,21 +247,26 @@ import {
   rejectIrohaConnectRequest,
   resetIrohaConnectBoundary,
   setIrohaConnectContext,
+  takePendingIrohaConnectDeepLink,
+  IROHA_CONNECT_DEEP_LINK_EVENT,
 } from "@/services/iroha";
 import { useSessionStore } from "@/stores/session";
-import type { EndpointNetworkContext } from "@/types/endpointInspection";
 import { getPublicAccountId } from "@/utils/accountId";
 import {
   assertIrohaConnectEndpointCanPair,
   buildIrohaConnectApprovalRequest,
   parseIrohaConnectUri,
+  type IrohaConnectNetworkContext,
   type ParsedIrohaConnectUri,
   validateIrohaConnectNetworkClaim,
 } from "@/utils/irohaConnect";
+import { connectTransactionReviewRows } from "@/utils/connectTransactionReview";
+import type { ConnectTransactionReview } from "@/types/connectTransactionReview";
 import {
   base64ToBytes,
   bytesToBase64,
   decodeConnectFrame,
+  readIrohaConnectRelayFrame,
   type ConnectPermissions,
 } from "@/utils/soraswapConnectWire";
 
@@ -254,7 +289,7 @@ let scannedConnectOpenApprovalInFlight = false;
 let scannedConnectBoundaryInitialized = false;
 let scannedConnectBoundarySessionToken = "";
 let scannedConnectApprovedAccountId = "";
-let scannedConnectNetworkContext: EndpointNetworkContext | null = null;
+let scannedConnectNetworkContext: IrohaConnectNetworkContext | null = null;
 let scannedConnectContextKey = "";
 const connectApprovalGeneration = ref(0);
 
@@ -262,6 +297,8 @@ interface IrohaConnectDetail {
   label: string;
   value: string;
   monospace?: boolean;
+  wide?: boolean;
+  warning?: boolean;
 }
 
 type PendingConnectRequest = {
@@ -287,6 +324,7 @@ const activeConnectAccountId = computed(
 const currentConnectContextKey = computed(() =>
   JSON.stringify([
     session.connection.toriiUrl,
+    session.connection.chainId,
     session.connection.networkId,
     session.connection.networkPrefix,
     activeConnectAccountId.value,
@@ -295,21 +333,24 @@ const currentConnectContextKey = computed(() =>
 
 const requireMatchingConnectNetwork = async (
   parsed: ParsedIrohaConnectUri,
-): Promise<EndpointNetworkContext> => {
-  const activeNetwork = validateIrohaConnectNetworkClaim(
+): Promise<IrohaConnectNetworkContext> => {
+  const inspection = await inspectEndpoint({
+    toriiUrl: session.connection.toriiUrl,
+    chainId: session.connection.chainId,
+    networkId: session.connection.networkId,
+    networkPrefix: session.connection.networkPrefix,
+  });
+  return validateIrohaConnectNetworkClaim(
     parsed,
-    session.connection,
+    {
+      ...session.connection,
+      networkId: assertIrohaConnectEndpointCanPair(inspection),
+    },
     {
       requireNetworkId: true,
       requireNode: true,
     },
   );
-  const inspection = await inspectEndpoint({
-    ...activeNetwork,
-    accountId: activeConnectAccountId.value,
-  });
-  assertIrohaConnectEndpointCanPair(inspection);
-  return activeNetwork;
 };
 
 const displayOptional = (value: unknown) => {
@@ -332,7 +373,12 @@ const pendingConnectionDetails = computed<IrohaConnectDetail[]>(() => {
     },
     { label: t("Session ID"), value: parsed.sid, monospace: true },
     {
-      label: t("Network ID"),
+      label: t("Chain ID"),
+      value: session.connection.chainId,
+      monospace: true,
+    },
+    {
+      label: "NetworkId",
       value: displayOptional(parsed.networkId),
       monospace: true,
     },
@@ -384,7 +430,28 @@ const buildSigningRequestDetails = (
   payloadPreviewHex: string,
   domainTag: string | null,
   approvedAccountId: string,
+  review: ConnectTransactionReview | null,
 ): IrohaConnectDetail[] => {
+  if (review) {
+    return [
+      {
+        label: t("Active account"),
+        value: approvedAccountId || t("No active wallet"),
+        monospace: true,
+      },
+      { label: t("Session ID"), value: parsed.sid, monospace: true },
+      { label: "NetworkId", value: review.networkId, monospace: true },
+      {
+        label: t("Endpoint"),
+        value: parsed.node || session.connection.toriiUrl,
+        monospace: true,
+      },
+      ...connectTransactionReviewRows(review).map((row) => ({
+        ...row,
+        wide: true,
+      })),
+    ];
+  }
   return [
     {
       label: t("Active account"),
@@ -397,7 +464,12 @@ const buildSigningRequestDetails = (
       monospace: true,
     },
     {
-      label: t("Network ID"),
+      label: t("Chain ID"),
+      value: session.connection.chainId,
+      monospace: true,
+    },
+    {
+      label: "NetworkId",
       value: parsed.networkId,
       monospace: true,
     },
@@ -526,27 +598,11 @@ const waitForConnectSocketOpen = (socket: WebSocket) =>
     );
   });
 
-const connectEventBytes = async (data: MessageEvent["data"]) => {
-  if (data instanceof Uint8Array) {
-    return data;
-  }
-  if (data instanceof ArrayBuffer) {
-    return new Uint8Array(data);
-  }
-  if (ArrayBuffer.isView(data)) {
-    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  }
-  if (data instanceof Blob) {
-    return new Uint8Array(await data.arrayBuffer());
-  }
-  throw new Error("IrohaConnect relay returned a non-binary frame.");
-};
-
 const queueConnectSigningRequest = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
   request: Extract<
-    ReturnType<typeof processIrohaConnectFrame>,
+    Awaited<ReturnType<typeof processIrohaConnectFrame>>,
     { kind: "request" }
   >,
 ) => {
@@ -575,6 +631,7 @@ const queueConnectSigningRequest = (
       request.payloadPreviewHex,
       request.domainTag,
       scannedConnectApprovedAccountId,
+      request.review,
     ),
   };
   connectApprovalStatus.value = t("Waiting for your approval...");
@@ -604,6 +661,16 @@ const approveOpenConnectFrame = async (
   if (!accountId) {
     throw new Error("Choose an active wallet before approving IrohaConnect.");
   }
+  if (appPublicKeyHex !== parsed.appPublicKeyHex) {
+    throw new Error(
+      "The IrohaConnect Open frame app key does not match the scanned session.",
+    );
+  }
+  if (requestedNetworkId !== parsed.networkId) {
+    throw new Error(
+      "The IrohaConnect Open frame NetworkId does not match the scanned session.",
+    );
+  }
   validateIrohaConnectNetworkClaim({ networkId: requestedNetworkId }, network, {
     label: "The IrohaConnect relay request",
     requireNetworkId: true,
@@ -612,12 +679,13 @@ const approveOpenConnectFrame = async (
     context: {
       toriiUrl: network.toriiUrl,
       chainId: network.chainId,
-      networkId: network.networkId,
       networkPrefix: network.networkPrefix,
+      networkId: network.networkId,
       accountId,
     },
     sid: parsed.sid,
     appPublicKeyHex,
+    nonceBase64Url: parsed.nonceBase64Url,
     relayToken: parsed.relayToken,
     requestedNetworkId,
     permissions,
@@ -636,7 +704,7 @@ const approveOpenConnectFrame = async (
 const handleProcessedConnectFrame = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
-  processed: ReturnType<typeof processIrohaConnectFrame>,
+  processed: Awaited<ReturnType<typeof processIrohaConnectFrame>>,
 ) => {
   requireCurrentScannedConnection(socket);
   if (processed.kind === "response") {
@@ -662,7 +730,7 @@ const handleScannedConnectMessage = async (
 ) => {
   try {
     requireCurrentScannedConnection(socket);
-    const bytes = await connectEventBytes(event.data);
+    const bytes = await readIrohaConnectRelayFrame(event.data);
     requireCurrentScannedConnection(socket);
     const frame = decodeConnectFrame(bytes);
     if (frame.sid !== parsed.sid || frame.direction !== "app_to_wallet") {
@@ -683,14 +751,16 @@ const handleScannedConnectMessage = async (
       if (!scannedConnectBoundarySessionToken) {
         throw new Error("IrohaConnect preload session is unavailable.");
       }
-      handleProcessedConnectFrame(
-        socket,
-        parsed,
-        processIrohaConnectFrame({
-          sessionToken: scannedConnectBoundarySessionToken,
-          frameBase64: bytesToBase64(bytes),
-        }),
-      );
+      // A raw request first reads the account's registered signing key, so
+      // this connection may already be gone when the frame is processed.
+      const processed = await processIrohaConnectFrame({
+        sessionToken: scannedConnectBoundarySessionToken,
+        frameBase64: bytesToBase64(bytes),
+      });
+      if (socket !== scannedConnectSocket) {
+        return;
+      }
+      handleProcessedConnectFrame(socket, parsed, processed);
       return;
     }
     if (frame.seq !== scannedConnectExpectedAppSequence) {
@@ -747,7 +817,6 @@ const approveScannedConnectSession = async (parsed: ParsedIrohaConnectUri) => {
     scannedConnectContextKey = approvalContextKey;
     const validatedSession: ParsedIrohaConnectUri = {
       ...parsed,
-      networkId: network.networkId,
       node: network.toriiUrl,
     };
     const accountId =
@@ -758,8 +827,8 @@ const approveScannedConnectSession = async (parsed: ParsedIrohaConnectUri) => {
     setIrohaConnectContext({
       toriiUrl: network.toriiUrl,
       chainId: network.chainId,
-      networkId: network.networkId,
       networkPrefix: network.networkPrefix,
+      networkId: network.networkId,
       accountId,
     });
     scannedConnectBoundaryInitialized = true;
@@ -767,7 +836,6 @@ const approveScannedConnectSession = async (parsed: ParsedIrohaConnectUri) => {
     const approval = buildIrohaConnectApprovalRequest({
       session: validatedSession,
       accountId,
-      fallbackToriiUrl: network.toriiUrl,
     });
     const socket = new WebSocket(approval.url, approval.protocols);
     approvalSocket = socket;
@@ -900,31 +968,64 @@ const rejectPendingConnectRequest = () => {
   }
 };
 
-const connectScanner = useQrScanner(
-  (payload) => {
-    connectScanError.value = "";
-    connectApprovalStatus.value = "";
-    try {
-      const parsed = parseIrohaConnectUri(payload);
-      if (parsed.role !== "wallet") {
-        throw new Error("Scan the wallet-role IrohaConnect QR from the app.");
-      }
-      connectApprovalGeneration.value += 1;
-      closeScannedConnectSocket("new pairing scanned");
-      scannedConnectSession.value = parsed;
-      pendingConnectSession.value = parsed;
-      connectScanner.message.value = t(
-        "Review connection details before approving.",
-      );
-    } catch (error) {
-      scannedConnectSession.value = null;
-      pendingConnectSession.value = null;
-      connectScanError.value =
-        error instanceof Error ? error.message : String(error);
+/**
+ * Shared entry for scanned QR payloads and `iroha://connect` deep links: both
+ * go through the same canonical URI validation and the approval modal.
+ */
+const beginConnectPairing = (payload: string) => {
+  connectScanError.value = "";
+  connectApprovalStatus.value = "";
+  try {
+    const parsed = parseIrohaConnectUri(payload);
+    if (parsed.role !== "wallet") {
+      throw new Error("Scan the wallet-role IrohaConnect QR from the app.");
     }
-  },
-  { translate: t },
-);
+    connectApprovalGeneration.value += 1;
+    closeScannedConnectSocket("new pairing scanned");
+    scannedConnectSession.value = parsed;
+    pendingConnectSession.value = parsed;
+    connectScanner.message.value = t(
+      "Review connection details before approving.",
+    );
+  } catch (error) {
+    scannedConnectSession.value = null;
+    pendingConnectSession.value = null;
+    connectScanError.value =
+      error instanceof Error ? error.message : String(error);
+  }
+};
+
+const connectScanner = useQrScanner(beginConnectPairing, { translate: t });
+
+let deepLinkTakeInFlight = false;
+const { fileInputRef, videoRef, scanning: cameraScanning } = connectScanner;
+const openCameraScanner = () => {
+  if (panelRef.value && !connectBusy.value) {
+    panelRef.value.open = true;
+    if (!cameraScanning.value) void connectScanner.start();
+  }
+};
+
+const takePendingDeepLink = async () => {
+  if (!session.hasAccount || deepLinkTakeInFlight) {
+    return;
+  }
+  deepLinkTakeInFlight = true;
+  try {
+    const uri = await takePendingIrohaConnectDeepLink();
+    if (uri) {
+      beginConnectPairing(uri);
+    }
+  } catch (error) {
+    connectScanError.value =
+      error instanceof Error ? error.message : String(error);
+  } finally {
+    deepLinkTakeInFlight = false;
+  }
+};
+const handleDeepLinkAvailable = () => {
+  void takePendingDeepLink();
+};
 
 const connectStatusMessage = computed(
   () => connectScanError.value || connectScanner.message.value,
@@ -966,7 +1067,30 @@ watch(currentConnectContextKey, resetConnectForContextChange, {
   flush: "sync",
 });
 
+watch(
+  () => session.hasAccount,
+  (hasAccount) => {
+    if (hasAccount) {
+      void takePendingDeepLink();
+    }
+  },
+);
+
+onMounted(() => {
+  window.addEventListener("iroha-connect:open-scanner", openCameraScanner);
+  window.addEventListener(
+    IROHA_CONNECT_DEEP_LINK_EVENT,
+    handleDeepLinkAvailable,
+  );
+  void takePendingDeepLink();
+});
+
 onBeforeUnmount(() => {
+  window.removeEventListener("iroha-connect:open-scanner", openCameraScanner);
+  window.removeEventListener(
+    IROHA_CONNECT_DEEP_LINK_EVENT,
+    handleDeepLinkAvailable,
+  );
   connectApprovalGeneration.value += 1;
   connectScanner.stop();
   closeScannedConnectSocket();
@@ -986,6 +1110,14 @@ onBeforeUnmount(() => {
 
 .header-connect-modal-grid .kv:last-child:nth-child(odd) {
   grid-column: 1 / -1;
+}
+
+.header-connect-modal-grid .kv.review-row {
+  grid-column: 1 / -1;
+}
+
+.header-connect-modal-grid .kv.review-row .kv-value {
+  white-space: pre-line;
 }
 
 .monospace {

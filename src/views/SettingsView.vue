@@ -266,6 +266,19 @@
             </div>
           </dl>
 
+          <button
+            v-if="
+              endpointStore.inspection?.identityStatus === 'mismatched' &&
+              endpointStore.inspection.observed?.networkId &&
+              endpointStore.inspection.observed.networkPrefix ===
+                session.connection.networkPrefix
+            "
+            type="button"
+            class="secondary"
+            @click="confirmIdentity"
+          >
+            {{ t("Review") + " · " + t("NetworkId") }}
+          </button>
           <dl
             v-if="endpointStore.inspection"
             class="settings-endpoint-diagnostics"
@@ -570,6 +583,33 @@ const expectedContextForEndpoint = (endpoint: string) => {
         preset?.connection.networkPrefix ?? session.connection.networkPrefix,
       ) || undefined,
   };
+};
+
+const confirmIdentity = async () => {
+  const inspection = endpointStore.inspection;
+  if (
+    !inspection?.observed?.networkId ||
+    inspection.toriiUrl !== session.connection.toriiUrl
+  )
+    return;
+  try {
+    await window.iroha.confirmEndpointIdentity(
+      inspection.toriiUrl,
+      inspection.observed.networkId,
+    );
+    const result = await endpointStore.inspect(session.connection);
+    if (result?.identityStatus === "matched" && result.observed?.networkId) {
+      applyEndpoint(result.toriiUrl, {
+        ...session.connection,
+        networkId: result.observed.networkId,
+      });
+    }
+  } catch (error) {
+    errorMessage.value = formatEndpointError(
+      error,
+      t("Unable to inspect endpoint identity."),
+    );
+  }
 };
 
 const handleSaveEndpoint = () => {

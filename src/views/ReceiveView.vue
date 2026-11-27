@@ -104,7 +104,7 @@ const { t } = useAppI18n();
 const networkLabel = computed(() => {
   const preset = CHAIN_PRESETS.find(
     (item) =>
-      item.connection.networkId === session.connection.networkId &&
+      item.connection.chainId === session.connection.chainId &&
       item.connection.toriiUrl === session.connection.toriiUrl,
   );
   return preset ? t(preset.label) : t("Custom network");

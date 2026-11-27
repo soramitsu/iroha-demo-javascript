@@ -4,7 +4,7 @@ import { AccountAddress } from "@iroha/iroha-js/browser";
 import { createPinia, setActivePinia } from "pinia";
 import WalletView from "@/views/WalletView.vue";
 import { useSessionStore } from "@/stores/session";
-import { TAIRA_CHAIN_PRESET } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 const XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
 const read = vi.fn();
 vi.mock("@/services/iroha", async () => ({

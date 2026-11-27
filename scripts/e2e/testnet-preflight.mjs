@@ -7,8 +7,6 @@ import { resolveCurrentIrohaSdkRoot } from "../iroha-sdk-current.mjs";
 import { configureCurrentWalletNative } from "../current-wallet-native.mjs";
 
 export const DEFAULT_TORII_URL = "https://taira.sora.org";
-export const DEFAULT_NETWORK_ID =
-  "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
 export const OPENAPI_MAX_BYTES = 32 * 1024 * 1024;
 const TIMEOUT_MS = 30_000;
 // A cold public TAIRA OpenAPI download is over 4 MiB.
@@ -163,7 +161,7 @@ const openApiOperations = (document) => {
 /** Public reads only. A successful report grants no authentication or write authority. */
 export const runPublicTestnetPreflight = async ({
   toriiUrl = DEFAULT_TORII_URL,
-  expectedNetworkId = DEFAULT_NETWORK_ID,
+  expectedNetworkId,
   fetchImpl = fetch,
 } = {}) => {
   const endpoint = normalizeToriiUrl(toriiUrl);
@@ -171,12 +169,13 @@ export const runPublicTestnetPreflight = async ({
   const { NetworkId, ToriiClient, discoverNetworkIdentity } = await import(
     pathToFileURL(join(sdkRoot, "dist/index.js")).href
   );
-  const expected = NetworkId.parse(expectedNetworkId);
+  let expected =
+    expectedNetworkId === undefined ? null : NetworkId.parse(expectedNetworkId);
   const report = {
     schema: "iroha.wallet.public-testnet-preflight.v1",
     observed_at: new Date().toISOString(),
     endpoint,
-    expected_network_id: expected.literal,
+    expected_network_id: expected?.literal ?? null,
     scope:
       "credential-free public reads and advertised operation inventory only",
     authenticated_reads_tested: false,
@@ -207,12 +206,13 @@ export const runPublicTestnetPreflight = async ({
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (
-      identity.networkId.literal !== expected.literal ||
-      (expected.literal === DEFAULT_NETWORK_ID &&
-        identity.networkPrefix !== 369)
+      (expected && identity.networkId.literal !== expected.literal) ||
+      (endpoint === DEFAULT_TORII_URL && identity.networkPrefix !== 369)
     ) {
       throw new Error("The public identity differs from the selected network.");
     }
+    expected = identity.networkId;
+    report.expected_network_id = expected.literal;
     return {
       network_id: identity.networkId.literal,
       network_prefix: identity.networkPrefix,
@@ -262,6 +262,8 @@ export const runPublicTestnetPreflight = async ({
   });
   await check("sccp", async () => {
     const signal = AbortSignal.timeout(TIMEOUT_MS);
+    if (!report.checks.identity.passed)
+      throw new Error("Public network identity could not be verified.");
     const capabilities = await client.getSccpCapabilitiesV1({ signal });
     const matches =
       capabilities.network_id ===
@@ -318,7 +320,7 @@ if (
     configureCurrentWalletNative();
     const report = await runPublicTestnetPreflight({
       toriiUrl: process.env.E2E_TORII_URL ?? DEFAULT_TORII_URL,
-      expectedNetworkId: process.env.E2E_NETWORK_ID ?? DEFAULT_NETWORK_ID,
+      expectedNetworkId: process.env.E2E_NETWORK_ID,
     });
     const json = `${JSON.stringify(report, null, 2)}\n`;
     if (process.env.E2E_PREFLIGHT_OUTPUT) {

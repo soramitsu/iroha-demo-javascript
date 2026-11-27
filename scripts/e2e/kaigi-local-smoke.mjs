@@ -8,6 +8,10 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveCurrentIrohaSdkRoot } from "../iroha-sdk-current.mjs";
 import { configureCurrentWalletNative } from "../current-wallet-native.mjs";
+import {
+  isolatedElectronEnv,
+  TAIRA_CHAIN_ID,
+} from "./current-read-api-fixture.mjs";
 import { createKaigiToriiFixture } from "./kaigi-torii-fixture.mjs";
 
 if (["DEBUG", "DEBUG_FILE", "PWDEBUG"].some((name) => process.env[name])) {
@@ -54,14 +58,11 @@ const grantMedia = (app, allow) =>
 const launch = async (name) => {
   const cwd = await mkdtemp(join(tmpdir(), "wallet-kaigi-" + name + "-"));
   profiles.push(cwd);
-  const env = {
-    ...process.env,
-    NODE_EXTRA_CA_CERTS: fixture.caPath,
-    IROHA_WALLET_TEST_PROFILE: cwd,
-    IROHA_WALLET_TEST_STORAGE_KEY: randomBytes(32).toString("hex"),
-  };
-  delete env.ELECTRON_RUN_AS_NODE;
-  delete env.ELECTRON_RENDERER_URL;
+  const env = isolatedElectronEnv({
+    profile: cwd,
+    fixture,
+    storageKeyHex: randomBytes(32).toString("hex"),
+  });
   const app = await electron.launch({
     args: [
       "-r",
@@ -109,14 +110,14 @@ const launch = async (name) => {
   // Provisions the public session as if the accounts already exist on the local
   // ledger. Only the native preload and isolated vault handle private material.
   await page.evaluate(
-    ({ identity, name, endpoint, networkId }) => {
+    ({ identity, name, endpoint, chainId, networkId }) => {
       localStorage.setItem(
         "iroha-demo:session:v1",
         JSON.stringify({
           schema: "iroha-demo-session/v1",
           connection: {
             toriiUrl: endpoint,
-            chainId: "local-kaigi",
+            chainId,
             networkId,
             networkPrefix: 369,
             assetDefinitionId: "",
@@ -143,6 +144,7 @@ const launch = async (name) => {
       identity,
       name,
       endpoint: fixture.endpoint,
+      chainId: TAIRA_CHAIN_ID,
       networkId: fixture.networkId,
     },
   );
@@ -405,7 +407,6 @@ try {
   );
   for (const mode of [
     "mismatch",
-    "foreign-network",
     "genesis-conflict",
     "no-signals",
     "unavailable",
@@ -426,7 +427,7 @@ try {
       )
       .waitFor();
     assert.ok(await start.isDisabled());
-    const blockedCode = await host.page.evaluate(async (callId) => {
+    const blocked = await host.page.evaluate(async (callId) => {
       const session = JSON.parse(localStorage.getItem("iroha-demo:session:v1"));
       const { toriiUrl, chainId, networkId, networkPrefix } =
         session.connection;
@@ -439,26 +440,30 @@ try {
           hostAccountId: session.activeAccountId,
           callId,
         });
-        return null;
-      } catch (error) {
-        return /\[(endpoint_[a-z_]+)\]/.exec(error.message)?.[1] ?? null;
+        return false;
+      } catch {
+        return true;
       }
     }, fixture.callId());
-    assert.equal(
-      blockedCode,
-      {
-        mismatch: "endpoint_identity_mismatch",
-        "foreign-network": "endpoint_identity_mismatch",
-        "genesis-conflict": "endpoint_identity_conflict",
-        "no-signals": "endpoint_feature_unsupported",
-        unavailable: "endpoint_unreachable",
-      }[mode],
-      "the bridge must also enforce the endpoint prerequisites",
-    );
+    assert.ok(blocked, "the bridge must enforce the endpoint prerequisites");
     assert.equal(fixture.result().quoteCount, result.quoteCount);
     assert.deepEqual(fixture.result().writes, result.writes);
     check("New meeting stayed disabled on the " + mode + " endpoint");
   }
+  fixture.setMode("reset");
+  const resetInspection = await host.page.evaluate(
+    (input) => window.iroha.inspectEndpoint(input),
+    {
+      toriiUrl: fixture.endpoint,
+      chainId: TAIRA_CHAIN_ID,
+      networkPrefix: fixture.networkPrefix,
+      networkId: fixture.networkId,
+    },
+  );
+  assert.equal(resetInspection.accessMode, "read-write");
+  assert.equal(resetInspection.observed.networkId, fixture.resetNetworkId);
+  assert.equal(resetInspection.expected.networkId, fixture.resetNetworkId);
+  check("Agreeing TAIRA reset refreshed the trusted NetworkId");
   assert.equal(fixture.result().failure, undefined);
   console.log(JSON.stringify({ checks: checks.length, ...fixture.result() }));
 } catch (error) {

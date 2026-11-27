@@ -1,3 +1,4 @@
+import { isReleaseWriteProfile } from "../src/utils/firstReleaseNetworkIdentity";
 import { ToriiClient } from "@iroha/iroha-js";
 import { parseGovernanceCapabilitiesV1 } from "./governanceCapabilities";
 import { parseRetryAfterMs, withBoundedHttpGetRetry } from "./httpReadRetry";
@@ -659,7 +660,8 @@ export const inspectEndpoint = async (
     observed,
     identityStatus,
     accessMode:
-      identityStatus === "matched"
+      identityStatus === "matched" &&
+      isReleaseWriteProfile(toriiUrl, expected.chainId, expected.networkPrefix)
         ? "read-write"
         : identityStatus === "unreachable"
           ? "offline"
@@ -667,11 +669,19 @@ export const inspectEndpoint = async (
     checkedAtMs: observedAtMs,
     evidence,
     features: featureMapFor(openApiOperations),
-    diagnostic: diagnosticFor({
-      status: identityStatus,
-      expected: expectedIdentity,
-      observed,
-    }),
+    diagnostic:
+      identityStatus === "matched" &&
+      !isReleaseWriteProfile(toriiUrl, expected.chainId, expected.networkPrefix)
+        ? {
+            code: "endpoint_read_only",
+            message:
+              "This endpoint is available for reads. Writes require an official release network profile.",
+          }
+        : diagnosticFor({
+            status: identityStatus,
+            expected: expectedIdentity,
+            observed,
+          }),
   };
 };
 
@@ -682,6 +692,7 @@ export const getTrustedEndpointIdentityScope = (
 
 export class EndpointWriteBlockedError extends Error {
   readonly code:
+    | "endpoint_read_only"
     | "endpoint_identity_mismatch"
     | "endpoint_deployment_blocked"
     | "endpoint_identity_conflict"
@@ -772,7 +783,7 @@ export const assertEndpointWriteAuthorized = async (
   options: EndpointInspectorOptions = {},
 ): Promise<EndpointInspection> => {
   const inspection = await inspectEndpoint(input, options);
-  if (inspection.identityStatus !== "matched") {
+  if (inspection.accessMode !== "read-write") {
     throw new EndpointWriteBlockedError(inspection);
   }
   return inspection;

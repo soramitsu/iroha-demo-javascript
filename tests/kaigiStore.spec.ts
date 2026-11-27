@@ -6,7 +6,7 @@ import {
   useKaigiStore,
 } from "@/stores/kaigi";
 import { buildEndpointIdentityScope } from "@/utils/endpointScope";
-import { TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 import { NetworkId } from "@iroha/iroha-js";
 
 const vault = vi.hoisted(() => ({

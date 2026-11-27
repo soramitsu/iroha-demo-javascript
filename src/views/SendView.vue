@@ -531,7 +531,10 @@ const reviewItems = computed(() =>
           value:
             CHAIN_PRESETS.find(
               (preset) =>
-                preset.connection.networkId === review.value?.context.networkId,
+                preset.connection.toriiUrl === review.value?.context.toriiUrl &&
+                preset.connection.chainId === review.value?.context.chainId &&
+                preset.connection.networkPrefix ===
+                  review.value?.context.networkPrefix,
             )?.label ?? review.value.context.toriiUrl,
         },
         {

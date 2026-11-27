@@ -15,7 +15,8 @@ import {
   buildKaigiInviteDeepLink,
   buildKaigiInviteHashRoute,
 } from "@/utils/kaigiInvite";
-import { TAIRA_CHAIN_ID, TAIRA_NETWORK_ID } from "@/constants/chains";
+import { TAIRA_CHAIN_ID } from "@/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 const KAIGI_INVITE_SECRET = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u";
 const HOST_PUBLIC_KEY = Buffer.alloc(32, 1).toString("base64url");

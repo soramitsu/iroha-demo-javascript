@@ -125,6 +125,26 @@ describe("endpoint inspector", () => {
     });
   });
 
+  it.each([
+    { ...network, toriiUrl: "https://custom.example" },
+    { ...network, toriiUrl: "https://taira.sora.org/proxy" },
+    { ...network, chainId: "00000000-0000-0000-0000-000000000000" },
+  ])(
+    "refuses writes on non-release profiles even when identity sources agree",
+    async (profile) => {
+      await expect(
+        assertEndpointWriteAuthorized(profile, {
+          fetchImpl: routeFetch({
+            [new URL(profile.toriiUrl).pathname.replace(/\/$/, "") +
+            "/v1/accounts/capabilities"]: jsonResponse(accountCapabilities()),
+            [new URL(profile.toriiUrl).pathname.replace(/\/$/, "") +
+            "/v1/explorer/blocks/1"]: jsonResponse(genesis),
+          }),
+        }),
+      ).rejects.toMatchObject({ code: "endpoint_read_only" });
+    },
+  );
+
   it("obtains a cross-checked public identity before an account exists", async () => {
     const fetchImpl = routeFetch({
       "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),

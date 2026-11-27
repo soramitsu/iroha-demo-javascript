@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: "20"
+  NODE_VERSION: "24"
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
   IROHA_REF: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.iroha_ref || vars.IROHA_REF }}
   APP_REF: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
@@ -207,18 +207,13 @@ jobs:
 
       - name: Install wallet dependencies
         working-directory: iroha-demo-javascript
-        run: npm ci --ignore-scripts --install-links --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Stage and verify current native binding
         shell: bash
         working-directory: iroha-demo-javascript
         run: |
-          installed="node_modules/@iroha/iroha-js/native"
-          source="../iroha/javascript/iroha_js/native"
-          mkdir -p "$installed"
-          cp "$source/iroha_js_host.node" "$installed/iroha_js_host.node"
-          cp "$source/iroha_js_host.checksums.json" "$installed/iroha_js_host.checksums.json"
-          node scripts/postinstall.mjs
+          node scripts/copy-iroha-native.mjs
           node scripts/iroha-sdk-current.mjs
 
       - name: Verify wallet
@@ -294,18 +289,13 @@ jobs:
 
       - name: Install wallet dependencies
         working-directory: iroha-demo-javascript
-        run: npm ci --ignore-scripts --install-links --no-audit --no-fund
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Stage and verify current native binding
         shell: bash
         working-directory: iroha-demo-javascript
         run: |
-          installed="node_modules/@iroha/iroha-js/native"
-          source="../iroha/javascript/iroha_js/native"
-          mkdir -p "$installed"
-          cp "$source/iroha_js_host.node" "$installed/iroha_js_host.node"
-          cp "$source/iroha_js_host.checksums.json" "$installed/iroha_js_host.checksums.json"
-          node scripts/postinstall.mjs
+          node scripts/copy-iroha-native.mjs
           node scripts/iroha-sdk-current.mjs
 
       - name: Install platform packaging tools
@@ -319,16 +309,58 @@ jobs:
           sudo apt-get install --no-install-recommends -y libopenjp2-tools rpm
 
       - name: Prepare Windows signing certificate
-        if: matrix.platform == 'win'
+        if: matrix.platform == 'win' && env.HAS_WIN_SIGNING == 'true'
         shell: pwsh
         env:
           WIN_CSC_LINK_SECRET: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD_SECRET: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: |
           $certPath = Join-Path $env:RUNNER_TEMP "windows-codesign.pfx"
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WIN_CSC_LINK_SECRET))
+          if (Test-Path -LiteralPath $certPath) {
+            throw "Refusing to overwrite an existing release certificate file."
+          }
+          try {
+            $certBytes = [Convert]::FromBase64String($env:WIN_CSC_LINK_SECRET)
+          } catch {
+            throw "WIN_CSC_LINK is not canonical base64 certificate data."
+          }
+          if ([Convert]::ToBase64String($certBytes) -cne $env:WIN_CSC_LINK_SECRET) {
+            throw "WIN_CSC_LINK must use canonical unwrapped base64 encoding."
+          }
+          [IO.File]::WriteAllBytes($certPath, $certBytes)
+          $flags = [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+          $certificates = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+          $certificates.Import($certBytes, $env:WIN_CSC_KEY_PASSWORD_SECRET, $flags)
+          $privateCertificates = @($certificates | Where-Object HasPrivateKey)
+          if ($privateCertificates.Count -cne 1) {
+            throw "The Windows release PFX must contain exactly one certificate with a private key."
+          }
+          $certificate = $privateCertificates[0]
+          $now = [DateTime]::UtcNow
+          if ($now -lt $certificate.NotBefore.ToUniversalTime() -or $now -gt $certificate.NotAfter.ToUniversalTime()) {
+            throw "The Windows release certificate is not currently valid."
+          }
+          $codeSigningOid = "1.3.6.1.5.5.7.3.3"
+          $hasCodeSigningEku = $false
+          foreach ($extension in $certificate.Extensions) {
+            if ($extension -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]) {
+              foreach ($usage in $extension.EnhancedKeyUsages) {
+                if ($usage.Value -ceq $codeSigningOid) {
+                  $hasCodeSigningEku = $true
+                }
+              }
+            }
+          }
+          if (-not $hasCodeSigningEku) {
+            throw "The Windows release certificate is not authorized for code signing."
+          }
+          $thumbprint = $certificate.Thumbprint.ToUpperInvariant()
+          if ($thumbprint -cnotmatch '^[0-9A-F]{40}$') {
+            throw "The Windows release certificate has an invalid SHA-1 thumbprint."
+          }
           "WIN_CSC_LINK=$certPath" >> $env:GITHUB_ENV
           "WIN_CSC_KEY_PASSWORD=$env:WIN_CSC_KEY_PASSWORD_SECRET" >> $env:GITHUB_ENV
+          "WIN_EXPECTED_CERT_THUMBPRINT=$thumbprint" >> $env:GITHUB_ENV
 
       - name: Prepare macOS signing and notarization
         if: matrix.platform == 'mac'
@@ -382,6 +414,42 @@ jobs:
         if: matrix.platform == 'linux'
         working-directory: iroha-demo-javascript
         run: npm run dist:linux -- --${{ matrix.arch }} --publish never
+
+      - name: Verify notarized macOS application
+        if: matrix.platform == 'mac'
+        shell: bash
+        working-directory: iroha-demo-javascript
+        run: |
+          app_count="$(find release -mindepth 2 -maxdepth 2 -type d -name 'SORA Wallet.app' | wc -l | tr -d ' ')"
+          if [[ "$app_count" != "1" ]]; then
+            echo "::error::Expected one packaged SORA Wallet.app; found $app_count."
+            exit 1
+          fi
+          app_path="$(find release -mindepth 2 -maxdepth 2 -type d -name 'SORA Wallet.app' -print -quit)"
+          codesign --verify --deep --strict --verbose=4 "$app_path"
+          xcrun stapler validate "$app_path"
+          spctl --assess --type execute --verbose=4 "$app_path"
+
+      - name: Verify signed Windows installer
+        if: matrix.platform == 'win'
+        shell: pwsh
+        working-directory: iroha-demo-javascript
+        run: |
+          $version = $env:RELEASE_TAG.Substring(1)
+          $installer = Join-Path "release" "SORA-Wallet-$version-win-x64.exe"
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "The exact Windows installer is missing: $installer"
+          }
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer
+          if ($signature.Status.ToString() -cne "Valid") {
+            throw "The Windows installer does not have a valid Authenticode signature."
+          }
+          if ($signature.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $env:WIN_EXPECTED_CERT_THUMBPRINT) {
+            throw "The Windows installer was not signed by the exact release certificate."
+          }
+          if ($null -eq $signature.TimeStamperCertificate) {
+            throw "The Windows installer signature does not have a trusted timestamp."
+          }
 
       - name: Collect release artifacts
         shell: bash

@@ -26,12 +26,14 @@ const REQUIRED_ROOT_EXPORTS = [
   "buildSoracloudHfSharedLeaseJoinDraft",
   "buildTransferAssetInstruction",
   "buildTransactionPayload",
+  "discoverNetworkIdentity",
   "encodeAssetDefinitionIdNoritoValue",
   "encodeQuantityNoritoValue",
   "hashSignedTransaction",
   "normalizeAssetDefinitionId",
   "normalizeAssetHoldingId",
   "quoteAndSignTransaction",
+  "reviewTransactionPayload",
   "signQuotedTransactionPayload",
   "noritoDecodeInstruction",
 ];
@@ -103,7 +105,7 @@ export const assertCurrentIrohaSdkDistribution = (sdkRoot) => {
   ) {
     throw new Error(
       "The current linked @iroha/iroha-js dist tree does not exactly match its src tree. " +
-        "Run npm run build:sdk before using the wallet; stale or mixed SDK distributions are not permitted.",
+        "Run npm run build:dist in the sibling SDK checkout before using the wallet.",
     );
   }
 };
@@ -148,12 +150,16 @@ export const buildIrohaSdkAliases = (sdkRoot) => {
   const dist = resolve(sdkRoot, "dist");
   return [
     {
+      find: "@iroha/iroha-js/address",
+      replacement: resolve(dist, "public/address.js"),
+    },
+    {
       find: "@iroha/iroha-js/browser",
       replacement: resolve(dist, "browser.js"),
     },
     {
       find: "@iroha/iroha-js/crypto",
-      replacement: resolve(dist, "crypto.js"),
+      replacement: resolve(dist, "public/crypto.js"),
     },
     {
       find: "@iroha/iroha-js/connect-browser",
@@ -165,7 +171,7 @@ export const buildIrohaSdkAliases = (sdkRoot) => {
     },
     {
       find: "@iroha/iroha-js/transaction-codec",
-      replacement: resolve(dist, "transactionCodec.js"),
+      replacement: resolve(dist, "public/transactionCodec.js"),
     },
     {
       find: "@iroha/iroha-js",

@@ -59,6 +59,7 @@ export interface EndpointIdentityEvidence {
 
 export interface EndpointDiagnostic {
   code:
+    | "endpoint_read_only"
     | "endpoint_identity_matched"
     | "endpoint_identity_mismatch"
     | "endpoint_deployment_blocked"

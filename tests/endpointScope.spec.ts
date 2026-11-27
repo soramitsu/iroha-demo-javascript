@@ -9,7 +9,7 @@ import type { EndpointInspection } from "@/types/endpointInspection";
 
 const networkId = NetworkId.fromBytes(new Uint8Array(32).fill(7)).literal;
 const endpoint = {
-  toriiUrl: "https://TAIRA.sora.org/v1/status?ignored=true",
+  toriiUrl: "https://TAIRA.sora.org",
   observedNetworkId: networkId,
   observedNetworkPrefix: 369,
 };
@@ -74,6 +74,12 @@ describe("endpoint-derived storage scope", () => {
   });
 
   it("rejects incomplete or non-canonical identity input", () => {
+    expect(() =>
+      buildEndpointIdentityScope({
+        ...endpoint,
+        toriiUrl: endpoint.toriiUrl + "?ignored=true",
+      }),
+    ).toThrow("query or fragment");
     expect(() =>
       buildEndpointIdentityScope({ ...endpoint, observedNetworkId: "" }),
     ).toThrow("Observed NetworkId is required");

@@ -3,10 +3,9 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resolveCurrentIrohaSdkRoot } from "../scripts/iroha-sdk-current.mjs";
-import { TAIRA_NETWORK_ID } from "../src/constants/chains";
+import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 import { sccpSnapshot } from "./helpers/sccpSnapshot";
 import {
-  DEFAULT_NETWORK_ID,
   OPENAPI_MAX_BYTES,
   REQUIRED_OPERATIONS,
   normalizeToriiUrl,
@@ -19,7 +18,7 @@ const fixture = ({
   missing = "",
   readiness = "Ready",
   invalidNetworkId = false,
-  genesisHash = DEFAULT_NETWORK_ID,
+  genesisHash = TAIRA_NETWORK_ID,
 } = {}) => {
   const requests = [];
   const paths = {};
@@ -34,10 +33,10 @@ const fixture = ({
     ...sccpSnapshot().capabilities,
     committed_height: 1,
     network_id: invalidNetworkId
-      ? DEFAULT_NETWORK_ID.slice(5, 69).toLowerCase()
+      ? TAIRA_NETWORK_ID.slice(5, 69).toLowerCase()
       : mismatch
         ? "11".repeat(32)
-        : DEFAULT_NETWORK_ID.slice(5, 69),
+        : TAIRA_NETWORK_ID.slice(5, 69),
   };
   const fetchImpl = async (url, init) => {
     const path = new URL(url).pathname;
@@ -50,7 +49,7 @@ const fixture = ({
     if (path === "/v1/accounts/capabilities") {
       return Response.json({
         schema_version: 1,
-        network_id: DEFAULT_NETWORK_ID,
+        network_id: TAIRA_NETWORK_ID,
         network_prefix: 369,
         allowed_signing: ["ed25519"],
       });
@@ -85,8 +84,7 @@ describe("public testnet preflight", () => {
     await import(pathToFileURL(join(root, "dist/index.js")).href);
   }, 60_000);
 
-  it("pins the current wallet identity and limits success to public reads", async () => {
-    expect(DEFAULT_NETWORK_ID).toBe(TAIRA_NETWORK_ID);
+  it("discovers the current wallet identity and limits success to public reads", async () => {
     const { requests, fetchImpl } = fixture();
     const report = await runPublicTestnetPreflight({ fetchImpl });
     expect(report.public_preflight_passed).toBe(true);
@@ -128,7 +126,8 @@ describe("public testnet preflight", () => {
     });
     const report = await runPublicTestnetPreflight({ fetchImpl });
     expect(report.checks.identity.passed).toBe(false);
-    expect(report.checks.sccp.passed).toBe(true);
+    expect(report.checks.sccp.passed).toBe(false);
+    expect(report.checks.sccp.error).toContain("identity");
     expect(report.public_preflight_passed).toBe(false);
   });
 
@@ -136,7 +135,7 @@ describe("public testnet preflight", () => {
     const { requests, fetchImpl } = fixture({ mismatch: true });
     const report = await runPublicTestnetPreflight({ fetchImpl });
     expect(report.public_preflight_passed).toBe(false);
-    expect(report.expected_network_id).toBe(DEFAULT_NETWORK_ID);
+    expect(report.expected_network_id).toBe(TAIRA_NETWORK_ID);
     expect(report.checks.sccp.expected_network_id_matches).toBe(false);
     expect(requests.map(({ path }) => path)).not.toContain("/v1/sccp/registry");
     expect(requests.map(({ path }) => path)).not.toContain(

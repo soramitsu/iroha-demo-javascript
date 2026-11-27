@@ -6,17 +6,25 @@ directories:
   buildResources: buildResources
 afterPack: scripts/after-pack.mjs
 afterSign: scripts/after-sign.mjs
+forceCodeSigning: true
 asarUnpack:
   - dist/native/iroha_js_host.node
 files:
-  - dist/**
+  - dist/main/**
+  - dist/preload/**
+  - dist/renderer/**
+  - dist/native/iroha_js_host.node
+  - dist/native/iroha_js_host.checksums.json
   - package.json
+  - "!node_modules/@iroha/iroha-js/**"
 protocols:
   - name: Iroha
     schemes:
       - iroha
 mac:
   category: public.app-category.finance
+  signIgnore:
+    - /Contents/Helpers/SoraVpnController\.app(?:/|$)
   target:
     - dmg
     - zip
@@ -53,4 +61,4 @@ linux:
     - from: dist-native/vpn/${os}
       to: vpn
       filter:
-        - "**/*"
+        - sora-vpn-controller

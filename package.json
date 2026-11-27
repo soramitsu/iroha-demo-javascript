@@ -7,11 +7,10 @@
   "type": "module",
   "main": "dist/main/index.mjs",
   "scripts": {
-    "predev": "npm run build:sdk && node scripts/copy-iroha-native.mjs",
+    "predev": "npm run prepare:sdk && node scripts/copy-iroha-native.mjs",
     "dev": "electron-vite dev",
-    "prebuild": "npm run build:sdk",
+    "prebuild": "npm run prepare:sdk",
     "build": "npm run generate:i18n:runtime && electron-vite build && node scripts/verify-compiled-iroha-source-revision.mjs && node scripts/copy-iroha-native.mjs",
-    "build:sdk": "node scripts/build-current-iroha-sdk.mjs",
     "build:release": "npm run verify && npm run build",
     "build:vpn:controllers": "node scripts/build-vpn-controllers.mjs",
     "build:vpn:linux-controller": "node scripts/build-vpn-controllers.mjs --platform linux",
@@ -25,13 +24,12 @@
     "lint": "eslint . --ext .ts,.tsx,.js,.cjs,.mjs,.vue --max-warnings=0",
     "generate:i18n:runtime": "node scripts/generate-runtime-i18n.mjs",
     "prepare:sdk": "node scripts/iroha-sdk-current.mjs",
-    "pretypecheck": "npm run build:sdk",
     "pretypecheck:renderer": "npm run prepare:sdk",
     "pretypecheck:electron": "npm run prepare:sdk",
     "typecheck": "npm run typecheck:renderer && npm run typecheck:electron",
     "typecheck:renderer": "vue-tsc --noEmit",
     "typecheck:electron": "tsc -p tsconfig.node.json --noEmit",
-    "pretest": "npm run build:sdk && node scripts/copy-iroha-native.mjs",
+    "pretest": "npm run prepare:sdk && node scripts/copy-iroha-native.mjs",
     "test": "vitest run",
     "pretest:coverage": "npm run pretest",
     "test:coverage": "VITEST_COVERAGE=1 vitest run --pool=threads",
@@ -45,7 +43,7 @@
     "e2e:explorer": "node scripts/e2e/taira-explorer-smoke.mjs",
     "e2e:wallet:local": "node scripts/e2e/wallet-local-smoke.mjs",
     "e2e:kaigi:local": "node scripts/e2e/kaigi-local-smoke.mjs",
-    "postinstall": "node scripts/postinstall.mjs"
+    "postinstall": "node scripts/copy-iroha-native.mjs"
   },
   "dependencies": {
     "@iroha/iroha-js": "file:../iroha/javascript/iroha_js",
@@ -65,16 +63,17 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.12.1",
+    "@electron/asar": "3.4.1",
     "@rushstack/eslint-patch": "^1.10.2",
-    "@types/node": "^20.11.30",
+    "@types/node": "^24.13.3",
     "@vitejs/plugin-vue": "^6.0.1",
-    "@vitest/coverage-v8": "^4.0.8",
+    "@vitest/coverage-v8": "^4.1.11",
     "@vue/eslint-config-prettier": "^9.0.0",
     "@vue/eslint-config-typescript": "^13.0.0",
     "@vue/test-utils": "^2.4.5",
     "@vue/tsconfig": "^0.5.1",
-    "electron": "^39.1.2",
-    "electron-builder": "^26.0.12",
+    "electron": "^44.0.0",
+    "electron-builder": "^26.15.7",
     "electron-vite": "^4.0.1",
     "esbuild": "^0.27.0",
     "eslint": "^8.57.0",
@@ -82,15 +81,12 @@
     "jsdom": "^24.0.0",
     "playwright": "^1.58.2",
     "typescript": "^5.4.5",
-    "vite": "^7.2.2",
-    "vitest": "^4.0.8",
+    "vite": "^7.3.6",
+    "vitest": "^4.1.11",
     "vue-tsc": "^2.0.21"
   },
   "engines": {
-    "node": ">=20.0.0"
-  },
-  "directories": {
-    "test": "tests"
+    "node": ">=24.0.0"
   },
   "repository": {
     "type": "git",
@@ -101,5 +97,18 @@
   "bugs": {
     "url": "https://github.com/soramitsu/iroha-demo-javascript/issues"
   },
-  "homepage": "https://github.com/soramitsu/iroha-demo-javascript#readme"
+  "homepage": "https://github.com/soramitsu/iroha-demo-javascript#readme",
+  "overrides": {
+    "@babel/core@<=7.29.0": "7.29.7",
+    "brace-expansion@<1.1.18": "1.1.18",
+    "brace-expansion@>=2.0.0 <2.1.4": "2.1.4",
+    "flatted@<3.4.2": "3.4.4",
+    "form-data": "4.0.6",
+    "js-yaml@>=4.0.0 <4.3.1": "4.3.2",
+    "lodash@<=4.17.23": "4.18.1",
+    "nanoid": "3.3.18",
+    "picomatch@<2.3.2": "2.3.2",
+    "picomatch@>=4.0.0 <4.0.4": "4.0.7",
+    "postcss": "8.5.26"
+  }
 }

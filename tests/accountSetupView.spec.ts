@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import AccountSetupView from "@/views/AccountSetupView.vue";
 import EncryptedBackupDialog from "@/components/EncryptedBackupDialog.vue";
 import { useSessionStore } from "@/stores/session";
-import { TAIRA_CHAIN_PRESET } from "@/constants/chains";
+import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 import {
   deriveAccountAddress,
   getWalletSigningAlgorithms,
