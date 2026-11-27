@@ -804,7 +804,8 @@ export interface IrohaBridge
     approvalToken: string;
   }): Promise<{ sessionToken: string; frameBase64: string }>;
   /**
-   * Asynchronous: a raw request first reads the account's registered
+   * Asynchronous: a transaction request is reviewed in the main process's
+   * worker thread, and a raw request first reads the account's registered
    * off-chain signing key and is refused in-band without one.
    */
   processIrohaConnectFrame(input: {

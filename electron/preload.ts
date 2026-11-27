@@ -1,5 +1,4 @@
 import { requireClipboardText } from "./clipboard";
-import { reviewTransactionPayload } from "@iroha/iroha-js";
 import { fetchRegisteredAccountSigningKey } from "./accountSigningKeyLookup";
 import { requireSameIrohaConnectWalletContext } from "./irohaConnectBoundary";
 import {
@@ -150,6 +149,7 @@ import type {
   EndpointInspection,
   EndpointNetworkContext,
 } from "../src/types/endpointInspection";
+import { createOffThreadConnectTransactionReviewer } from "./connectTransactionReviewClient";
 import {
   IROHA_CONNECT_CONFIRMATION_CHANNEL,
   IrohaConnectBoundary,
@@ -4747,13 +4747,13 @@ const irohaConnectBoundary = new IrohaConnectBoundary({
       IROHA_CONNECT_CONFIRMATION_CHANNEL,
       confirmation,
     )) === true,
-  reviewTransaction: (context, payloadBytes) => {
-    const review = reviewTransactionPayload(payloadBytes, {
-      authority: context.accountId,
-      networkId: NetworkId.parse(context.networkId),
-    });
-    return { review, payloadHash: Buffer.from(review.payloadHashHex, "hex") };
-  },
+  // The review runs in the main process's worker thread (Electron renderers
+  // cannot start Node workers). It receives a copy of the payload bytes and
+  // the session's public constraints only; preload re-derives the payload
+  // hash and the boundary re-checks every binding.
+  reviewTransaction: createOffThreadConnectTransactionReviewer(
+    (channel, input) => ipcRenderer.invoke(channel, input),
+  ),
   sign: signExactIrohaConnectMessage,
   // Raw requests are signed by the registered off-chain signing key over the
   // off-chain envelope, never by the controller key over the bare bytes.

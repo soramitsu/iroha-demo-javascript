@@ -1,0 +1,336 @@
+{
+ "checks": [
+  {
+   "name": "report sha256",
+   "ok": true,
+   "detail": {
+    "sha256": "7508fde2cf8db316f4b52cb55dc98e5939e6bb22b7be137bd0a87f6670ac958b",
+    "bytes": 151109
+   }
+  },
+  {
+   "name": "wallet src/components/HeaderIrohaConnectButton.vue @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "cb2c51289f6d8781d79c2f084054b1bb0eb4f5ccfd34527cf164fa685aefb506",
+    "observed": "cb2c51289f6d8781d79c2f084054b1bb0eb4f5ccfd34527cf164fa685aefb506"
+   }
+  },
+  {
+   "name": "wallet src/components/ui/AppDialog.vue @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "a930126776b17ef42f797654144e9214f7dca230e1413eb6e0808f9a4699125c",
+    "observed": "a930126776b17ef42f797654144e9214f7dca230e1413eb6e0808f9a4699125c"
+   }
+  },
+  {
+   "name": "wallet src/services/iroha.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "2a5fec1f8e56c7d7e0dacc4c08d564a48e281be651949ae3f3f7b9a8808ea7f8",
+    "observed": "2a5fec1f8e56c7d7e0dacc4c08d564a48e281be651949ae3f3f7b9a8808ea7f8"
+   }
+  },
+  {
+   "name": "wallet src/utils/irohaConnect.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "d5871766d04030dcd781d29866a950f2644d0f415b5de76f36559c7d226073dc",
+    "observed": "d5871766d04030dcd781d29866a950f2644d0f415b5de76f36559c7d226073dc"
+   }
+  },
+  {
+   "name": "wallet src/utils/soraswapConnectWire.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "31b779ecaed7e4856a2474a2f9a67beb20394c5b0598c8bafde06e6f35f3ba62",
+    "observed": "31b779ecaed7e4856a2474a2f9a67beb20394c5b0598c8bafde06e6f35f3ba62"
+   }
+  },
+  {
+   "name": "wallet src/utils/connectTransactionReview.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "617e66de96775b35cd74a47b7dadf2d5f34d2b0397616ebcd535d0974565f46c",
+    "observed": "617e66de96775b35cd74a47b7dadf2d5f34d2b0397616ebcd535d0974565f46c"
+   }
+  },
+  {
+   "name": "wallet src/types/connectTransactionReview.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "5ea25f515480e5a2bc10a4f4e2faf63c3423f4291aff9eb30d3077f196e4f569",
+    "observed": "5ea25f515480e5a2bc10a4f4e2faf63c3423f4291aff9eb30d3077f196e4f569"
+   }
+  },
+  {
+   "name": "wallet electron/irohaConnectBoundary.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "eec6992875b74fead2f9e77ec2290cbc711577465b5ab2a917af56638fa0aa42",
+    "observed": "eec6992875b74fead2f9e77ec2290cbc711577465b5ab2a917af56638fa0aa42"
+   }
+  },
+  {
+   "name": "wallet electron/connectTransactionReview.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "fba7f0ad36dc062368b09494359d873cd7c1563448eecf5c22462055fe0ce71a",
+    "observed": "fba7f0ad36dc062368b09494359d873cd7c1563448eecf5c22462055fe0ce71a"
+   }
+  },
+  {
+   "name": "wallet electron/firstReleaseIpcInput.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "bfd0348f5ede735b347b8ac3fc3f65d1e6da3091e79b04eed45e819aa6a311b6",
+    "observed": "bfd0348f5ede735b347b8ac3fc3f65d1e6da3091e79b04eed45e819aa6a311b6"
+   }
+  },
+  {
+   "name": "wallet electron/preload.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "1eb1b0ce6026b3c454a3d2cfe266f7afcd35a2e05a20a7fe78da03b09b252b1f",
+    "observed": "1eb1b0ce6026b3c454a3d2cfe266f7afcd35a2e05a20a7fe78da03b09b252b1f"
+   }
+  },
+  {
+   "name": "wallet electron/main.ts @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "1abbe100d2572b897a629144717aa8e3065c296f6d15fedc91e8abce3eca8f2d",
+    "observed": "1abbe100d2572b897a629144717aa8e3065c296f6d15fedc91e8abce3eca8f2d"
+   }
+  },
+  {
+   "name": "wallet scripts/e2e/sora-cars-connect-acceptance.mjs @ 5e95785",
+   "ok": true,
+   "detail": {
+    "recorded": "5cb4c8e06e9546e3af18f87e97d645dd3412f86a302fea5f02e1b9adb5f0066a",
+    "observed": "5cb4c8e06e9546e3af18f87e97d645dd3412f86a302fea5f02e1b9adb5f0066a"
+   }
+  },
+  {
+   "name": "wallet worktree recorded clean",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "producing wallet worktree still at recorded commit",
+   "ok": true,
+   "detail": {
+    "wHead": "5e95785c712c14a90ccb2dc365b39dbdbf0d1962"
+   }
+  },
+  {
+   "name": "producing wallet worktree still clean (excluding ignored output)",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "fixture manifest sha256 (committed at wallet commit)",
+   "ok": true,
+   "detail": {
+    "recorded": "56ad610143d9bc2924d067caf1aef4eb77e5df8244df4d0c8065b62925cf79fb",
+    "observed": "56ad610143d9bc2924d067caf1aef4eb77e5df8244df4d0c8065b62925cf79fb"
+   }
+  },
+  {
+   "name": "fixture payload decompresses to recorded digest",
+   "ok": true,
+   "detail": {
+    "bytes": 2719809,
+    "observed": "d1f381b733c6cbf8e743765d532783e90fc9b124640dcc545a89c2b9191cbbb2"
+   }
+  },
+  {
+   "name": "game rebuilt payload identical to fixture",
+   "ok": true,
+   "detail": {
+    "sessionId": "hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
+    "winnerSlots": [
+     0,
+     1
+    ],
+    "fixtureRebuildIdentical": true,
+    "fixturePayloadSha256": "d1f381b733c6cbf8e743765d532783e90fc9b124640dcc545a89c2b9191cbbb2",
+    "rebuiltPayloadSha256": "d1f381b733c6cbf8e743765d532783e90fc9b124640dcc545a89c2b9191cbbb2"
+   }
+  },
+  {
+   "name": "report fixture network equals manifest network",
+   "ok": true,
+   "detail": {
+    "manifestKeys": [
+     "schema",
+     "description",
+     "wireSource",
+     "openFrame",
+     "unsignedPayload",
+     "relayReceipt",
+     "requestFrame",
+     "payloadHashHex",
+     "networkPrefix",
+     "networkId",
+     "authority",
+     "wrongAuthority",
+     "wrongNetworkId",
+     "displayFields",
+     "publicTestVectors",
+     "provenance"
+    ]
+   }
+  },
+  {
+   "name": "wallet SDK checkout still at 70726d9bbe",
+   "ok": true,
+   "detail": {
+    "head": "70726d9bbe30b13e8547c5d53518963efe40a02f"
+   }
+  },
+  {
+   "name": "wallet SDK recorded clean",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "wallet SDK checkout still clean",
+   "ok": true,
+   "detail": [
+    ""
+   ]
+  },
+  {
+   "name": "game checkout still at 04e0ff727b",
+   "ok": true,
+   "detail": {
+    "head": "04e0ff727bb4b3db17cc58badb671b5017965f7e"
+   }
+  },
+  {
+   "name": "game recorded clean",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "game checkout still clean",
+   "ok": true,
+   "detail": [
+    ""
+   ]
+  },
+  {
+   "name": "game SDK checkout still at 7667e62b72",
+   "ok": true,
+   "detail": {
+    "head": "7667e62b72bb48d3891269d39e69fc4437f43439"
+   }
+  },
+  {
+   "name": "game SDK recorded clean",
+   "ok": true,
+   "detail": []
+  },
+  {
+   "name": "game SDK checkout still clean",
+   "ok": true,
+   "detail": [
+    ""
+   ]
+  },
+  {
+   "name": "game native iroha_js_host.node",
+   "ok": true,
+   "detail": {
+    "recorded": "3a58caf001bacd1a3602479a675805ae42c5faad8cc820ccff865491884f4be5",
+    "observed": "3a58caf001bacd1a3602479a675805ae42c5faad8cc820ccff865491884f4be5",
+    "bytes": 185324144
+   }
+  },
+  {
+   "name": "settlement-approved: settlement frame size",
+   "ok": true,
+   "detail": {
+    "bytes": 2720281,
+    "sha256": "de39dbf8483e1b24b514574bb48b8633fd3bf7bca80faacd2e0d99ff5bac4f47"
+   }
+  },
+  {
+   "name": "settlement-rejected: settlement frame size",
+   "ok": true,
+   "detail": {
+    "bytes": 2720281,
+    "sha256": "8140592bdba5ea6de36aa18a5f0e74d4617270e29539b3734a2810b83f4142ef"
+   }
+  },
+  {
+   "name": "settlement-changed-outcome: settlement frame size",
+   "ok": true,
+   "detail": {
+    "bytes": 2720280,
+    "sha256": "e2b812f74d7bce4b4601578de3e2212f04a5f257773945f52d137e40f5075108"
+   }
+  },
+  {
+   "name": "settlement-wrong-account: settlement frame size",
+   "ok": true,
+   "detail": {
+    "bytes": 2720281,
+    "sha256": "3b9190aa18eaceb25ed36f2538efff5b913e7e7b0c95aa2af6e9083ae11e77c2"
+   }
+  }
+ ],
+ "failed": [],
+ "summary": [
+  {
+   "name": "pairing",
+   "decision": null,
+   "outcome": null,
+   "error": null
+  },
+  {
+   "name": "ordinary",
+   "decision": "no consent requested",
+   "outcome": "refused-before-consent",
+   "error": null
+  },
+  {
+   "name": "settlement-approved",
+   "decision": "approve",
+   "outcome": "signed",
+   "error": null
+  },
+  {
+   "name": "settlement-rejected",
+   "decision": "reject",
+   "outcome": "rejected-by-user",
+   "error": null
+  },
+  {
+   "name": "settlement-changed-outcome",
+   "decision": "no consent requested",
+   "outcome": "refused-before-consent",
+   "error": null
+  },
+  {
+   "name": "settlement-wrong-network",
+   "decision": "no consent requested",
+   "outcome": null,
+   "error": "接続先のネットワークが、このリリースの指定と一致しません。 / Endpoint network identity differs from this release."
+  },
+  {
+   "name": "settlement-wrong-account",
+   "decision": "no consent requested",
+   "outcome": "refused-before-consent",
+   "error": null
+  },
+  {
+   "name": "oversize",
+   "decision": "no consent requested",
+   "outcome": "refused-at-admission",
+   "error": null
+  }
+ ]
+}

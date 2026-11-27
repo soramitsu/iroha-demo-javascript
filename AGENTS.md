@@ -29,6 +29,22 @@ active development.
   inventory must not block every write.
 - Electron main independently cross-checks both public sources before pinning the endpoint. The official TAIRA profile follows verified resets. Other identity changes require native Settings approval. Only the exact official TAIRA and Minamoto origin/profile pairs can authorize writes.
 - Connect pairing binds the relay, network, app key and nonce. Use the SDK’s transaction review and sign its payload hash after approval. Raw requests require the registered off-chain signing key.
+- Every `SignRequestTx` review runs the SDK's `reviewTransactionPayload` in a
+  main-process worker thread, never on the renderer or preload thread. The
+  worker receives a copy of the payload bytes plus the session's account and
+  NetworkId only; no key, token or session secret. Preload re-derives the
+  payload hash with the SDK's `transactionPayloadSigningHash` and refuses any
+  review not bound to that hash, account, network and length.
+- A session holds one request slot. AEAD authentication, sequence checks and
+  the slot reservation run synchronously in frame order; the slot stays in a
+  `reviewing` (transaction) or `resolving_signing_key` (raw) phase until that
+  await settles, and every other request is refused. A session closed, reset
+  or switched meanwhile gets no request and no answer.
+- Each request needs its own modal plus the native dialog. At approval the
+  boundary re-derives the full review from the exact bytes under the
+  re-verified context and signs only if the review digest
+  (`connectTransactionReviewDigestHex`, shown in the native dialog), account,
+  network and payload hash are unchanged.
 - Quote the unsigned transaction through `POST /v1/fees/quote`, bind the
   returned typed `fee_payment` intent, sign, submit, and require finalized
   block evidence.
@@ -50,6 +66,13 @@ active development.
   `/v1/configuration`.
 - Governance: authenticated `/v1/gov/capabilities` and the current
   attempt-and-transition contract. Proposal-era compatibility flows are absent.
+- IrohaConnect execution-request corridor: relay frames above the 512 KiB
+  ceiling are read only inside an approved session with a free request slot,
+  only as app-to-wallet ciphertext, and are admitted only when the SDK reviews
+  the payload as exactly one `game_settlement` instruction with no warning.
+  An SDK without a typed settlement review refuses them with
+  `INVALID_TRANSACTION`. The settlement protocol on the current sibling SDK and
+  its evidence are in `docs/sora-cars-settlement-acceptance-20261125.md`.
 - Kaigi: transparent current create/join/end instructions and authenticated
   bounded signal polling. No private proof or unauthenticated event fallback.
 - Subscriptions: current typed plan/list/detail and authenticated mutations.
@@ -76,6 +99,10 @@ active development.
   writes, and finality.
 - `electron/endpointInspector.ts`: endpoint evidence and operation inventory.
 - `electron/preload-utils.ts`: strict current response decoders.
+- `electron/connectTransactionReviewClient.ts` (preload side),
+  `electron/connectTransactionReviewRunner.ts` (main) and
+  `electron/connectTransactionReviewWorker.ts` (worker entry, built to
+  `dist/main/connectTransactionReviewWorker.mjs`): off-thread Connect review.
 - `src/services/iroha.ts`: renderer-facing typed bridge.
 - `src/types/iroha.d.ts`: exposed current bridge schemas.
 - `src/stores/session.ts`: persisted non-secret wallet/network state.

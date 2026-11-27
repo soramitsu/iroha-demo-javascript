@@ -169,6 +169,19 @@
   </AppDialog>
 
   <AppDialog
+    :open="connectRequestReviewing && !pendingConnectRequest"
+    :eyebrow="t('IrohaConnect')"
+    :title="t('Reviewing request...')"
+    :description="
+      t('The wallet is checking this request before it asks for your approval.')
+    "
+    busy
+    :show-close="false"
+    :close-on-backdrop="false"
+    data-testid="header-connect-request-reviewing"
+  />
+
+  <AppDialog
     :open="Boolean(pendingConnectRequest)"
     :eyebrow="pendingConnectRequest?.label"
     :title="pendingConnectRequest?.title || t('IrohaConnect')"
@@ -237,6 +250,7 @@ import {
 import AppDialog from "@/components/ui/AppDialog.vue";
 import { useAppI18n } from "@/composables/useAppI18n";
 import { useQrScanner } from "@/composables/useQrScanner";
+import { useConnectRequestReview } from "@/composables/useConnectRequestReview";
 import {
   approveIrohaConnectRequest,
   approveIrohaConnectSession,
@@ -266,7 +280,9 @@ import {
   base64ToBytes,
   bytesToBase64,
   decodeConnectFrame,
-  readIrohaConnectRelayFrame,
+  readIrohaConnectSessionRelayFrame,
+  decodeConnectCiphertextFrameSummary,
+  IROHA_CONNECT_MAX_FRAME_BYTES,
   type ConnectPermissions,
 } from "@/utils/soraswapConnectWire";
 
@@ -281,6 +297,8 @@ const connectApprovalStatus = ref("");
 const pendingConnectRequest = shallowRef<PendingConnectRequest | null>(null);
 const pendingRequestLoading = ref(false);
 const pendingRequestError = ref("");
+const connectRequestReview = useConnectRequestReview();
+const connectRequestReviewing = connectRequestReview.reviewing;
 let scannedConnectSocket: WebSocket | null = null;
 let scannedConnectExpectedAppSequence = 1;
 let scannedConnectExpectedServerSequence = 1;
@@ -521,6 +539,7 @@ const clearScannedConnectState = () => {
   pendingConnectRequest.value = null;
   pendingRequestLoading.value = false;
   pendingRequestError.value = "";
+  connectRequestReview.reset();
 };
 
 const closeScannedConnectSocket = (reason = "approval complete") => {
@@ -730,9 +749,20 @@ const handleScannedConnectMessage = async (
 ) => {
   try {
     requireCurrentScannedConnection(socket);
-    const bytes = await readIrohaConnectRelayFrame(event.data);
+    // Ordinary ceiling unless this approved session has no request awaiting
+    // the user; preload repeats the corridor checks and authenticates it.
+    const bytes = await readIrohaConnectSessionRelayFrame(event.data, {
+      sid: parsed.sid,
+      approved: scannedConnectApproved,
+      // A request under review already holds the session's request slot.
+      requestPending:
+        Boolean(pendingConnectRequest.value) || connectRequestReview.inFlight(),
+    });
     requireCurrentScannedConnection(socket);
-    const frame = decodeConnectFrame(bytes);
+    const frame =
+      bytes.length > IROHA_CONNECT_MAX_FRAME_BYTES
+        ? decodeConnectCiphertextFrameSummary(bytes)
+        : decodeConnectFrame(bytes);
     if (frame.sid !== parsed.sid || frame.direction !== "app_to_wallet") {
       throw new Error(
         "IrohaConnect relay sent a frame with invalid session or direction.",
@@ -751,12 +781,16 @@ const handleScannedConnectMessage = async (
       if (!scannedConnectBoundarySessionToken) {
         throw new Error("IrohaConnect preload session is unavailable.");
       }
-      // A raw request first reads the account's registered signing key, so
-      // this connection may already be gone when the frame is processed.
-      const processed = await processIrohaConnectFrame({
+      const processing = processIrohaConnectFrame({
         sessionToken: scannedConnectBoundarySessionToken,
         frameBase64: bytesToBase64(bytes),
       });
+      // Only an encrypted frame can carry a request that needs a review or a
+      // raw request's signing-key lookup.
+      const processed = await (frame.kind === "ciphertext"
+        ? connectRequestReview.track(processing)
+        : processing);
+      // This connection may already be gone when the frame is processed.
       if (socket !== scannedConnectSocket) {
         return;
       }

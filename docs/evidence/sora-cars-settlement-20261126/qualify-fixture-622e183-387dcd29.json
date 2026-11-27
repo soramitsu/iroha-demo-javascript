@@ -1,0 +1,121 @@
+{
+  "sdk": "~/dev/.iroha-port-worktrees/game-settlement-review-sdk-20261125/javascript/iroha_js",
+  "capture": {
+    "manifest": "~/dev/iroha-demo-javascript/tests/fixtures/sora-cars-settlement-20261120/capture.json",
+    "schema": "iroha.wallet.game-settlement-fixture.v1",
+    "requestFrame": "derived"
+  },
+  "passed": true,
+  "results": {
+    "openingFrame": {
+      "passed": true
+    },
+    "relayedRequestFrameDerivation": {
+      "passed": true
+    },
+    "requestFrame": {
+      "passed": true
+    },
+    "requestEnvelopeDecryption": {
+      "passed": true
+    },
+    "genericFrameCeiling": {
+      "passed": true
+    },
+    "executionCorridorRendererAdmission": {
+      "passed": true
+    },
+    "typedSettlementReview": {
+      "passed": true
+    },
+    "mismatchedAuthority": {
+      "passed": true
+    },
+    "mismatchedNetwork": {
+      "passed": true
+    },
+    "boundaryApproval": {
+      "passed": true
+    },
+    "boundaryRejection": {
+      "passed": true
+    },
+    "boundaryChangedPayload": {
+      "passed": true
+    },
+    "boundaryWrongNetwork": {
+      "passed": true
+    },
+    "boundaryWrongAccount": {
+      "passed": true
+    },
+    "boundaryOversize": {
+      "passed": true
+    }
+  },
+  "boundaryCases": {
+    "approval": {
+      "frameBytes": 2720281,
+      "admitted": true,
+      "refusal": null,
+      "response": {
+        "type": "sign_result_ok",
+        "code": null
+      },
+      "signedMessageHex": "c73e3eba38f75f7d6459443a7a7689a5a42d863e73fe7377816cbc8c5d6ad909",
+      "signatureVerifies": true
+    },
+    "rejection": {
+      "frameBytes": 2720281,
+      "admitted": true,
+      "refusal": null,
+      "response": {
+        "type": "sign_result_err",
+        "code": "USER_REJECTED"
+      },
+      "signedMessageHex": null,
+      "signatureVerifies": null
+    },
+    "changedPayload": {
+      "frameBytes": 2720281,
+      "admitted": false,
+      "refusal": "The wallet refused this transaction: The transaction payload is not a reviewable game settlement: larger payloads require one canonical native execution-proof instruction",
+      "response": {
+        "type": "sign_result_err",
+        "code": "INVALID_TRANSACTION"
+      },
+      "signedMessageHex": null,
+      "signatureVerifies": null
+    },
+    "wrongNetwork": {
+      "frameBytes": 2720281,
+      "admitted": false,
+      "refusal": "The wallet refused this transaction: The transaction NetworkId is not this session's hash:0466DA18C70CA8CBD51B8CC60B1D4A4802FC5D7F928D505806D7CD6CB61D60EF#BA85: transaction payload NetworkId does not match the application-pinned NetworkId",
+      "response": {
+        "type": "sign_result_err",
+        "code": "INVALID_TRANSACTION"
+      },
+      "signedMessageHex": null,
+      "signatureVerifies": null
+    },
+    "wrongAccount": {
+      "frameBytes": 2720281,
+      "admitted": false,
+      "refusal": "The wallet refused this transaction: The transaction authority is not the paired account: transaction payload authority does not match the requested signer",
+      "response": {
+        "type": "sign_result_err",
+        "code": "INVALID_TRANSACTION"
+      },
+      "signedMessageHex": null,
+      "signatureVerifies": null
+    },
+    "oversize": {
+      "frameBytes": 4194777,
+      "admitted": false,
+      "refusal": "IrohaConnect frame base64 is invalid or oversized.",
+      "response": null,
+      "signedMessageHex": null,
+      "signatureVerifies": null
+    }
+  }
+}

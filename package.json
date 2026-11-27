@@ -40,6 +40,7 @@
     "verify:live": "npm run verify && npm run verify:live:taira",
     "verify:live:taira": "node scripts/e2e/taira-api-smoke.mjs",
     "verify:testnet:public": "node scripts/e2e/testnet-preflight.mjs",
+    "verify:sora-cars-settlement": "node scripts/qualify-game-settlement-review.mjs",
     "e2e:explorer": "node scripts/e2e/taira-explorer-smoke.mjs",
     "e2e:wallet:local": "node scripts/e2e/wallet-local-smoke.mjs",
     "e2e:kaigi:local": "node scripts/e2e/kaigi-local-smoke.mjs",

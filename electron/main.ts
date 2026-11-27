@@ -34,6 +34,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
+import { Worker } from "node:worker_threads";
 import { VpnRuntime } from "./vpnRuntime";
 import { AppearanceController } from "./appearance";
 import { AppearanceReadiness } from "./appearanceReadiness";
@@ -66,6 +67,12 @@ import {
   isSoraCloudLeaseJoinConfirmation,
 } from "./soraCloudLeaseJoinBoundary";
 import { installGlobalIrohaJsNativeBinding } from "./irohaJsNativeDir";
+import { IROHA_CONNECT_REVIEW_TRANSACTION_CHANNEL } from "./connectTransactionReviewProtocol";
+import {
+  CONNECT_TRANSACTION_REVIEW_WORKER_HEAP_MB,
+  ConnectTransactionReviewRunner,
+  reviewConnectTransactionForIpc,
+} from "./connectTransactionReviewRunner";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -289,6 +296,18 @@ const vpnRuntime = new VpnRuntime({
 });
 const secureVault = new SecureVault(app.getPath("userData"));
 
+// IrohaConnect transaction reviews (up to a ~10 s settlement inspection) run
+// in this worker thread, never on the renderer's preload thread. The worker
+// receives only payload bytes and public binding constraints.
+const connectTransactionReviewRunner = new ConnectTransactionReviewRunner({
+  createWorker: () =>
+    new Worker(join(__dirname, "connectTransactionReviewWorker.mjs"), {
+      resourceLimits: {
+        maxOldGenerationSizeMb: CONNECT_TRANSACTION_REVIEW_WORKER_HEAP_MB,
+      },
+    }),
+});
+
 const pins = new NetworkIdentityPinStore(app.getPath("userData"));
 const discoverIdentity = async (toriiUrl: string) => {
   const client = new ToriiClient(toriiUrl, {
@@ -448,6 +467,25 @@ const registerIrohaConnectDeepLinkHandler = () => {
   );
 };
 
+const registerIrohaConnectTransactionReviewHandler = () => {
+  ipcMain.handle(
+    IROHA_CONNECT_REVIEW_TRANSACTION_CHANNEL,
+    async (event, ...args: unknown[]) => {
+      assertTrustedMainFrameIpcEvent(event);
+      if (args.length !== 1) {
+        throw new Error("IrohaConnect transaction review takes one input.");
+      }
+      // The runner validates the exact request shape before any worker sees
+      // it. A worker failure, timeout or malformed reply becomes a refusal
+      // that preload relays as INVALID_TRANSACTION.
+      return reviewConnectTransactionForIpc(
+        connectTransactionReviewRunner,
+        args[0],
+      );
+    },
+  );
+};
+
 const registerIrohaConnectConfirmationHandler = () => {
   ipcMain.handle(
     IROHA_CONNECT_CONFIRMATION_CHANNEL,
@@ -594,6 +632,7 @@ app.whenReady().then(async () => {
   registerVpnHandlers();
   registerVaultHandlers();
   registerIrohaConnectDeepLinkHandler();
+  registerIrohaConnectTransactionReviewHandler();
   registerIrohaConnectConfirmationHandler();
   registerSoraCloudLeaseJoinConfirmationHandler();
   registerMediaPermissionHandlers(session.defaultSession, {
@@ -618,6 +657,10 @@ app.whenReady().then(async () => {
     }
     queueKaigiHashRoute(pendingKaigiHashRoute);
   });
+});
+
+app.on("before-quit", () => {
+  connectTransactionReviewRunner.dispose();
 });
 
 app.on("window-all-closed", () => {

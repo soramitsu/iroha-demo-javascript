@@ -1,0 +1,29 @@
+{
+ "sdkRoot": "~/dev/.iroha-port-worktrees/game-settlement-review-sdk-20261125/javascript/iroha_js",
+ "payloadBytes": 2719809,
+ "node": "v26.13.1",
+ "cpus": 16,
+ "results": [
+  {
+   "run": 0,
+   "wallMs": 125323,
+   "processCpuMs": 7677,
+   "loadAverage1m": 446,
+   "payloadHashHex": "c73e3eba38f75f7d6459443a7a7689a5a42d863e73fe7377816cbc8c5d6ad909"
+  },
+  {
+   "run": 1,
+   "wallMs": 106494,
+   "processCpuMs": 6810,
+   "loadAverage1m": 464,
+   "payloadHashHex": "c73e3eba38f75f7d6459443a7a7689a5a42d863e73fe7377816cbc8c5d6ad909"
+  },
+  {
+   "run": 2,
+   "wallMs": 63563,
+   "processCpuMs": 6892,
+   "loadAverage1m": 496,
+   "payloadHashHex": "c73e3eba38f75f7d6459443a7a7689a5a42d863e73fe7377816cbc8c5d6ad909"
+  }
+ ]
+}

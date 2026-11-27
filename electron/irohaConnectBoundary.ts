@@ -8,6 +8,7 @@ import {
   bytesToHex,
   copyConnectPermissions,
   decodeIrohaConnectFrameBase64,
+  decodeConnectCiphertextFrame,
   decodeConnectFrame,
   decryptConnectEnvelope,
   deriveConnectWalletDirectionKeys,
@@ -23,7 +24,11 @@ import {
   type ConnectWalletSignature,
 } from "../src/utils/soraswapConnectWire";
 import { normalizeNetworkIdLiteral } from "../src/utils/networkId";
-import { isConnectTransactionReview } from "../src/utils/connectTransactionReview";
+import {
+  connectTransactionReviewDigestHex,
+  isConnectTransactionReview,
+  isExecutionRequestTransactionReview,
+} from "../src/utils/connectTransactionReview";
 import type { ConnectTransactionReview } from "../src/types/connectTransactionReview";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
@@ -357,6 +362,11 @@ export const isIrohaConnectConfirmation = (
   );
 };
 
+export type ConnectTransactionReviewResult = {
+  review: ConnectTransactionReview;
+  payloadHash: Uint8Array;
+};
+
 export type IrohaConnectBoundaryDependencies = {
   assertContext(
     context: IrohaConnectWalletContext,
@@ -365,12 +375,14 @@ export type IrohaConnectBoundaryDependencies = {
   /**
    * Decode `SignRequestTx` payload bytes, bind them to the paired account and
    * session NetworkId, and return the review plus the exact payload hash.
-   * Throws for any payload the wallet must not sign.
+   * Throws (or rejects) for any payload the wallet must not sign. The review
+   * may run off the caller's thread; it receives a copy of the payload bytes
+   * and never any session or signing key.
    */
   reviewTransaction(
     context: IrohaConnectWalletContext,
     payloadBytes: Uint8Array,
-  ): { review: ConnectTransactionReview; payloadHash: Uint8Array };
+  ): ConnectTransactionReviewResult | Promise<ConnectTransactionReviewResult>;
   /**
    * Ed25519-sign `message` with the account's controller (transaction) key;
    * called only after approval. The boundary passes only the wallet-built
@@ -461,13 +473,26 @@ type PendingRequest = {
    * was asked. Signing requires committed state to still hold this record.
    */
   signingKey: RegisteredAccountSigningKey | null;
+  /** Digest of `review`; the re-derived review must match it before signing. */
+  reviewDigestHex: string | null;
+  /** Arrived through the execution-request frame corridor. */
+  executionRequest: boolean;
   expiresAtMs: number;
 };
 
-type ActiveRequestSlot = {
-  phase: "resolving_signing_key" | "awaiting_confirmation" | "executing";
-  request: PendingRequest;
-};
+/**
+ * The session's single request slot. `reviewing` holds the slot while an
+ * authenticated transaction request is reviewed (possibly off-thread): no
+ * request token exists yet, and every other request is refused until the
+ * review settles. `resolving_signing_key` holds it while a raw request's
+ * registered off-chain signing key is read from committed state.
+ */
+type ActiveRequestSlot =
+  | { phase: "reviewing"; request: null }
+  | {
+      phase: "resolving_signing_key" | "awaiting_confirmation" | "executing";
+      request: PendingRequest;
+    };
 
 export type IrohaConnectProcessedFrame =
   | { kind: "server_event" }
@@ -826,14 +851,24 @@ export class IrohaConnectBoundary {
     }
   }
 
+  /**
+   * Everything up to and including AEAD authentication, the sequence update
+   * and the request-slot reservation runs synchronously in call order; only a
+   * transaction review or a raw request's signing-key lookup is awaited.
+   */
   async processFrame(input: {
     sessionToken: string;
     frameBase64: string;
   }): Promise<IrohaConnectProcessedFrame> {
     const session = this.#requireSession(input.sessionToken);
-    const frame = decodeConnectFrame(
-      decodeIrohaConnectFrameBase64(input.frameBase64),
+    const frameBytes = decodeIrohaConnectFrameBase64(
+      input.frameBase64,
+      "execution_request",
     );
+    if (frameBytes.length > IROHA_CONNECT_MAX_FRAME_BYTES) {
+      return this.#processExecutionRequestFrame(session, frameBytes);
+    }
+    const frame = decodeConnectFrame(frameBytes);
     if (frame.sid !== session.sid || frame.direction !== "app_to_wallet") {
       throw new Error(
         "IrohaConnect frame does not match the approved session.",
@@ -951,6 +986,73 @@ export class IrohaConnectBoundary {
         };
       }
     }
+    return this.#admitSigningRequest(session, envelope.payload, false);
+  }
+
+  /**
+   * The execution-request corridor: one authenticated `SignRequestTx` larger
+   * than the ordinary frame ceiling. Session, direction, sequence, the free
+   * request slot and the session's transaction-signing permission are checked
+   * before any decryption work; nothing about the session changes until the
+   * AEAD authenticates; and the decrypted transaction must review as exactly
+   * one native execution-proof instruction.
+   */
+  #processExecutionRequestFrame(
+    session: ActiveSession,
+    frameBytes: Uint8Array,
+  ): Promise<IrohaConnectProcessedFrame> {
+    const frame = decodeConnectCiphertextFrame(frameBytes);
+    try {
+      if (
+        frame.sid !== session.sid ||
+        frame.direction !== "app_to_wallet" ||
+        frame.ciphertextDirection !== "app_to_wallet"
+      ) {
+        throw new Error(
+          "IrohaConnect execution-size frame does not match the approved session.",
+        );
+      }
+      if (frame.seq !== session.nextAppSequence) {
+        throw new Error(
+          `IrohaConnect app sent sequence ${frame.seq}; expected ${session.nextAppSequence}.`,
+        );
+      }
+      if (session.requestSlot) {
+        throw new Error(
+          "An execution-size IrohaConnect request cannot arrive while another request awaits approval.",
+        );
+      }
+      assertConnectSigningPermission(session.permissions, {
+        type: "sign_request_tx",
+      });
+      const envelope = decryptConnectEnvelope(
+        session.appKey,
+        session.sid,
+        frame.direction,
+        frame.seq,
+        frame.aead,
+      );
+      session.nextAppSequence += 1;
+      if (envelope.payload.type !== "sign_request_tx") {
+        throw new Error(
+          "Execution-size IrohaConnect frames may carry only a transaction signing request.",
+        );
+      }
+      return this.#admitSigningRequest(session, envelope.payload, true);
+    } finally {
+      frame.aead.fill(0);
+    }
+  }
+
+  async #admitSigningRequest(
+    session: ActiveSession,
+    payload: Extract<
+      ConnectEnvelopePayload,
+      { type: "sign_request_raw" | "sign_request_tx" }
+    >,
+    executionRequest: boolean,
+  ): Promise<IrohaConnectProcessedFrame> {
+    const envelope = { payload };
     const message =
       envelope.payload.type === "sign_request_raw"
         ? base64ToBytes(envelope.payload.bytesBase64)
@@ -968,13 +1070,43 @@ export class IrohaConnectBoundary {
       };
     }
     let review: ConnectTransactionReview | null = null;
+    let reservation: ActiveRequestSlot | null = null;
     if (envelope.payload.type === "sign_request_tx") {
+      // Hold the session's only request slot before the first await, so no
+      // other request can be admitted while this one is under review.
+      reservation = { phase: "reviewing", request: null };
+      session.requestSlot = reservation;
       try {
-        review = this.#dependencies.reviewTransaction(
+        const reviewed = await this.#dependencies.reviewTransaction(
           session.context,
           Uint8Array.from(message),
-        ).review;
+        );
+        this.#requireReservation(session, reservation, message);
+        if (
+          !isConnectTransactionReview(reviewed.review) ||
+          reviewed.review.authority !== session.context.accountId ||
+          reviewed.review.networkId !== session.context.networkId ||
+          bytesToHex(reviewed.payloadHash) !== reviewed.review.payloadHashHex ||
+          reviewed.review.payloadByteLength !== message.length
+        ) {
+          throw new Error(
+            "the review is not bound to this session's account, network and payload.",
+          );
+        }
+        if (
+          executionRequest &&
+          !isExecutionRequestTransactionReview(reviewed.review)
+        ) {
+          throw new Error(
+            "execution-size requests must contain exactly one reviewed native game settlement.",
+          );
+        }
+        review = reviewed.review;
       } catch (error) {
+        message.fill(0);
+        // A closed, replaced or context-switched session gets no answer.
+        this.#requireReservation(session, reservation, message);
+        session.requestSlot = null;
         const reason = `The wallet refused this transaction: ${
           error instanceof Error ? error.message : String(error)
         }`;
@@ -989,21 +1121,35 @@ export class IrohaConnectBoundary {
         };
       }
     }
-    const requestToken = this.#uniqueToken();
-    const request: PendingRequest = {
-      requestToken,
-      sessionToken: session.sessionToken,
-      contextKey: session.contextKey,
-      requestType: envelope.payload.type,
-      domainTag:
-        envelope.payload.type === "sign_request_raw"
-          ? envelope.payload.domainTag
+    let request: PendingRequest;
+    try {
+      request = {
+        requestToken: this.#uniqueToken(),
+        sessionToken: session.sessionToken,
+        contextKey: session.contextKey,
+        requestType: envelope.payload.type,
+        domainTag:
+          envelope.payload.type === "sign_request_raw"
+            ? envelope.payload.domainTag
+            : null,
+        message: Uint8Array.from(message),
+        review,
+        reviewDigestHex: review
+          ? connectTransactionReviewDigestHex(review)
           : null,
-      message: Uint8Array.from(message),
-      review,
-      signingKey: null,
-      expiresAtMs: this.#dependencies.now() + REQUEST_APPROVAL_TTL_MS,
-    };
+        signingKey: null,
+        executionRequest,
+        expiresAtMs: this.#dependencies.now() + REQUEST_APPROVAL_TTL_MS,
+      };
+    } catch (error) {
+      if (reservation && session.requestSlot === reservation) {
+        session.requestSlot = null;
+      }
+      throw error;
+    } finally {
+      message.fill(0);
+    }
+    const requestToken = request.requestToken;
     const slot: ActiveRequestSlot = {
       phase:
         request.requestType === "sign_request_raw"
@@ -1134,19 +1280,37 @@ export class IrohaConnectBoundary {
       }
       let signature: ConnectWalletSignature;
       if (request.requestType === "sign_request_tx") {
-        // Re-derive the hash from the exact bytes under the re-verified
-        // context; it must equal the hash the user approved.
-        const reviewed = this.#dependencies.reviewTransaction(
+        // Re-derive the complete review from the exact bytes under the
+        // re-verified context. Every displayed field, the network, the paired
+        // account and the payload hash must be exactly what the user approved.
+        const reviewed = await this.#dependencies.reviewTransaction(
           verifiedContext,
           Uint8Array.from(request.message),
         );
+        this.#requireSessionMatches(session);
+        if (
+          session.requestSlot?.request !== request ||
+          session.requestSlot.phase !== "executing"
+        ) {
+          throw new Error("IrohaConnect request is no longer pending.");
+        }
         if (
           !request.review ||
+          !request.reviewDigestHex ||
+          !isConnectTransactionReview(reviewed.review) ||
+          connectTransactionReviewDigestHex(reviewed.review) !==
+            request.reviewDigestHex ||
+          connectTransactionReviewDigestHex(request.review) !==
+            request.reviewDigestHex ||
           reviewed.review.payloadHashHex !== request.review.payloadHashHex ||
-          bytesToHex(reviewed.payloadHash) !== request.review.payloadHashHex
+          bytesToHex(reviewed.payloadHash) !== request.review.payloadHashHex ||
+          reviewed.review.authority !== verifiedContext.accountId ||
+          reviewed.review.networkId !== verifiedContext.networkId ||
+          (request.executionRequest &&
+            !isExecutionRequestTransactionReview(reviewed.review))
         ) {
           throw new Error(
-            "The transaction payload hash changed after it was reviewed.",
+            "The transaction review changed after it was approved.",
           );
         }
         signature = copySignature(
@@ -1233,8 +1397,7 @@ export class IrohaConnectBoundary {
     }
     this.#sessions.delete(sessionToken);
     if (session.requestSlot) {
-      const request = session.requestSlot.request;
-      request.message.fill(0);
+      session.requestSlot.request?.message.fill(0);
       session.requestSlot = null;
     }
     session.appKey.fill(0);
@@ -1294,6 +1457,7 @@ export class IrohaConnectBoundary {
     const request = slot?.request;
     if (
       !isBoundaryToken(requestToken) ||
+      !slot ||
       !request ||
       request.requestToken !== requestToken ||
       request.sessionToken !== session.sessionToken ||
@@ -1318,6 +1482,30 @@ export class IrohaConnectBoundary {
       session.requestSlot = null;
     }
     request.message.fill(0);
+  }
+
+  /**
+   * After an awaited review: the session must still be current and still hold
+   * this exact reservation. Otherwise the reservation is abandoned (a new
+   * owner of the slot is left alone) and the review result is discarded.
+   */
+  #requireReservation(
+    session: ActiveSession,
+    reservation: ActiveRequestSlot,
+    message: Uint8Array,
+  ) {
+    try {
+      this.#requireSessionMatches(session);
+      if (session.requestSlot !== reservation) {
+        throw new Error("IrohaConnect session is closed or stale.");
+      }
+    } catch (error) {
+      message.fill(0);
+      if (session.requestSlot === reservation) {
+        session.requestSlot = null;
+      }
+      throw error;
+    }
   }
 
   #encryptResult(
@@ -1413,7 +1601,7 @@ export class IrohaConnectBoundary {
         !this.#authorizingSessions.has(token) &&
         !this.#sessions.has(token) &&
         ![...this.#sessions.values()].some(
-          (session) => session.requestSlot?.request.requestToken === token,
+          (session) => session.requestSlot?.request?.requestToken === token,
         )
       ) {
         return token;
@@ -1434,7 +1622,7 @@ export class IrohaConnectBoundary {
       pending.approvalPreimage.fill(0);
     });
     this.#sessions.forEach((session) => {
-      session.requestSlot?.request.message.fill(0);
+      session.requestSlot?.request?.message.fill(0);
       session.requestSlot = null;
       session.appKey.fill(0);
       session.walletKey.fill(0);

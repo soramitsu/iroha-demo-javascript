@@ -1563,6 +1563,9 @@ const SHARED_ENGLISH_FALLBACK_TRANSLATIONS: TranslationTable = {
   "Approve proof": "Approve proof",
   "Waiting for wallet request...": "Waiting for wallet request...",
   "Waiting for your approval...": "Waiting for your approval...",
+  "Reviewing request...": "Reviewing request...",
+  "The wallet is checking this request before it asks for your approval.":
+    "The wallet is checking this request before it asks for your approval.",
   "Approve transaction signature?": "Approve transaction signature?",
   "Approve and sign": "Approve and sign",
   "Request ID": "Request ID",

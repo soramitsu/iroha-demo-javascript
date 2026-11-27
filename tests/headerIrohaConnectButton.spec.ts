@@ -23,6 +23,7 @@ import {
   encryptConnectEnvelope,
   generateConnectWalletKeyPair,
   hexToBytes,
+  IROHA_CONNECT_MAX_FRAME_BYTES,
   type ConnectPermissions,
 } from "@/utils/soraswapConnectWire";
 import {
@@ -35,9 +36,33 @@ import type { ConnectTransactionReview } from "@/types/connectTransactionReview"
 const INVALID_TRANSACTION_TEXT = "not a canonical transaction";
 
 /**
- * UI-level stand-in for the preload payload decoder: the real decoder is
- * covered by connectTransactionReview.spec.ts against SDK-built payloads.
+ * UI-level stand-in for the SDK's typed settlement review; the fee terms come
+ * from the review's common fee-payment section.
  */
+const SETTLEMENT_TEST_FIELDS: [string, string][] = [
+  [
+    "Game session",
+    "hash:CF969B09346F659A2E72ED4F37B734BB3A82AD6E0A36DDA0FCD58BABA78E0597#68BC",
+  ],
+  [
+    "Execution profile",
+    "hash:D0061F99990BEA3327C8AA7A107470377A7C1AA300639D0108FFA2DD1DA23B87#A48A",
+  ],
+  [
+    "Outcome commitment",
+    "game384:B5809037C4B62FE2B48B380983A355B9AEB56DF341B39E30E8A777FCC6F356AEEE42B5271B11EC4C3C4EE968654CD2EC",
+  ],
+  ["Winning slots", "0, 1"],
+];
+const SETTLEMENT_FEE_LIMIT = {
+  kind: "nexus" as const,
+  assetDefinitionId: "744SHRoY9Z4T8PBbqLay2nJwVv5K",
+  maxAmount: "0.25",
+};
+
+/** Holds transaction reviews open while a test inspects the UI. */
+let reviewGate: Promise<void> = Promise.resolve();
+
 const fakeTransactionReview = (
   context: IrohaConnectWalletContext,
   payloadBytes: Uint8Array,
@@ -48,6 +73,40 @@ const fakeTransactionReview = (
     );
   }
   const payloadHash = sha256(payloadBytes);
+  if (payloadBytes.length >= IROHA_CONNECT_MAX_FRAME_BYTES) {
+    return {
+      payloadHash,
+      review: {
+        schema: "iroha.connect-transaction-review.v1",
+        networkId: context.networkId,
+        authority: context.accountId,
+        payloadHashHex: Buffer.from(payloadHash).toString("hex"),
+        payloadByteLength: payloadBytes.length,
+        creationTimeMs: "1",
+        ttlMs: "120000",
+        metadata: "{}",
+        feePayment: {
+          payer: "authority",
+          sponsorProgram: null,
+          gasLimit: null,
+          chargeLimits: [{ ...SETTLEMENT_FEE_LIMIT }],
+        },
+        instructions: [
+          {
+            index: 1,
+            kind: "game_settlement",
+            title: "Settle game session",
+            fields: SETTLEMENT_TEST_FIELDS.map(([label, value]) => ({
+              label,
+              value,
+            })),
+            json: null,
+          },
+        ],
+        warnings: [],
+      },
+    };
+  }
   return {
     payloadHash,
     review: {
@@ -292,6 +351,7 @@ describe("HeaderIrohaConnectButton", () => {
 
   beforeEach(() => {
     connectQrDecodeHandler = null;
+    reviewGate = Promise.resolve();
     takePendingDeepLinkMock.mockReset().mockResolvedValue(null);
     FakeWebSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeWebSocket);
@@ -308,7 +368,11 @@ describe("HeaderIrohaConnectButton", () => {
     testIrohaConnectBoundary = new IrohaConnectBoundary({
       assertContext: async (context) => ({ ...context }),
       authorize: async () => true,
-      reviewTransaction: fakeTransactionReview,
+      // Asynchronous, as in preload, where the review runs in main's worker.
+      reviewTransaction: async (context, payloadBytes) => {
+        await reviewGate;
+        return fakeTransactionReview(context, payloadBytes);
+      },
       sign: bridgeSignature,
       // The paired account's off-chain signing key is registered; the bridge
       // double receives the exact outer bytes the off-chain signer signs.
@@ -1056,6 +1120,168 @@ describe("HeaderIrohaConnectButton", () => {
       ).toBe("sign_result_ok");
     },
   );
+
+  it("shows an execution-size game settlement in the normal modal and signs only after approval", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
+    const frame = encodeSignRequestFrame(keys.appKey, {
+      type: "sign_request_tx",
+      signingMessageB64: Buffer.from(payload).toString("base64"),
+    });
+    expect(frame.length).toBeGreaterThan(IROHA_CONNECT_MAX_FRAME_BYTES);
+    emitBinaryMessage(socket, frame);
+    await flushPromises();
+
+    const text = getOpenDialog()?.textContent ?? "";
+    expect(text).toContain(t("Approve transaction signature?"));
+    expect(text).toContain("Settle game session");
+    for (const [label, value] of SETTLEMENT_TEST_FIELDS) {
+      expect(text).toContain(label);
+      expect(text).toContain(value);
+    }
+    expect(text).toContain(
+      `${SETTLEMENT_FEE_LIMIT.maxAmount} ${SETTLEMENT_FEE_LIMIT.assetDefinitionId} (${SETTLEMENT_FEE_LIMIT.kind})`,
+    );
+    expect(text).toContain(Buffer.from(sha256(payload)).toString("hex"));
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+
+    getDialogButtonByText(t("Approve and sign")).click();
+    await flushPromises();
+
+    expect(signIrohaConnectMessageMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        accountId: EXAMPLE_ACCOUNT_ID,
+        networkId: TAIRA_NETWORK_ID,
+        signingMessageB64: Buffer.from(sha256(payload)).toString("base64"),
+      }),
+    );
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload.type,
+    ).toBe("sign_result_ok");
+  });
+
+  it("shows a reviewing state while a settlement is reviewed and keeps answering the relay", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    let releaseReview!: () => void;
+    reviewGate = new Promise<void>((resolve) => {
+      releaseReview = resolve;
+    });
+    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from(payload).toString("base64"),
+      }),
+    );
+    const reviewing = document.body.querySelector<HTMLDialogElement>(
+      '[data-testid="header-connect-request-reviewing"]',
+    );
+    // Shown once the review has run for 200 ms; a loaded host can take longer
+    // to reach the review at all.
+    await vi.waitFor(() => expect(reviewing?.open).toBe(true), {
+      timeout: 60_000,
+    });
+    expect(reviewing?.getAttribute("aria-busy")).toBe("true");
+    expect(reviewing?.textContent).toContain(t("Reviewing request..."));
+    expect(reviewing?.querySelectorAll("button")).toHaveLength(0);
+    expect(getOpenDialog()?.textContent).not.toContain("Settle game session");
+
+    // The window is not blocked: a ping that arrives during the review is
+    // answered at once, in sequence.
+    const sentBefore = socket.sent.length;
+    emitBinaryMessage(
+      socket,
+      encodeControlConnectFrame({
+        sid: VALID_CONNECT_SID,
+        direction: "app_to_wallet",
+        seq: 3,
+        control: { type: "ping", nonce: 7 },
+      }),
+    );
+    await flushPromises();
+    expect(socket.sent).toHaveLength(sentBefore + 1);
+    expect(
+      decodeConnectFrame(socket.sent.at(-1) as Uint8Array).control,
+    ).toEqual({ type: "pong", nonce: 7 });
+
+    releaseReview();
+    await flushPromises();
+    expect(reviewing?.open).toBe(false);
+    expect(getOpenDialog()?.textContent).toContain("Settle game session");
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    getDialogButtonByText(t("Reject")).click();
+    await flushPromises();
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload,
+    ).toMatchObject({ type: "sign_result_err", code: "USER_REJECTED" });
+  });
+
+  it("does not show the reviewing state for a request reviewed promptly", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from("prompt").toString("base64"),
+      }),
+    );
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(
+      document.body.querySelector<HTMLDialogElement>(
+        '[data-testid="header-connect-request-reviewing"]',
+      )?.open,
+    ).toBe(false);
+    expect(getOpenDialog()?.textContent).toContain(
+      t("Approve transaction signature?"),
+    );
+  });
+
+  it("closes the relay instead of buffering a second execution-size request while one awaits approval", async () => {
+    mountComponent();
+    const { socket, keys } = await approveConnection({
+      methods: ["sign_transaction"],
+      events: [],
+      resources: null,
+    });
+    const payload = new Uint8Array(IROHA_CONNECT_MAX_FRAME_BYTES).fill(0x47);
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from(payload).toString("base64"),
+      }),
+    );
+    await flushPromises();
+    expect(getOpenDialog()?.textContent).toContain("Settle game session");
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        sequence: 3,
+        type: "sign_request_tx",
+        signingMessageB64: Buffer.from(payload).toString("base64"),
+      }),
+    );
+    await flushPromises();
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+  });
 
   it("refuses an undecodable transaction without opening an approval", async () => {
     mountComponent();
