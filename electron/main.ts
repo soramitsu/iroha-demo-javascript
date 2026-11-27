@@ -4,6 +4,7 @@ import {
   desktopCapturer,
   dialog,
   ipcMain,
+  nativeTheme,
   protocol,
   session,
   systemPreferences,
@@ -12,6 +13,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { VpnRuntime } from "./vpnRuntime";
+import { AppearanceController } from "./appearance";
+import { AppearanceReadiness } from "./appearanceReadiness";
+import { registerWalletFileHandlers } from "./walletFiles";
 import { SecureVault } from "./secureVault";
 import {
   extractKaigiDeepLinkFromArgv,
@@ -28,32 +32,13 @@ import {
   resolveRendererEntryUrl,
 } from "./rendererProtocol";
 import {
-  GOVERNANCE_RUNTIME_CONFIG_IPC_CHANNEL,
-  loadGovernanceRuntimeConfig,
-} from "./governanceRuntimeConfig";
-import {
-  GOVERNANCE_VALIDATION_FEE_POLICY_IPC_CHANNEL,
-  GovernanceValidationFeeFinalityStore,
-  assertGovernanceValidationFeeTrustedSender,
-  fetchGovernanceValidationFeePolicyInMain,
-} from "./governanceValidationFeeFinality";
-import {
-  GOVERNANCE_PLAIN_REFERENDUM_IPC_CHANNEL,
-  GovernancePlainReferendumFinalityStore,
-  assertGovernancePlainReferendumTrustedSender,
-  fetchGovernancePlainReferendumContract,
-  governancePlainReferendumSourcePath,
-  loadGovernancePlainReferendumSource,
-} from "./governancePlainReferendum";
-import { nodeFetch } from "./nodeFetch";
-import {
   IROHA_CONNECT_CONFIRMATION_CHANNEL,
   type IrohaConnectConfirmation,
 } from "./irohaConnectBoundary";
 import {
-  SORACLOUD_SETTLEMENT_CONFIRMATION_CHANNEL,
-  isSoraCloudHfSettlementConfirmation,
-} from "./soraCloudSettlementBoundary";
+  SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL,
+  isSoraCloudLeaseJoinConfirmation,
+} from "./soraCloudLeaseJoinBoundary";
 import { installGlobalIrohaJsNativeBinding } from "./irohaJsNativeDir";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -63,9 +48,6 @@ installGlobalIrohaJsNativeBinding(import.meta.url);
 
 const isMac = process.platform === "darwin";
 const WEBRTC_IP_HANDLING_POLICY = "default_public_and_private_interfaces";
-const DEFAULT_SCCP_PROVER_V8_HEAP_MB = 8192;
-const MIN_SCCP_PROVER_V8_HEAP_MB = 1024;
-const MAX_SCCP_PROVER_V8_HEAP_MB = 32768;
 const requestSystemMediaAccess = isMac
   ? (kind: "camera" | "microphone") => systemPreferences.askForMediaAccess(kind)
   : undefined;
@@ -79,6 +61,8 @@ const getTrustedRendererUrl = () =>
     environmentUrl: process.env["ELECTRON_RENDERER_URL"],
   });
 let mainWindow: BrowserWindow | null = null;
+let appearance: AppearanceController;
+const appearanceReadiness = new WeakMap<BrowserWindow, AppearanceReadiness>();
 let pendingKaigiHashRoute: string | null = extractKaigiDeepLinkFromArgv(
   process.argv,
 );
@@ -86,32 +70,6 @@ const devProfileSuffix = createHash("sha1")
   .update(process.cwd())
   .digest("hex")
   .slice(0, 10);
-
-const configureSccpProverHeap = () => {
-  const rawValue =
-    process.env["SCCP_BSC_PROVER_V8_HEAP_MB"] ??
-    process.env["VITE_SCCP_BSC_PROVER_V8_HEAP_MB"] ??
-    String(DEFAULT_SCCP_PROVER_V8_HEAP_MB);
-  const normalizedValue = String(rawValue).trim().toLowerCase();
-  if (
-    !normalizedValue ||
-    normalizedValue === "0" ||
-    normalizedValue === "false" ||
-    normalizedValue === "off"
-  ) {
-    return;
-  }
-  const parsed = Number(normalizedValue);
-  const heapMb = Number.isFinite(parsed)
-    ? Math.min(
-        MAX_SCCP_PROVER_V8_HEAP_MB,
-        Math.max(MIN_SCCP_PROVER_V8_HEAP_MB, Math.trunc(parsed)),
-      )
-    : DEFAULT_SCCP_PROVER_V8_HEAP_MB;
-  app.commandLine.appendSwitch("js-flags", `--max-old-space-size=${heapMb}`);
-};
-
-configureSccpProverHeap();
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -159,10 +117,12 @@ const queueKaigiHashRoute = (hashRoute: string | null) => {
   if (!window || window.isDestroyed()) {
     return;
   }
-  if (window.isMinimized()) {
-    window.restore();
+  if (appearanceReadiness.get(window)?.ready) {
+    if (window.isMinimized()) {
+      window.restore();
+    }
+    window.focus();
   }
-  window.focus();
   if (!window.webContents.isLoadingMainFrame()) {
     void flushPendingKaigiHashRoute(window);
   }
@@ -215,11 +175,14 @@ app.on("open-url", (event, url) => {
 
 const createWindow = () => {
   const window = new BrowserWindow({
+    show: false,
+    paintWhenInitiallyHidden: true,
     width: 1280,
     height: 900,
     minWidth: 1024,
     minHeight: 720,
-    backgroundColor: "#101418",
+    backgroundColor:
+      appearance.get().effective === "dark" ? "#05060b" : "#f4f1ed",
     titleBarStyle: isMac ? "hidden" : "default",
     webPreferences: {
       preload: join(__dirname, "../preload/preload.mjs"),
@@ -230,6 +193,13 @@ const createWindow = () => {
       webSecurity: true,
     },
   });
+  appearanceReadiness.set(
+    window,
+    new AppearanceReadiness(
+      () => appearance.get(),
+      () => window.show(),
+    ),
+  );
   // Keep WebRTC on the OS default route so Chromium does not probe AWDL/link-local
   // interfaces that routinely time out on macOS during Kaigi STUN gathering.
   window.webContents.setWebRTCIPHandlingPolicy(WEBRTC_IP_HANDLING_POLICY);
@@ -242,8 +212,8 @@ const createWindow = () => {
     }
   });
 
-  window.loadURL(getTrustedRendererUrl());
   mainWindow = window;
+  window.loadURL(getTrustedRendererUrl());
   return window;
 };
 
@@ -252,12 +222,6 @@ const vpnRuntime = new VpnRuntime({
   helperVersion: `embedded-${app.getVersion()}`,
 });
 const secureVault = new SecureVault(app.getPath("userData"));
-const governanceValidationFeeFinalityStore =
-  new GovernanceValidationFeeFinalityStore(app.getPath("userData"));
-const governancePlainReferendumFinalityStore =
-  new GovernancePlainReferendumFinalityStore(app.getPath("userData"));
-
-let quittingForVpnShutdown = false;
 
 const registerVpnHandlers = () => {
   ipcMain.handle("vpn:getAvailability", (_event, input) =>
@@ -285,9 +249,6 @@ const registerVaultHandlers = () => {
   ipcMain.handle("vault:storeAccountSecret", (_event, input) =>
     secureVault.storeAccountSecret(input),
   );
-  ipcMain.handle("vault:getAccountSecret", (_event, input) =>
-    secureVault.getAccountSecret(input.accountId),
-  );
   ipcMain.handle("vault:getAccountSecretMaterial", (_event, input) =>
     secureVault.getAccountSecretMaterial(input.accountId),
   );
@@ -296,73 +257,14 @@ const registerVaultHandlers = () => {
       Array.isArray(input?.accountIds) ? input.accountIds : [],
     ),
   );
-  ipcMain.handle("vault:storeReceiveKey", (_event, input) =>
-    secureVault.storeReceiveKey(input),
+  ipcMain.handle("vault:storeKaigiHostSessionSecret", (_event, input) =>
+    secureVault.storeKaigiHostSessionSecret(input),
   );
-  ipcMain.handle("vault:getReceiveKey", (_event, input) =>
-    secureVault.getReceiveKey(input.keyId),
+  ipcMain.handle("vault:getKaigiHostSessionSecret", (_event, input) =>
+    secureVault.getKaigiHostSessionSecret(input?.secretId),
   );
-  ipcMain.handle("vault:listReceiveKeysForAccount", (_event, input) =>
-    secureVault.listReceiveKeysForAccount(input.accountId),
-  );
-};
-
-const registerGovernanceRuntimeConfigHandler = () => {
-  ipcMain.handle(GOVERNANCE_RUNTIME_CONFIG_IPC_CHANNEL, () =>
-    loadGovernanceRuntimeConfig({
-      userDataPath: app.getPath("userData"),
-    }),
-  );
-};
-
-const registerGovernanceValidationFeePolicyHandler = () => {
-  ipcMain.handle(
-    GOVERNANCE_VALIDATION_FEE_POLICY_IPC_CHANNEL,
-    (event, requestPayload: unknown) => {
-      const owner = BrowserWindow.fromWebContents(event.sender);
-      assertGovernanceValidationFeeTrustedSender({
-        ownerMatchesMainWindow: Boolean(owner && owner === mainWindow),
-        ownerDestroyed: !owner || owner.isDestroyed(),
-        senderFrame: event.senderFrame,
-        mainFrame: event.sender.mainFrame,
-        trustedRendererUrl: getTrustedRendererUrl(),
-        requestPayload,
-      });
-      const runtimeConfig = loadGovernanceRuntimeConfig({
-        userDataPath: app.getPath("userData"),
-      });
-      return fetchGovernanceValidationFeePolicyInMain({
-        runtimeConfig,
-        finalityStore: governanceValidationFeeFinalityStore,
-      });
-    },
-  );
-};
-
-const registerGovernancePlainReferendumHandler = () => {
-  ipcMain.handle(
-    GOVERNANCE_PLAIN_REFERENDUM_IPC_CHANNEL,
-    (event, observedIdentity: unknown) => {
-      const owner = BrowserWindow.fromWebContents(event.sender);
-      assertGovernancePlainReferendumTrustedSender({
-        ownerMatchesMainWindow: Boolean(owner && owner === mainWindow),
-        ownerDestroyed: !owner || owner.isDestroyed(),
-        senderFrame: event.senderFrame,
-        mainFrame: event.sender.mainFrame,
-        trustedRendererUrl: getTrustedRendererUrl(),
-      });
-      const sourcePath = governancePlainReferendumSourcePath({
-        isPackaged: app.isPackaged,
-        appPath: app.getAppPath(),
-        resourcesPath: process.resourcesPath,
-      });
-      return fetchGovernancePlainReferendumContract({
-        source: loadGovernancePlainReferendumSource(sourcePath),
-        observedIdentity,
-        finalityStore: governancePlainReferendumFinalityStore,
-        fetcher: nodeFetch,
-      });
-    },
+  ipcMain.handle("vault:deleteKaigiHostSessionSecret", (_event, input) =>
+    secureVault.deleteKaigiHostSessionSecret(input?.secretId),
   );
 };
 
@@ -442,36 +344,35 @@ const registerIrohaConnectConfirmationHandler = () => {
   );
 };
 
-const registerSoraCloudSettlementConfirmationHandler = () => {
+const registerSoraCloudLeaseJoinConfirmationHandler = () => {
   ipcMain.handle(
-    SORACLOUD_SETTLEMENT_CONFIRMATION_CHANNEL,
+    SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL,
     async (event, input: unknown) => {
       const owner = BrowserWindow.fromWebContents(event.sender);
       if (
         !owner ||
         owner !== mainWindow ||
         owner.isDestroyed() ||
-        !isSoraCloudHfSettlementConfirmation(input)
+        !isSoraCloudLeaseJoinConfirmation(input)
       ) {
         return false;
       }
-      const profile = input.resourceProfile;
       const result = await dialog.showMessageBox(owner, {
         type: "warning",
-        title: "SoraCloud settlement approval",
-        message: "Approve this SoraCloud lease and its maximum compute charge?",
+        title: "SoraCloud lease approval",
+        message: "Join this exact SoraCloud shared lease?",
         detail: [
           `Account: ${confirmationText(input.accountId)}`,
           `Endpoint: ${confirmationText(input.toriiUrl)}`,
-          `Model: ${confirmationText(`${input.repoId}@${input.resolvedRevision}`)}`,
+          `NetworkId: ${confirmationText(input.networkId)}`,
+          `Source: ${confirmationText(`${input.repoId}@${input.revision}`)}`,
           `Service: ${confirmationText(input.serviceName)}`,
+          ...(input.apartmentName
+            ? [`Apartment: ${confirmationText(input.apartmentName)}`]
+            : []),
           `Storage: ${confirmationText(input.storageClass)} for ${input.leaseTermMs} ms`,
-          `Settlement asset: ${confirmationText(input.leaseAssetDefinitionId)}`,
-          `Storage base fee: ${confirmationText(input.storageBaseFee)}`,
-          `Maximum compute reservation charge: ${confirmationText(input.maxComputeReservationFee)}`,
-          `Profile: ${profile.requiredModelBytes} model bytes, ${profile.diskCacheBytesFloor} disk bytes, ${profile.ramBytesFloor} RAM bytes, ${profile.vramBytesFloor} VRAM bytes`,
-          `Runtime: ${confirmationText(profile.backendFamily)} / ${confirmationText(profile.modelFormat)}`,
-          "The actual compute charge may be lower and can never exceed the reviewed maximum.",
+          `Lease asset: ${confirmationText(input.leaseAssetDefinitionId)}`,
+          `Base fee: ${confirmationText(input.baseFee)}`,
         ].join("\n"),
         buttons: ["Reject", "Approve"],
         defaultId: 0,
@@ -483,15 +384,51 @@ const registerSoraCloudSettlementConfirmationHandler = () => {
   );
 };
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  registerWalletFileHandlers(() => mainWindow);
+  appearance = new AppearanceController(
+    nativeTheme,
+    join(app.getPath("userData"), "appearance.json"),
+  );
+  await appearance.hydrate();
+  const assertAppearanceSender = (event: Electron.IpcMainInvokeEvent) => {
+    if (
+      !mainWindow ||
+      mainWindow.isDestroyed() ||
+      event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    ) {
+      throw new Error(
+        "Appearance request must originate in the wallet window.",
+      );
+    }
+  };
+  ipcMain.handle("appearance:get", (event) => {
+    assertAppearanceSender(event);
+    return appearance.get();
+  });
+  ipcMain.handle("appearance:set", (event, preference) => {
+    assertAppearanceSender(event);
+    return appearance.set(preference);
+  });
+  ipcMain.handle("appearance:ready", (event, applied: unknown) => {
+    assertAppearanceSender(event);
+    const readiness = mainWindow && appearanceReadiness.get(mainWindow);
+    if (!readiness) throw new Error("Wallet appearance is not initialized.");
+    return readiness.confirmApplied(applied);
+  });
+  appearance.subscribe((state) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.setBackgroundColor(
+      state.effective === "dark" ? "#05060b" : "#f4f1ed",
+    );
+    mainWindow.webContents.send("appearance:changed", state);
+  });
   registerRendererProtocol();
   registerVpnHandlers();
   registerVaultHandlers();
-  registerGovernanceRuntimeConfigHandler();
-  registerGovernanceValidationFeePolicyHandler();
-  registerGovernancePlainReferendumHandler();
   registerIrohaConnectConfirmationHandler();
-  registerSoraCloudSettlementConfirmationHandler();
+  registerSoraCloudLeaseJoinConfirmationHandler();
   registerMediaPermissionHandlers(
     session.defaultSession,
     getTrustedRendererUrl,
@@ -513,22 +450,6 @@ app.whenReady().then(() => {
     }
     queueKaigiHashRoute(pendingKaigiHashRoute);
   });
-});
-
-app.on("before-quit", (event) => {
-  if (quittingForVpnShutdown) {
-    return;
-  }
-  quittingForVpnShutdown = true;
-  event.preventDefault();
-  void vpnRuntime
-    .shutdown()
-    .catch((error) => {
-      console.error("Failed to persist VPN runtime state before quit.", error);
-    })
-    .finally(() => {
-      app.exit(0);
-    });
 });
 
 app.on("window-all-closed", () => {

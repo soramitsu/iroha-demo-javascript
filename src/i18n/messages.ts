@@ -1,3 +1,5 @@
+import { OFFLINE_EVIDENCE_TRANSLATIONS } from "@/i18n/offlineEvidenceTranslations";
+import { SCCP_READ_TRANSLATIONS } from "@/i18n/sccpReadTranslations";
 import { AR_AUTO_TRANSLATIONS } from "@/i18n/arAuto";
 import { AZ_AUTO_TRANSLATIONS } from "@/i18n/azAuto";
 import { CA_AUTO_TRANSLATIONS } from "@/i18n/caAuto";
@@ -35,6 +37,22 @@ import {
 } from "@/i18n/ancientTranslations";
 import { GOVERNANCE_ENGLISH_FALLBACK_TRANSLATIONS } from "@/i18n/governanceTranslations";
 import { QUIET_SAKURA_TRANSLATIONS } from "@/i18n/quietSakuraTranslations";
+import { WALLET_UX_TRANSLATIONS } from "@/i18n/walletUxTranslations";
+import { KAIGI_UX_TRANSLATIONS } from "@/i18n/kaigiUxTranslations";
+import { ONBOARDING_UX_TRANSLATIONS } from "@/i18n/onboardingUxTranslations";
+import { NAVIGATION_UX_TRANSLATIONS } from "@/i18n/navigationUxTranslations";
+import { STAKING_UX_TRANSLATIONS } from "@/i18n/stakingUxTranslations";
+import { SHARED_TERM_CORRECTIONS } from "@/i18n/sharedTermCorrections";
+import { JAPANESE_WALLET_EDITORIAL } from "@/i18n/japaneseWalletEditorial";
+import {
+  COMPLETE_UI_ENGLISH_SOURCE,
+  COMPLETE_UI_TRANSLATIONS,
+} from "@/i18n/completeUiTranslations";
+import {
+  COMPLETE_UI_ENGLISH_SOURCE as COMPLETE_UI_DELTA_ENGLISH_SOURCE,
+  COMPLETE_UI_TRANSLATIONS as COMPLETE_UI_DELTA_TRANSLATIONS,
+} from "@/i18n/completeUiTranslationDelta";
+import { IDENTITY_TRANSLATION_OVERRIDES } from "@/i18n/identityTranslationOverrides";
 
 export const SUPPORTED_LOCALES = [
   "en-US",
@@ -193,7 +211,7 @@ const JA_MANUAL_TRANSLATIONS: TranslationTable = {
   "Bond citizenship and vote in governance referenda": "市民権と投票",
   "Auto-deduct and manage recurring services": "定期支払い",
   "Transfer assets with camera or QR upload": "QRで送金",
-  "Share QR codes or IH58 to request funds": "QRで受取",
+  "Share QR codes or account IDs to request funds": "QRで受取",
   "Offline wallets, invoices, and QR exchanges": "オフライン決済",
   "Network metrics and asset explorer": "ネットワーク状況",
   "Session Setup": "セッション設定",
@@ -210,7 +228,7 @@ const JA_MANUAL_TRANSLATIONS: TranslationTable = {
   "Send Points": "ポイント送信",
   "Transfer assets via Torii": "Torii経由でアセット送信",
   "Receive Points": "ポイント受信",
-  "Share QR or IH58": "QRまたはIH58を共有",
+  "Share QR or Account ID": "QRまたはI105を共有",
   Explorer: "エクスプローラー",
   "Network & asset insights": "ネットワーク状況",
   "Offline wallets, invoices, and payments": "オフライン決済",
@@ -223,7 +241,7 @@ const JA_MANUAL_TRANSLATIONS: TranslationTable = {
   "Iroha logo": "Irohaロゴ",
   "IrohaConnect pairing QR": "IrohaConnectペアリングQR",
   "Explorer account QR": "エクスプローラーのアカウントQR",
-  IH58: "IH58",
+  I105: "I105",
   Aye: "賛成",
   Nay: "反対",
   Abstain: "棄権",
@@ -602,7 +620,7 @@ const AR_MANUAL_TRANSLATIONS: TranslationTable = {
   "Balances, assets, and latest transactions": "الأرصدة والنشاط",
   "Auto-deduct and manage recurring services": "الدفعات المتكررة",
   "Transfer assets with camera or QR upload": "إرسال عبر QR",
-  "Share QR codes or IH58 to request funds": "استلام عبر QR",
+  "Share QR codes or account IDs to request funds": "استلام عبر QR",
   "Offline wallets, invoices, and QR exchanges": "مدفوعات دون اتصال",
   "Network metrics and asset explorer": "بيانات الشبكة",
   "Wallet Overview": "نظرة عامة على المحفظة",
@@ -705,7 +723,7 @@ const FA_MANUAL_TRANSLATIONS: TranslationTable = {
   "Balances, assets, and latest transactions": "موجودی و فعالیت",
   "Auto-deduct and manage recurring services": "پرداخت های دوره ای",
   "Transfer assets with camera or QR upload": "ارسال با QR",
-  "Share QR codes or IH58 to request funds": "دریافت با QR",
+  "Share QR codes or account IDs to request funds": "دریافت با QR",
   "Offline wallets, invoices, and QR exchanges": "پرداخت آفلاین",
   "Network metrics and asset explorer": "داده های شبکه",
   "Wallet Overview": "نمای کلی کیف پول",
@@ -809,7 +827,7 @@ const HE_MANUAL_TRANSLATIONS: TranslationTable = {
   "Balances, assets, and latest transactions": "יתרות ופעילות",
   "Auto-deduct and manage recurring services": "תשלומים חוזרים",
   "Transfer assets with camera or QR upload": "שליחה עם QR",
-  "Share QR codes or IH58 to request funds": "קבלה עם QR",
+  "Share QR codes or account IDs to request funds": "קבלה עם QR",
   "Offline wallets, invoices, and QR exchanges": "תשלומים אופליין",
   "Network metrics and asset explorer": "נתוני רשת",
   "Wallet Overview": "סקירת ארנק",
@@ -910,7 +928,7 @@ const UR_MANUAL_TRANSLATIONS: TranslationTable = {
   "Balances, assets, and latest transactions": "بیلنس اور سرگرمی",
   "Auto-deduct and manage recurring services": "باربار ادائیگیاں",
   "Transfer assets with camera or QR upload": "QR سے بھیجیں",
-  "Share QR codes or IH58 to request funds": "QR سے وصول کریں",
+  "Share QR codes or account IDs to request funds": "QR سے وصول کریں",
   "Offline wallets, invoices, and QR exchanges": "آف لائن ادائیگیاں",
   "Network metrics and asset explorer": "نیٹ ورک ڈیٹا",
   "Wallet Overview": "والیٹ کا جائزہ",
@@ -1158,10 +1176,10 @@ const SHARED_ENGLISH_FALLBACK_TRANSLATIONS: TranslationTable = {
   "Switch wallets or create a new one.": "Switch wallets or create a new one.",
   "Signing algorithm": "Signing algorithm",
   "Authority signing algorithm": "Authority signing algorithm",
-  "Select a signing algorithm supported by this endpoint.":
-    "Select a signing algorithm supported by this endpoint.",
-  "This endpoint does not advertise any signing algorithms supported by this app.":
-    "This endpoint does not advertise any signing algorithms supported by this app.",
+  "Select a signing algorithm supported by this wallet.":
+    "Select a signing algorithm supported by this wallet.",
+  "No supported wallet signing algorithm is available.":
+    "No supported wallet signing algorithm is available.",
   "Balance, funding, and activity": "Balance, funding, and activity",
   "Network health and activity": "Network health and activity",
   "Pay with a QR or account": "Pay with a QR or account",
@@ -2925,7 +2943,6 @@ const SHARED_ENGLISH_FALLBACK_TRANSLATIONS: TranslationTable = {
   "No governance role": "No governance role",
 };
 const EN_TRANSLATIONS: TranslationTable = {
-  IH58: "I105",
   I105: "I105",
   "Iroha Points": "MINAMOTO Mainnet",
   "Modern Torii-connected wallet": "Mainnet Torii wallet",
@@ -2959,9 +2976,7 @@ const EN_TRANSLATIONS: TranslationTable = {
     "Create wallet and pair Connect",
   "Balances, assets, and latest transactions": "Balances and activity",
   "Transfer assets with camera or QR upload": "Send with QR",
-  "Share QR or IH58": "Show QR or Account ID",
   "Share QR or Account ID": "Show QR or Account ID",
-  "Share QR codes or IH58 to request funds": "Show QR to get paid",
   "Share QR codes or account IDs to request funds": "Show QR to get paid",
   "Auto-deduct and manage recurring services": "Manage recurring payments",
   "Nominate validators and stake XOR for NPOS": "Stake XOR",
@@ -3523,6 +3538,8 @@ const EN_TRANSLATIONS: TranslationTable = {
 const HISTORICAL_KEY_SOURCE_TABLES: TranslationTable[] = [
   SHARED_ENGLISH_FALLBACK_TRANSLATIONS,
   EN_TRANSLATIONS,
+  COMPLETE_UI_ENGLISH_SOURCE,
+  COMPLETE_UI_DELTA_ENGLISH_SOURCE,
   EGYPTIAN_TRANSLATIONS,
   OLD_AKKADIAN_TRANSLATIONS,
   AR_TRANSLATIONS,
@@ -3565,7 +3582,11 @@ const HISTORICAL_ENGLISH_SOURCE: TranslationTable = Object.fromEntries(
     ),
   ].map((key) => [
     key,
-    EN_TRANSLATIONS[key] ?? SHARED_ENGLISH_FALLBACK_TRANSLATIONS[key] ?? key,
+    EN_TRANSLATIONS[key] ??
+      SHARED_ENGLISH_FALLBACK_TRANSLATIONS[key] ??
+      COMPLETE_UI_ENGLISH_SOURCE[key] ??
+      COMPLETE_UI_DELTA_ENGLISH_SOURCE[key] ??
+      key,
   ]),
 );
 
@@ -3621,13 +3642,162 @@ const BASE_TABLES: Record<SupportedLocale, TranslationTable> = {
   "zh-TW": ZH_TW_TRANSLATIONS,
 };
 
+const EMPTY_TRANSLATIONS: TranslationTable = {};
+
+// These tables contain the deliberately reviewed overrides layered on top of
+// the older auto-generated locale files. The complete catalog may repair an
+// auto-generated value, but it must never replace a curated translation.
+const CURATED_OVERRIDE_TABLES: Record<SupportedLocale, TranslationTable> = {
+  "en-US": EN_TRANSLATIONS,
+  "ar-SA": AR_MANUAL_TRANSLATIONS,
+  "az-AZ": EMPTY_TRANSLATIONS,
+  "ca-ES": EMPTY_TRANSLATIONS,
+  "cs-CZ": EMPTY_TRANSLATIONS,
+  "de-DE": EMPTY_TRANSLATIONS,
+  "egy-Egyp": EGYPTIAN_TRANSLATIONS,
+  "es-ES": EMPTY_TRANSLATIONS,
+  "fa-IR": FA_MANUAL_TRANSLATIONS,
+  "fi-FI": EMPTY_TRANSLATIONS,
+  "fr-FR": EMPTY_TRANSLATIONS,
+  "he-IL": HE_MANUAL_TRANSLATIONS,
+  "hi-IN": EMPTY_TRANSLATIONS,
+  "hu-HU": EMPTY_TRANSLATIONS,
+  "id-ID": EMPTY_TRANSLATIONS,
+  "it-IT": EMPTY_TRANSLATIONS,
+  "ja-JP": JA_MANUAL_TRANSLATIONS,
+  "akk-Xsux": OLD_AKKADIAN_TRANSLATIONS,
+  "ko-KR": KO_MANUAL_TRANSLATIONS,
+  "ms-MY": EMPTY_TRANSLATIONS,
+  "nb-NO": EMPTY_TRANSLATIONS,
+  "nl-NL": EMPTY_TRANSLATIONS,
+  "pl-PL": EMPTY_TRANSLATIONS,
+  "pt-PT": EMPTY_TRANSLATIONS,
+  "ru-RU": RU_MANUAL_TRANSLATIONS,
+  "sr-RS": EMPTY_TRANSLATIONS,
+  "sl-SI": EMPTY_TRANSLATIONS,
+  "tr-TR": EMPTY_TRANSLATIONS,
+  "uk-UA": UK_MANUAL_TRANSLATIONS,
+  "ur-PK": UR_MANUAL_TRANSLATIONS,
+  "vi-VN": EMPTY_TRANSLATIONS,
+  "zh-CN": ZH_MANUAL_TRANSLATIONS,
+  "zh-TW": ZH_TW_MANUAL_TRANSLATIONS,
+};
+
+const getTemplateParameters = (value: string): string[] =>
+  [...value.matchAll(/\{([\w]+)\}/g)]
+    .map((match) => match[1])
+    .sort((left, right) => left.localeCompare(right));
+
+const hasSafeTranslationParameters = (key: string, value: string): boolean => {
+  if (!value.trim() || /@@(?:PH|ПХ)_?\d+@@/u.test(value)) {
+    return false;
+  }
+  const english =
+    EN_TRANSLATIONS[key] ??
+    SHARED_ENGLISH_FALLBACK_TRANSLATIONS[key] ??
+    COMPLETE_UI_ENGLISH_SOURCE[key] ??
+    COMPLETE_UI_DELTA_ENGLISH_SOURCE[key] ??
+    key;
+  const expected = getTemplateParameters(english);
+  const actual = getTemplateParameters(value);
+  return (
+    expected.length === actual.length &&
+    expected.every((token, index) => token === actual[index])
+  );
+};
+
+const PARAMETER_SAFE_BASE_TABLES = Object.fromEntries(
+  SUPPORTED_LOCALES.map((locale) => [
+    locale,
+    Object.fromEntries(
+      Object.entries(BASE_TABLES[locale]).filter(([key, value]) =>
+        hasSafeTranslationParameters(key, value),
+      ),
+    ),
+  ]),
+) as Record<SupportedLocale, TranslationTable>;
+
+const BASE_COMPLETE_TABLES_BY_LOCALE = COMPLETE_UI_TRANSLATIONS as Partial<
+  Record<SupportedLocale, TranslationTable>
+>;
+const DELTA_COMPLETE_TABLES_BY_LOCALE =
+  COMPLETE_UI_DELTA_TRANSLATIONS as Partial<
+    Record<SupportedLocale, TranslationTable>
+  >;
+const COMPLETE_TABLES_BY_LOCALE = Object.fromEntries(
+  SUPPORTED_LOCALES.map((locale) => [
+    locale,
+    {
+      ...(BASE_COMPLETE_TABLES_BY_LOCALE[locale] ?? {}),
+      ...(DELTA_COMPLETE_TABLES_BY_LOCALE[locale] ?? {}),
+    },
+  ]),
+) as Record<SupportedLocale, TranslationTable>;
+
+const PARAMETER_SAFE_COMPLETE_TABLES = Object.fromEntries(
+  SUPPORTED_LOCALES.map((locale) => [
+    locale,
+    Object.fromEntries(
+      Object.entries(COMPLETE_TABLES_BY_LOCALE[locale] ?? {}).filter(
+        ([key, value]) => hasSafeTranslationParameters(key, value),
+      ),
+    ),
+  ]),
+) as Record<SupportedLocale, TranslationTable>;
+
+const PARAMETER_SAFE_CURATED_TABLES = Object.fromEntries(
+  SUPPORTED_LOCALES.map((locale) => [
+    locale,
+    Object.fromEntries(
+      Object.entries(CURATED_OVERRIDE_TABLES[locale]).filter(([key, value]) =>
+        hasSafeTranslationParameters(key, value),
+      ),
+    ),
+  ]),
+) as Record<SupportedLocale, TranslationTable>;
+
+const IDENTITY_OVERRIDE_TABLES = IDENTITY_TRANSLATION_OVERRIDES as Partial<
+  Record<SupportedLocale, TranslationTable>
+>;
+const PARAMETER_SAFE_IDENTITY_OVERRIDE_TABLES = Object.fromEntries(
+  SUPPORTED_LOCALES.map((locale) => [
+    locale,
+    Object.fromEntries(
+      Object.entries(IDENTITY_OVERRIDE_TABLES[locale] ?? {}).filter(
+        ([key, value]) => hasSafeTranslationParameters(key, value),
+      ),
+    ),
+  ]),
+) as Record<SupportedLocale, TranslationTable>;
+
+const DIRECT_TABLES = Object.fromEntries(
+  SUPPORTED_LOCALES.map((locale) => [
+    locale,
+    {
+      ...PARAMETER_SAFE_BASE_TABLES[locale],
+      ...OFFLINE_EVIDENCE_TRANSLATIONS[locale],
+      ...(locale === "en-US" ? {} : PARAMETER_SAFE_COMPLETE_TABLES[locale]),
+      ...PARAMETER_SAFE_CURATED_TABLES[locale],
+      ...PARAMETER_SAFE_IDENTITY_OVERRIDE_TABLES[locale],
+      ...(locale === "en-US" ? {} : QUIET_SAKURA_TRANSLATIONS[locale]),
+      ...(locale === "en-US" ? {} : WALLET_UX_TRANSLATIONS[locale]),
+      ...(locale === "en-US" ? {} : KAIGI_UX_TRANSLATIONS[locale]),
+      ...(locale === "en-US" ? {} : ONBOARDING_UX_TRANSLATIONS[locale]),
+      ...(locale === "en-US" ? {} : NAVIGATION_UX_TRANSLATIONS[locale]),
+      ...(locale === "en-US" ? {} : STAKING_UX_TRANSLATIONS[locale]),
+      ...(locale === "en-US" ? {} : SHARED_TERM_CORRECTIONS[locale]),
+      ...(locale === "ja-JP" ? JAPANESE_WALLET_EDITORIAL : {}),
+      ...SCCP_READ_TRANSLATIONS[locale],
+    },
+  ]),
+) as Record<SupportedLocale, TranslationTable>;
+
 const TABLES = Object.fromEntries(
   SUPPORTED_LOCALES.map((locale) => [
     locale,
     {
       ...(locale === "en-US" ? {} : SHARED_ENGLISH_FALLBACK_TRANSLATIONS),
-      ...BASE_TABLES[locale],
-      ...(locale === "en-US" ? {} : QUIET_SAKURA_TRANSLATIONS[locale]),
+      ...DIRECT_TABLES[locale],
     },
   ]),
 ) as Record<SupportedLocale, TranslationTable>;
@@ -3636,25 +3806,18 @@ export const DEFAULT_LOCALE: SupportedLocale = "en-US";
 
 const HISTORICAL_LOCALES = new Set<SupportedLocale>(["egy-Egyp", "akk-Xsux"]);
 
-const LEGACY_TERM_REPLACEMENTS: Array<[from: string, to: string]> = [
-  ["IH58", "I105"],
-  ["ih58", "I105"],
-  ["ИХ58", "I105"],
-  ["आईएच58", "I105"],
-];
-
-const TRANSLATION_KEY_ALIASES: Record<string, string> = {
-  I105: "IH58",
-  "Share QR or Account ID": "Share QR or IH58",
-  "Share QR codes or account IDs to request funds":
-    "Share QR codes or IH58 to request funds",
-};
-
 const LITERAL_KEY_OVERRIDES: Record<string, string> = {
   "Iroha Wallet": "Iroha Wallet",
-  IH58: "I105",
   I105: "I105",
 };
+
+/** Complete set used to generate the lazy runtime catalogs. */
+export const RUNTIME_UI_TRANSLATION_KEYS = Object.freeze([
+  ...new Set([
+    ...SUPPORTED_LOCALES.flatMap((locale) => Object.keys(TABLES[locale])),
+    ...Object.keys(LITERAL_KEY_OVERRIDES),
+  ]),
+]);
 
 export const isSupportedLocale = (value: string): value is SupportedLocale =>
   SUPPORTED_LOCALES.includes(value as SupportedLocale);
@@ -3726,25 +3889,17 @@ export const translate = (
   key: string,
   params?: Params,
 ): string => {
-  const normalizedKey = TRANSLATION_KEY_ALIASES[key] ?? key;
   const historicalBrandTranslation =
-    HISTORICAL_LOCALES.has(locale) && normalizedKey === "Iroha Wallet";
+    HISTORICAL_LOCALES.has(locale) && key === "Iroha Wallet";
   const template =
     (historicalBrandTranslation ? undefined : LITERAL_KEY_OVERRIDES[key]) ??
-    (historicalBrandTranslation
-      ? undefined
-      : LITERAL_KEY_OVERRIDES[normalizedKey]) ??
-    TABLES[locale]?.[normalizedKey] ??
-    SHARED_ENGLISH_FALLBACK_TRANSLATIONS[normalizedKey] ??
+    TABLES[locale]?.[key] ??
+    SHARED_ENGLISH_FALLBACK_TRANSLATIONS[key] ??
     key;
-  const normalizedTemplate = LEGACY_TERM_REPLACEMENTS.reduce(
-    (current, [from, to]) => current.split(from).join(to),
-    template,
-  );
   if (!params) {
-    return normalizedTemplate;
+    return template;
   }
-  return normalizedTemplate.replace(/\{([\w]+)\}/g, (_match, token) => {
+  return template.replace(/\{([\w]+)\}/g, (_match, token) => {
     const value = params[token];
     return value === undefined ? `{${token}}` : String(value);
   });
@@ -3769,15 +3924,33 @@ export const hasLocaleTranslation = (
   ) {
     return true;
   }
-  const normalizedKey = TRANSLATION_KEY_ALIASES[key] ?? key;
   if (HISTORICAL_LOCALES.has(locale)) {
-    return (
-      normalizedKey in TABLES[locale] || normalizedKey in LITERAL_KEY_OVERRIDES
-    );
+    return key in TABLES[locale] || key in LITERAL_KEY_OVERRIDES;
   }
   return (
-    normalizedKey in TABLES[locale] ||
-    normalizedKey in SHARED_ENGLISH_FALLBACK_TRANSLATIONS ||
-    normalizedKey in LITERAL_KEY_OVERRIDES
+    key in TABLES[locale] ||
+    key in SHARED_ENGLISH_FALLBACK_TRANSLATIONS ||
+    key in LITERAL_KEY_OVERRIDES
   );
+};
+
+/**
+ * Returns true only when a locale owns the string directly. Shared English
+ * fallback copy is deliberately excluded so completeness checks cannot pass
+ * while the rendered UI remains English.
+ */
+export const hasDirectLocaleTranslation = (
+  locale: SupportedLocale,
+  key: string,
+): boolean => {
+  if (locale === "en-US") {
+    return true;
+  }
+  if (
+    key in LITERAL_KEY_OVERRIDES &&
+    !(HISTORICAL_LOCALES.has(locale) && key === "Iroha Wallet")
+  ) {
+    return true;
+  }
+  return key in DIRECT_TABLES[locale] || key in LITERAL_KEY_OVERRIDES;
 };

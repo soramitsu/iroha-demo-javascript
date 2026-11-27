@@ -1,6 +1,7 @@
 :root {
-  --parallax-x: 0;
-  --parallax-y: 0;
+  /* Pointer parallax written by the shared SORA Nexus sakura layer. */
+  --iroha-parallax-x: 0;
+  --iroha-parallax-y: 0;
 
   --font-sans:
     "Sora", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -20,9 +21,9 @@
   --space-6: 32px;
   --space-7: 40px;
 
-  --radius-control: 12px;
-  --radius-panel: 18px;
-  --radius-shell: 22px;
+  --radius-control: 10px;
+  --radius-panel: 14px;
+  --radius-shell: 18px;
   --radius-round: 999px;
 
   --duration-fast: 150ms;
@@ -94,13 +95,13 @@
   --color-media-stage: #050506;
 
   --frost-filter-shell: blur(28px) saturate(150%);
-  --frost-filter-panel: blur(20px) saturate(142%);
-  --frost-filter-soft: blur(14px) saturate(132%);
+  --frost-filter-panel: blur(12px);
+  --frost-filter-soft: none;
   --frost-shell: rgba(13, 15, 22, 0.52);
-  --frost-panel: rgba(11, 13, 19, 0.4);
-  --frost-panel-raised: rgba(23, 26, 34, 0.5);
-  --frost-panel-soft: rgba(29, 32, 41, 0.44);
-  --frost-panel-inset: rgba(8, 10, 15, 0.66);
+  --frost-panel: rgba(11, 13, 19, 0.88);
+  --frost-panel-raised: rgba(23, 26, 34, 0.92);
+  --frost-panel-soft: rgba(29, 32, 41, 0.94);
+  --frost-panel-inset: rgba(8, 10, 15, 0.94);
   --frost-border: rgba(255, 255, 255, 0.18);
   --shell-glass: var(--frost-shell);
   --shell-rim: rgba(255, 255, 255, 0.15);
@@ -130,36 +131,16 @@
     radial-gradient(circle at 52% 116%, var(--gi-fill-light), transparent 45%),
     #05060b;
 
-  --shadow-inset:
-    inset 4px 4px 10px var(--gi-pressed),
-    inset -3px -3px 9px var(--gi-key-light),
-    inset 0 1px 0 color-mix(in srgb, var(--gi-coral-bounce) 28%, transparent);
-  --shadow-pressed:
-    inset 5px 5px 12px var(--gi-pressed),
-    inset -4px -4px 10px var(--gi-key-light),
-    inset 0 2px 5px color-mix(in srgb, var(--gi-coral-bounce) 38%, transparent);
-  --shadow-control:
-    -3px -3px 9px var(--gi-key-light), 5px 6px 14px var(--gi-occlusion),
-    0 7px 20px color-mix(in srgb, var(--gi-coral-bounce) 42%, transparent),
-    inset 0 1px 0 var(--gi-rim-light);
-  --shadow-hover:
-    -4px -4px 12px var(--gi-key-light), 7px 9px 20px var(--gi-occlusion),
-    0 10px 28px var(--gi-hover), inset 0 1px 0 var(--gi-rim-light);
+  --shadow-inset: none;
+  --shadow-pressed: none;
+  --shadow-control: none;
+  --shadow-hover: none;
   --shadow-control-hover: var(--shadow-hover);
   --shadow-control-pressed: var(--shadow-pressed);
-  --shadow-raised:
-    -8px -8px 22px var(--gi-key-light), 12px 15px 36px var(--gi-occlusion),
-    0 18px 48px var(--gi-coral-bounce), inset 0 1px 0 var(--gi-rim-light);
-  --shadow-raised-hover:
-    -10px -10px 28px var(--gi-key-light), 15px 19px 44px var(--gi-occlusion),
-    0 22px 58px var(--gi-hover), inset 0 1px 0 var(--gi-rim-light);
-  --shadow-shell:
-    -9px -9px 28px color-mix(in srgb, var(--gi-key-light) 72%, transparent),
-    16px 20px 48px var(--gi-occlusion), 0 20px 58px var(--gi-coral-bounce),
-    inset 0 1px 0 var(--shell-rim), inset 1px 0 0 var(--gi-rim-light);
-  --shadow-overlay:
-    -12px -12px 34px var(--gi-key-light), 22px 28px 78px rgba(0, 0, 0, 0.76),
-    0 24px 72px var(--gi-hover), inset 0 1px 0 var(--gi-rim-light);
+  --shadow-raised: none;
+  --shadow-raised-hover: none;
+  --shadow-shell: none;
+  --shadow-overlay: 0 18px 60px var(--gi-occlusion);
 }
 
 :root[data-theme="light"] {
@@ -202,12 +183,12 @@
 
   --frost-filter-shell: blur(18px) saturate(155%);
   --frost-filter-panel: blur(12px) saturate(150%);
-  --frost-filter-soft: blur(8px) saturate(140%);
+  --frost-filter-soft: none;
   --frost-shell: rgba(255, 253, 250, 0.42);
-  --frost-panel: rgba(255, 252, 249, 0.28);
-  --frost-panel-raised: rgba(255, 253, 251, 0.38);
-  --frost-panel-soft: rgba(244, 239, 235, 0.32);
-  --frost-panel-inset: rgba(235, 229, 225, 0.56);
+  --frost-panel: rgba(255, 252, 249, 0.82);
+  --frost-panel-raised: rgba(255, 253, 251, 0.88);
+  --frost-panel-soft: rgba(244, 239, 235, 0.9);
+  --frost-panel-inset: rgba(235, 229, 225, 0.9);
   --frost-border: rgba(255, 255, 255, 0.72);
   --shell-glass: var(--frost-shell);
   --shell-rim: rgba(255, 255, 255, 0.96);
@@ -230,36 +211,16 @@
     radial-gradient(circle at 52% 116%, var(--gi-fill-light), transparent 46%),
     #f4f1ed;
 
-  --shadow-inset:
-    inset 4px 4px 10px var(--gi-pressed),
-    inset -4px -4px 10px rgba(255, 255, 255, 0.9),
-    inset 0 1px 0 color-mix(in srgb, var(--gi-coral-bounce) 24%, transparent);
-  --shadow-pressed:
-    inset 5px 5px 12px var(--gi-pressed),
-    inset -4px -4px 11px var(--gi-key-light),
-    inset 0 2px 5px color-mix(in srgb, var(--gi-coral-bounce) 34%, transparent);
-  --shadow-control:
-    -4px -4px 10px var(--gi-key-light), 5px 6px 14px var(--gi-occlusion),
-    0 7px 20px color-mix(in srgb, var(--gi-coral-bounce) 48%, transparent),
-    inset 0 1px 0 var(--gi-rim-light);
-  --shadow-hover:
-    -6px -6px 14px var(--gi-key-light), 8px 10px 22px var(--gi-occlusion),
-    0 11px 30px var(--gi-hover), inset 0 1px 0 var(--gi-rim-light);
+  --shadow-inset: none;
+  --shadow-pressed: none;
+  --shadow-control: none;
+  --shadow-hover: none;
   --shadow-control-hover: var(--shadow-hover);
   --shadow-control-pressed: var(--shadow-pressed);
-  --shadow-raised:
-    -10px -10px 26px var(--gi-key-light), 13px 16px 36px var(--gi-occlusion),
-    0 18px 48px var(--gi-coral-bounce), inset 0 1px 0 var(--gi-rim-light);
-  --shadow-raised-hover:
-    -12px -12px 32px var(--gi-key-light), 16px 20px 46px var(--gi-occlusion),
-    0 23px 60px var(--gi-hover), inset 0 1px 0 var(--gi-rim-light);
-  --shadow-shell:
-    -11px -11px 30px var(--gi-key-light), 17px 21px 48px var(--gi-occlusion),
-    0 21px 60px var(--gi-coral-bounce), inset 0 1px 0 var(--shell-rim),
-    inset 1px 0 0 var(--gi-rim-light);
-  --shadow-overlay:
-    -14px -14px 38px var(--gi-key-light), 24px 30px 80px rgba(64, 47, 55, 0.32),
-    0 26px 74px var(--gi-hover), inset 0 1px 0 var(--gi-rim-light);
+  --shadow-raised: none;
+  --shadow-raised-hover: none;
+  --shadow-shell: none;
+  --shadow-overlay: 0 18px 60px var(--gi-occlusion);
 }
 
 :root[data-theme="dark"],

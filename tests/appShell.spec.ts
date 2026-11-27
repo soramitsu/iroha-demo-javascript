@@ -1,11 +1,10 @@
+import { accountAddressBridge } from "./helpers/accountAddressBridge";
 import { reactive, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import App from "@/App.vue";
-import { SESSION_STORAGE_KEY, useSessionStore } from "@/stores/session";
-import { useLocaleStore } from "@/stores/locale";
-import { useThemeStore } from "@/stores/theme";
+import { useSessionStore } from "@/stores/session";
 import { useEndpointStore } from "@/stores/endpoint";
 import { MINAMOTO_CHAIN_PRESET, TAIRA_CHAIN_PRESET } from "@/constants/chains";
 import { translate } from "@/i18n/messages";
@@ -13,7 +12,7 @@ import type { EndpointInspection } from "@/types/endpointInspection";
 
 const route = reactive<{
   path: string;
-  meta: { titleKey?: string; subtitleKey?: string };
+  meta: { titleKey?: string; subtitleKey?: string; navParent?: string };
 }>({
   path: "/account",
   meta: {
@@ -31,13 +30,56 @@ vi.mock("vue-router", async () => {
   };
 });
 
-const t = (key: string) => translate("en-US", key);
+const t = (key: string, params?: Record<string, string>) =>
+  translate("en-US", key, params);
+const networkSummary = (name: string, status: string) =>
+  `${t("Network: {name}", { name: t(name) })} · ${t(status)}`;
+const inspectionFor = (
+  overrides: Partial<EndpointInspection>,
+): EndpointInspection => ({
+  schema: "iroha.wallet.endpoint-inspection.v1",
+  toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
+  expected: {
+    chainId: TAIRA_CHAIN_PRESET.connection.chainId,
+    networkId: TAIRA_CHAIN_PRESET.connection.networkId,
+    networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+  },
+  observed: {
+    chainId: TAIRA_CHAIN_PRESET.connection.chainId,
+    networkId: TAIRA_CHAIN_PRESET.connection.networkId,
+    networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+  },
+  identityStatus: "matched",
+  accessMode: "read-write",
+  checkedAtMs: 1,
+  evidence: [],
+  features: {} as EndpointInspection["features"],
+  diagnostic: {
+    code: "endpoint_identity_matched",
+    message: "Endpoint identity matches the configured network.",
+  },
+  ...overrides,
+});
 const wrappers: VueWrapper[] = [];
 let mobileViewportMatches = false;
 
 describe("App shell", () => {
   beforeEach(() => {
+    window.iroha = { ...window.iroha, ...accountAddressBridge };
     localStorage.clear();
+    window.iroha = {
+      ...window.iroha,
+      setAppearance: vi.fn(async (preference) => ({
+        preference,
+        effective:
+          preference === "dark" ? ("dark" as const) : ("light" as const),
+      })),
+      getAppearance: vi.fn(async () => ({
+        preference: "system" as const,
+        effective: "light" as const,
+      })),
+      onAppearanceChanged: vi.fn(() => () => {}),
+    };
     document.title = "";
     mobileViewportMatches = false;
     Object.defineProperty(window, "innerWidth", {
@@ -72,7 +114,10 @@ describe("App shell", () => {
     wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
   });
 
-  const mountApp = (options?: { withAccount?: boolean }) => {
+  const mountApp = (options?: {
+    withAccount?: boolean;
+    accountId?: string;
+  }) => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const session = useSessionStore();
@@ -87,13 +132,12 @@ describe("App shell", () => {
           {
             displayName: "Alice",
             domain: "wonderland",
-            accountId: "alice@wonderland",
+            accountId: options.accountId ?? "alice@wonderland",
             publicKeyHex: "ab".repeat(32),
-            privateKeyHex: "cd".repeat(32),
             hasStoredSecret: true,
           },
         ],
-        activeAccountId: "alice@wonderland",
+        activeAccountId: options.accountId ?? "alice@wonderland",
       });
     }
     const wrapper = mount(App, {
@@ -118,53 +162,134 @@ describe("App shell", () => {
     return wrapper;
   };
 
-  it("shows only public footer destinations before a wallet exists", () => {
+  it("removes the empty sidebar during first-time onboarding", () => {
     const wrapper = mountApp();
     const labels = wrapper
       .findAll(".sidebar-footer .nav-label")
       .map((node) => node.text());
 
     expect(wrapper.findAll(".nav-group")).toHaveLength(0);
-    expect(labels).toEqual([t("Settings"), t("Saved Wallets")]);
+    expect(labels).toEqual([]);
+    expect(wrapper.find(".desktop-sidebar").exists()).toBe(false);
     expect(
       wrapper.find('[data-testid="header-irohaconnect-button"]').exists(),
     ).toBe(false);
   });
 
-  it("keeps a persistent read-only banner visible for a mismatched endpoint", async () => {
+  it("authenticates startup identity inspection with the active wallet and rechecks account changes", async () => {
+    const accountId = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+    const previousBridge = window.iroha;
+    const inspectEndpoint = vi.fn(async () => inspectionFor({}));
+    window.iroha = { ...previousBridge, inspectEndpoint };
+    try {
+      mountApp({ withAccount: true, accountId });
+      expect(inspectEndpoint).toHaveBeenLastCalledWith({
+        toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
+        chainId: TAIRA_CHAIN_PRESET.connection.chainId,
+        networkId: TAIRA_CHAIN_PRESET.connection.networkId,
+        networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+        accountId,
+      });
+      const session = useSessionStore();
+      session.$patch({ activeAccountId: "" });
+      await nextTick();
+      expect(inspectEndpoint).toHaveBeenLastCalledWith(
+        expect.objectContaining({ accountId: undefined }),
+      );
+      session.$patch({ activeAccountId: accountId });
+      await nextTick();
+      expect(inspectEndpoint).toHaveBeenLastCalledWith(
+        expect.objectContaining({ accountId }),
+      );
+      expect(inspectEndpoint).toHaveBeenCalledTimes(3);
+    } finally {
+      window.iroha = previousBridge;
+    }
+  });
+
+  it("keeps a persistent Sending paused banner visible for a mismatched endpoint", async () => {
     const wrapper = mountApp();
     const endpointStore = useEndpointStore();
     endpointStore.$patch({
       state: "ready",
       error: "",
-      inspection: {
-        schema: "iroha.wallet.endpoint-inspection.v1",
-        toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
-        expected: {
-          chainId: TAIRA_CHAIN_PRESET.connection.chainId,
-          networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
-        },
+      inspection: inspectionFor({
         observed: {
           chainId: "archived-chain",
+          networkId: "archived-network",
           networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
         },
         identityStatus: "mismatched",
         accessMode: "read-only",
-        checkedAtMs: 1,
-        evidence: [],
-        features: {} as EndpointInspection["features"],
         diagnostic: {
           code: "endpoint_identity_mismatch",
           message: "Archived deployment mismatch. Writes are blocked.",
         },
-      },
+      }),
     });
     await nextTick();
 
     const banner = wrapper.get('[data-testid="endpoint-safety-banner"]');
-    expect(banner.text()).toContain(t("Writes blocked"));
+    expect(banner.attributes("role")).toBe("alert");
+    expect(banner.text()).toContain(t("Sending paused"));
+    expect(banner.text()).not.toContain(t("Writes blocked"));
     expect(banner.text()).toContain("Archived deployment mismatch");
-    expect(wrapper.get(".brand-network").text()).toContain(t("Read only"));
+    expect(
+      wrapper
+        .get('[data-testid="network-status-chip"]')
+        .attributes("aria-label"),
+    ).toBe(networkSummary("TAIRA Testnet", "Sending paused"));
+    expect(wrapper.find(".brand-network").exists()).toBe(false);
+  });
+
+  it("shows the endpoint banner only when a finished check finds a problem", async () => {
+    const previousBridge = window.iroha;
+    window.iroha = {
+      ...previousBridge,
+      inspectEndpoint: vi.fn(() => new Promise<EndpointInspection>(() => {})),
+    };
+    const wrapper = mountApp();
+    window.iroha = previousBridge;
+    const endpointStore = useEndpointStore();
+    const chip = () => wrapper.get('[data-testid="network-status-chip"]');
+    const banner = () => wrapper.find('[data-testid="endpoint-safety-banner"]');
+    await nextTick();
+
+    expect(endpointStore.state).toBe("checking");
+    expect(banner().exists()).toBe(false);
+    expect(chip().attributes("aria-label")).toBe(
+      networkSummary("TAIRA Testnet", "Checking…"),
+    );
+    expect(chip().get(".network-status-dot").classes()).toContain("is-pending");
+
+    endpointStore.adoptInspection(inspectionFor({}));
+    await nextTick();
+    expect(banner().exists()).toBe(false);
+    expect(chip().attributes("aria-label")).toBe(
+      networkSummary("TAIRA Testnet", "Connected"),
+    );
+    expect(chip().get(".network-status-dot").classes()).toContain("is-ok");
+
+    endpointStore.adoptInspection(
+      inspectionFor({
+        observed: null,
+        identityStatus: "unreachable",
+        accessMode: "offline",
+        diagnostic: {
+          code: "endpoint_unreachable",
+          message: "Endpoint is unreachable.",
+        },
+      }),
+    );
+    await nextTick();
+    expect(banner().exists()).toBe(true);
+    expect(banner().classes()).toContain("is-offline");
+    expect(banner().text()).toContain(t("Endpoint offline"));
+    expect(banner().text()).toContain("Endpoint is unreachable.");
+    expect(chip().attributes("aria-label")).toBe(
+      networkSummary("TAIRA Testnet", "Offline"),
+    );
+    expect(chip().get(".network-status-dot").classes()).toContain("is-danger");
   });
 
   it("refreshes derived endpoint state after an account switch", async () => {
@@ -193,24 +318,28 @@ describe("App shell", () => {
         .findAll(".nav-label")
         .map((node) => node.text());
 
-    expect(labelsFor("daily")).toEqual([t("Wallet"), t("Send"), t("Receive")]);
-    expect(labelsFor("grow")).toEqual([
-      t("Staking"),
-      t("Governance"),
-      t("Subscriptions"),
+    expect(labelsFor("daily")).toEqual([
+      t("Wallet"),
+      t("Send"),
+      t("Receive"),
+      t("Kaigi"),
     ]);
+    expect(labelsFor("grow")).toEqual([t("Staking"), t("Subscriptions")]);
     expect(labelsFor("services")).toEqual([
       t("Stats"),
-      t("Explore"),
       t("SoraCloud"),
       t("VPN"),
-      t("Kaigi"),
-      t("Offline"),
-      t("SCCP Bridge"),
     ]);
+    const navLabels = wrapper
+      .get(".desktop-sidebar")
+      .findAll(".nav-label")
+      .map((node) => node.text());
+    for (const label of ["Governance", "Explore", "Offline", "SCCP Bridge"]) {
+      expect(navLabels).not.toContain(t(label));
+    }
     expect(
       wrapper.findAll(".sidebar-footer .nav-label").map((node) => node.text()),
-    ).toEqual([t("Settings"), t("Advanced"), t("Saved Wallets")]);
+    ).toEqual([t("Settings"), t("Saved Wallets")]);
     expect(wrapper.find(".nav-step").exists()).toBe(false);
     expect(wrapper.find(".nav-description").exists()).toBe(false);
   });
@@ -370,7 +499,7 @@ describe("App shell", () => {
     ).toBeNull();
   });
 
-  it("provides a keyboard-visible accessible tooltip in icon-rail mode", async () => {
+  it("keeps desktop navigation text and accessible labels", async () => {
     route.path = "/wallet";
     route.meta = {
       titleKey: "Wallet",
@@ -457,100 +586,86 @@ describe("App shell", () => {
     );
   });
 
-  it("persists locale changes from the permanent header control and updates document language direction", async () => {
-    const wrapper = mountApp();
-    const localeStore = useLocaleStore();
-    localeStore.setLocale("en-US");
-    await nextTick();
+  it("keeps language and appearance in Settings instead of the header", () => {
+    for (const withAccount of [false, true]) {
+      const wrapper = mountApp({ withAccount });
+      const header = wrapper.get(".app-header");
 
-    const preferences = wrapper.get(".header-preferences");
-    const localeSelect = preferences.get('[data-testid="locale-select"]');
-    const localeValues = Array.from(
-      (localeSelect.element as HTMLSelectElement).options,
-      (option) => option.value,
-    );
-    expect(localeValues).toContain("egy-Egyp");
-    expect(localeValues).toContain("akk-Xsux");
-    await localeSelect.setValue("ar-SA");
-
-    expect(localeStore.current).toBe("ar-SA");
-    expect(localStorage.getItem("iroha-demo:locale")).toBe("ar-SA");
-    expect(document.documentElement.getAttribute("lang")).toBe("ar-SA");
-    expect(document.documentElement.getAttribute("dir")).toBe("rtl");
-
-    await localeSelect.setValue("de-DE");
-
-    expect(localeStore.current).toBe("de-DE");
-    expect(localStorage.getItem("iroha-demo:locale")).toBe("de-DE");
-    expect(document.documentElement.getAttribute("lang")).toBe("de-DE");
-    expect(document.documentElement.getAttribute("dir")).toBe("ltr");
-
-    for (const locale of ["egy-Egyp", "akk-Xsux"] as const) {
-      await localeSelect.setValue(locale);
-      expect(localeStore.current).toBe(locale);
-      expect(localStorage.getItem("iroha-demo:locale")).toBe(locale);
-      expect(document.documentElement.getAttribute("lang")).toBe(locale);
-      expect(document.documentElement.getAttribute("dir")).toBe("ltr");
-      expect(localeSelect.attributes("aria-label")).toBe(
-        locale === "egy-Egyp"
-          ? "Language — Ancient Egyptian"
-          : "Language — Old Akkadian",
+      expect(header.find(".header-preferences").exists()).toBe(false);
+      expect(header.find('[data-testid="locale-select"]').exists()).toBe(false);
+      expect(header.find('[data-testid="appearance-select"]').exists()).toBe(
+        false,
       );
+      expect(header.findAll("select")).toHaveLength(0);
     }
   });
 
-  it("exposes the desktop light and dark options as a persisted pressed-state group", async () => {
-    const wrapper = mountApp();
-    const themeStore = useThemeStore();
-    themeStore.setTheme("dark");
+  it("highlights Settings and links back up from nested network pages", async () => {
+    route.path = "/governance";
+    route.meta = {
+      titleKey: "Governance",
+      subtitleKey: "Read-only Parliament workspace",
+      navParent: "/network",
+    };
+    const wrapper = mountApp({ withAccount: true });
+
+    const current = wrapper.findAll('.nav-link[aria-current="page"]');
+    expect(current.map((link) => link.attributes("data-to"))).toEqual([
+      "/settings",
+    ]);
+    const parentLink = wrapper.get('[data-testid="workspace-parent-link"]');
+    expect(parentLink.attributes("data-to")).toBe("/network");
+    expect(parentLink.text()).toBe(t("Network"));
+    expect(wrapper.get(".workspace-heading h1").text()).toBe(t("Governance"));
+
+    route.path = "/network";
+    route.meta = {
+      titleKey: "Network",
+      subtitleKey: "Explorer, governance, bridge, and offline status",
+      navParent: "/settings",
+    };
     await nextTick();
+    expect(
+      wrapper
+        .get('[data-testid="workspace-parent-link"]')
+        .attributes("data-to"),
+    ).toBe("/settings");
+    expect(wrapper.get('[data-testid="workspace-parent-link"]').text()).toBe(
+      t("Settings"),
+    );
 
-    const preferences = wrapper.get(".header-preferences");
-    const lightButton = preferences.get('[data-testid="theme-light-button"]');
-    const darkButton = preferences.get('[data-testid="theme-dark-button"]');
-
-    expect(lightButton.attributes("aria-pressed")).toBe("false");
-    expect(darkButton.attributes("aria-pressed")).toBe("true");
-
-    await lightButton.trigger("click");
-
-    expect(themeStore.current).toBe("light");
-    expect(localStorage.getItem("iroha-demo:theme")).toBe("light");
-    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
-    expect(lightButton.attributes("aria-pressed")).toBe("true");
-    expect(darkButton.attributes("aria-pressed")).toBe("false");
-
-    await darkButton.trigger("click");
-
-    expect(themeStore.current).toBe("dark");
-    expect(localStorage.getItem("iroha-demo:theme")).toBe("dark");
-    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-    expect(lightButton.attributes("aria-pressed")).toBe("false");
-    expect(darkButton.attributes("aria-pressed")).toBe("true");
+    route.path = "/wallet";
+    route.meta = {
+      titleKey: "Wallet",
+      subtitleKey: "Balance, funding, and activity",
+    };
+    await nextTick();
+    expect(wrapper.find('[data-testid="workspace-parent-link"]').exists()).toBe(
+      false,
+    );
+    expect(wrapper.get(".section-label").text()).toBe(
+      t("Balance, funding, and activity"),
+    );
   });
 
-  it("keeps the compact theme toggle stateful and persisted", async () => {
-    const wrapper = mountApp();
-    const themeStore = useThemeStore();
-    themeStore.setTheme("dark");
+  it("expands Services for an active service and keeps footer outside scrolling links", async () => {
+    route.path = "/wallet";
+    const wrapper = mountApp({ withAccount: true });
+    expect(
+      wrapper
+        .get('[data-nav-group="services"] button')
+        .attributes("aria-expanded"),
+    ).toBe("false");
+    route.path = "/vpn";
     await nextTick();
-
-    const toggle = wrapper
-      .get(".header-preferences")
-      .get('[data-testid="theme-toggle"]');
-    expect(toggle.attributes("aria-pressed")).toBe("false");
-
-    await toggle.trigger("click");
-
-    expect(themeStore.current).toBe("light");
-    expect(localStorage.getItem("iroha-demo:theme")).toBe("light");
-    expect(toggle.attributes("aria-pressed")).toBe("true");
-
-    await toggle.trigger("click");
-
-    expect(themeStore.current).toBe("dark");
-    expect(localStorage.getItem("iroha-demo:theme")).toBe("dark");
-    expect(toggle.attributes("aria-pressed")).toBe("false");
+    expect(
+      wrapper
+        .get('[data-nav-group="services"] button')
+        .attributes("aria-expanded"),
+    ).toBe("true");
+    expect(
+      wrapper.get(".sidebar-scroll").find(".sidebar-footer").exists(),
+    ).toBe(false);
   });
 
   it("keeps preferences out of the account menu and renders the account switcher when empty", () => {
@@ -565,57 +680,45 @@ describe("App shell", () => {
     expect(utilityPanel.find("account-switcher-stub").exists()).toBe(true);
   });
 
-  it("orders direct header controls predictably and keeps each preference keyboard focusable", () => {
+  it("orders the header as IrohaConnect, network status, then account", () => {
     const wrapper = mountApp({ withAccount: true });
     const headerRail = wrapper.get(".header-rail");
-    const connect = headerRail.get(".header-connect").element;
-    const network = headerRail.get(".network-control").element;
-    const preferences = headerRail.get(".header-preferences");
-    const account = headerRail.get(".utility-menu").element;
     const children = Array.from(headerRail.element.children);
+    const connect = headerRail.get(".header-connect").element;
+    const network = headerRail.get('[data-testid="network-status-chip"]');
+    const account = headerRail.get(".utility-menu").element;
 
-    expect(children.indexOf(connect)).toBeLessThan(children.indexOf(network));
-    expect(children.indexOf(network)).toBeLessThan(
-      children.indexOf(preferences.element),
-    );
-    expect(children.indexOf(preferences.element)).toBeLessThan(
-      children.indexOf(account),
-    );
-
-    const controls = preferences.findAll<HTMLElement>(
-      "select, button:not([disabled])",
-    );
-    expect(controls).toHaveLength(4);
-    expect(
-      controls.map((control) => ({
-        disabled: (control.element as HTMLButtonElement | HTMLSelectElement)
-          .disabled,
-        testId: control.attributes("data-testid"),
-        tabIndex: control.element.tabIndex,
-      })),
-    ).toEqual([
-      { disabled: false, testId: "locale-select", tabIndex: 0 },
-      { disabled: false, testId: "theme-light-button", tabIndex: 0 },
-      { disabled: false, testId: "theme-dark-button", tabIndex: 0 },
-      { disabled: false, testId: "theme-toggle", tabIndex: 0 },
-    ]);
+    expect(children).toHaveLength(3);
+    expect(children.indexOf(connect)).toBe(0);
+    expect(children.indexOf(network.element)).toBe(1);
+    expect(children.indexOf(account)).toBe(2);
+    expect(network.element.tagName).toBe("A");
+    expect(network.attributes("data-to")).toBe("/settings");
   });
 
-  it("switches the active network profile from the compact header selector", async () => {
+  it("shows the active network as a read-only chip that follows Settings changes", async () => {
     const wrapper = mountApp();
     const session = useSessionStore();
-    const networkSelect = wrapper.get('[data-testid="network-profile-select"]');
+    const chip = wrapper.get('[data-testid="network-status-chip"]');
 
-    expect(networkSelect.attributes("aria-label")).toBe(t("Network"));
-
-    await networkSelect.setValue(MINAMOTO_CHAIN_PRESET.id);
-
-    expect(session.connection).toEqual(MINAMOTO_CHAIN_PRESET.connection);
-    expect(wrapper.get(".brand-network").text()).toBe(
-      MINAMOTO_CHAIN_PRESET.label,
+    expect(chip.attributes("data-to")).toBe("/settings");
+    expect(chip.find("select").exists()).toBe(false);
+    expect(chip.get(".network-status-name").text()).toBe(t("TAIRA Testnet"));
+    expect(chip.attributes("aria-label")).toContain(
+      t("Network: {name}", { name: t("TAIRA Testnet") }),
     );
-    expect(
-      JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}").connection,
-    ).toEqual(MINAMOTO_CHAIN_PRESET.connection);
+    expect(chip.attributes("title")).toBe(chip.attributes("aria-label"));
+
+    session.useChainProfile({ ...MINAMOTO_CHAIN_PRESET.connection });
+    await nextTick();
+
+    expect(chip.get(".network-status-name").text()).toBe(t("MINAMOTO Mainnet"));
+    expect(chip.attributes("aria-label")).toContain(
+      t("Network: {name}", { name: t("MINAMOTO Mainnet") }),
+    );
+
+    session.updateConnection({ toriiUrl: "http://127.0.0.1:8080" });
+    await nextTick();
+    expect(chip.get(".network-status-name").text()).toBe(t("Custom endpoint"));
   });
 });

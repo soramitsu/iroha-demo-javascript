@@ -1,112 +1,63 @@
 <template>
-  <div v-if="isFirstLaunch" class="account-wizard">
-    <section class="account-wizard-intro">
-      <div class="account-wizard-copy">
-        <p class="section-label">{{ t("Account Setup") }}</p>
-        <h2>{{ t("Wallet identity") }}</h2>
-        <p class="helper">{{ accountSetupHelperText }}</p>
+  <div
+    class="account-setup"
+    :class="{ 'card-grid account-grid': !isFirstLaunch }"
+  >
+    <SegmentedControl
+      v-if="!isFirstLaunch"
+      v-model="savedWorkspaceMode"
+      class="account-workspace-choice"
+      :label="t('Saved Wallets')"
+      :options="[
+        { value: 'wallets', label: t('Saved Wallets') },
+        { value: 'add', label: t('Add another wallet') },
+      ]"
+    />
+    <div v-if="showSetupWizard" class="account-wizard focused-onboarding">
+      <header v-if="!generatedIdentity" class="setup-heading">
         <SegmentedControl
-          class="account-flow-choice"
           :model-value="accountFlowMode"
           :label="t('Account Setup')"
           :options="accountFlowOptions"
           @update:model-value="selectAccountFlow"
         />
-      </div>
-      <div class="account-wizard-chips">
-        <StatusBadge tone="success" dot>{{ t("Network ready") }}</StatusBadge>
-        <StatusBadge>{{ t("Secure backup") }}</StatusBadge>
-      </div>
-    </section>
-
-    <div class="account-wizard-shell">
-      <aside class="account-wizard-rail">
-        <section class="account-wizard-panel">
-          <div class="account-step-list">
-            <article
-              v-for="item in onboardingSteps"
-              :key="item.step"
-              class="account-step"
-              :class="{ current: item.current, done: item.done }"
-            >
-              <span class="account-step-number">{{ item.step }}</span>
-              <p class="account-step-label">{{ item.label }}</p>
-            </article>
-          </div>
-        </section>
-        <section class="account-wizard-panel account-wizard-summary">
-          <div class="wizard-summary-row">
-            <p class="meta-label">{{ t("Wallet status") }}</p>
-            <p class="meta-value">
-              {{
-                generatedKeys
-                  ? t("Recovery phrase ready")
-                  : t("Not created yet")
-              }}
-            </p>
-          </div>
-          <div class="wizard-summary-row">
-            <p class="meta-label">{{ t("Wallet name") }}</p>
-            <p class="meta-value">{{ aliasInput || t("Not created yet") }}</p>
-          </div>
-          <details class="technical-details compact">
-            <summary>{{ t("Wallet details") }}</summary>
-            <div class="wizard-summary-row">
-              <p class="meta-label">{{ t("Connection") }}</p>
-              <p class="meta-value">{{ connectionForm.toriiUrl }}</p>
-              <p class="helper meta-sub mono">{{ connectionForm.chainId }}</p>
-            </div>
-            <div class="wizard-summary-row">
-              <p class="meta-label">{{ t("I105 Account ID") }}</p>
-              <p class="meta-value mono">
-                {{ generatedVisibleAccountId || t("Not created yet") }}
-              </p>
-            </div>
-            <div class="wizard-summary-row">
-              <p class="meta-label">{{ t("Signing algorithm") }}</p>
-              <p class="meta-value">{{ selectedSigningAlgorithmLabel }}</p>
-            </div>
-          </details>
-        </section>
-      </aside>
-
-      <div class="account-wizard-flow">
-        <section
-          class="card wizard-stage"
-          :class="{
-            current: onboardingStage === 'identity',
-            complete: Boolean(generatedKeys),
-          }"
+      </header>
+      <ol
+        v-if="!isRestoreMode"
+        class="setup-progress"
+        :aria-label="t('Account Setup')"
+      >
+        <li
+          v-for="item in onboardingSteps"
+          :key="item.step"
+          :aria-current="item.current ? 'step' : undefined"
+          :class="{ current: item.current, done: item.done }"
         >
-          <header class="card-header">
-            <div>
-              <h2>{{ identityStageTitle }}</h2>
-              <p v-if="identityStageHelperText" class="helper">
-                {{ identityStageHelperText }}
-              </p>
-            </div>
-          </header>
-          <div class="form-grid wizard-form-grid">
-            <label>
-              {{ t("Wallet name") }}
-              <input v-model.trim="aliasInput" />
-            </label>
-            <label v-if="!isRestoreMode" class="wizard-field-compact">
-              {{ t("Recovery Phrase Length") }}
-              <select v-model.number="wordCount">
-                <option :value="12">{{ t("12 words") }}</option>
+          <span>{{ item.step }}</span
+          >{{ item.label }}
+        </li>
+      </ol>
+      <section v-if="onboardingStage === 'identity'" class="setup-stage">
+        <label
+          >{{ t("Wallet name")
+          }}<input v-model.trim="aliasInput" autocomplete="off"
+        /></label>
+        <details class="technical-details">
+          <summary>{{ t("Advanced") }}</summary>
+          <div class="form-grid">
+            <label v-if="!isRestoreMode"
+              >{{ t("Recovery Phrase Length")
+              }}<select v-model.number="wordCount">
                 <option :value="24">{{ t("24 words") }}</option>
-              </select>
-            </label>
-            <label class="wizard-field-compact">
-              {{ t("Signing algorithm") }}
-              <select
+                <option :value="12">{{ t("12 words") }}</option>
+              </select></label
+            >
+            <label
+              >{{ t("Signing algorithm")
+              }}<select
                 v-model="selectedSigningAlgorithm"
                 :disabled="
-                  generating ||
-                  restoring ||
-                  Boolean(generatedKeys) ||
-                  signingAlgorithmsUnavailable
+                  generating || restoring || signingAlgorithmsUnavailable
                 "
               >
                 <option
@@ -116,348 +67,159 @@
                 >
                   {{ option.label }}
                 </option>
-              </select>
-            </label>
-            <p v-if="signingAlgorithmCapabilityError" class="helper error">
-              {{ signingAlgorithmCapabilityError }}
-            </p>
+              </select></label
+            >
+            <label>{{ t("Domain") }}<input v-model.trim="domainInput" /></label>
+          </div>
+        </details>
+        <p v-if="signingAlgorithmsLoading" class="helper" role="status">
+          {{ t("Loading…") }}
+        </p>
+        <div
+          v-else-if="signingAlgorithmLoadError"
+          class="setup-network-problem"
+          data-testid="setup-network-problem"
+        >
+          <p role="alert" class="setup-network-message">
+            {{
+              signingAlgorithmLoadUnreachable
+                ? t("Can’t reach the network")
+                : signingAlgorithmCapabilityError
+            }}
+          </p>
+          <p v-if="signingAlgorithmLoadUnreachable" class="helper">
+            {{ t("Check your internet connection and try again.") }}
+          </p>
+          <div class="actions">
+            <button
+              type="button"
+              class="secondary"
+              @click="retrySigningAlgorithms"
+            >
+              {{ t("Try again") }}
+            </button>
           </div>
           <details class="technical-details">
-            <summary>{{ t("Advanced wallet details") }}</summary>
-            <label>
-              {{ t("Domain") }}
-              <input v-model.trim="domainInput" />
-            </label>
-            <p class="helper">
-              {{
-                t(
-                  "The domain label defaults to {domain}. It is a neutral SDK label for local derivation, not an on-chain dataspace alias.",
-                  {
-                    domain: t("default"),
-                  },
-                )
-              }}
-            </p>
+            <summary>{{ t("Technical details") }}</summary>
+            <p class="helper monospace">{{ signingAlgorithmLoadError }}</p>
           </details>
-          <div class="actions">
-            <button
-              v-if="!isRestoreMode"
-              :disabled="
-                generating || restoring || signingAlgorithmsUnavailable
-              "
-              @click="generateRecovery"
-            >
-              {{
-                generating ? t("Generating…") : t("Generate recovery phrase")
-              }}
-            </button>
-            <button
-              v-if="hasPendingSetupState"
-              class="secondary"
-              @click="startNewRegistration"
-            >
-              {{ t("Reset") }}
-            </button>
-          </div>
-          <p v-if="generateError" class="helper error">{{ generateError }}</p>
-          <div v-if="showRestorePanel" class="backup-panel restore-panel">
-            <label>
-              {{ t("Recovery Phrase") }}
-              <textarea v-model.trim="restorePhraseInput" rows="4"></textarea>
-            </label>
-            <div class="actions">
-              <button
-                :disabled="restoring || signingAlgorithmsUnavailable"
-                @click="restoreRecovery"
-              >
-                {{ restoring ? t("Restoring…") : t("Load recovery phrase") }}
-              </button>
-              <button
-                class="secondary"
-                :disabled="restoring || signingAlgorithmsUnavailable"
-                @click="openBackupImportPicker"
-              >
-                {{ t("Import backup JSON") }}
-              </button>
-            </div>
-            <p v-if="restoreError" class="helper error">{{ restoreError }}</p>
-          </div>
-        </section>
-
-        <section
-          v-if="showBackupPanel"
-          class="card wizard-stage"
-          :class="{
-            current: onboardingStage === 'backup',
-            complete: backupConfirmed,
-          }"
-        >
-          <header class="card-header">
-            <div>
-              <h2>{{ t("Back up recovery phrase") }}</h2>
-              <p class="helper">
-                {{
-                  t(
-                    "Write these words down in order. They restore your wallet.",
-                  )
-                }}
-              </p>
-            </div>
-          </header>
-          <div class="mnemonic-grid">
-            <span v-for="(word, index) in mnemonicWords" :key="word + index">
-              <strong>{{ index + 1 }}.</strong> {{ word }}
-            </span>
-          </div>
-          <div class="backup-actions">
-            <button class="secondary" @click="copyRecoveryPhrase">
-              {{ t("Copy phrase") }}
-            </button>
-            <button class="secondary" @click="downloadBackup('icloud')">
-              {{ t("Store for iCloud Drive") }}
-            </button>
-            <button class="secondary" @click="downloadBackup('google')">
-              {{ t("Store for Google Drive") }}
-            </button>
-          </div>
-          <p v-if="backupCopyMessage" class="helper success">
-            {{ backupCopyMessage }}
-          </p>
-          <p v-if="backupCopyError" class="helper error">
-            {{ backupCopyError }}
-          </p>
-          <label class="backup-confirm">
-            <input v-model="backupConfirmed" type="checkbox" />
-            <span>{{ t("I stored my recovery phrase safely.") }}</span>
-          </label>
-        </section>
-
-        <section
-          v-if="generatedKeys && backupConfirmed"
-          class="card wizard-stage"
-          :class="{ current: onboardingStage === 'register' }"
-        >
-          <header class="card-header">
-            <div>
-              <h2>{{ finalizeIdentityLabel }}</h2>
-            </div>
-          </header>
-          <div class="wizard-review-grid">
-            <div class="wizard-review-item">
-              <p class="meta-label">{{ t("Wallet name") }}</p>
-              <p class="meta-value">{{ aliasInput || t("Not created yet") }}</p>
-            </div>
-            <div class="wizard-review-item">
-              <p class="meta-label">{{ t("Connection") }}</p>
-              <p class="meta-value">{{ activeNetworkLabel }}</p>
-            </div>
-            <div class="wizard-review-item">
-              <p class="meta-label">{{ t("I105 Account ID") }}</p>
-              <p class="meta-value mono">{{ generatedVisibleAccountId }}</p>
-            </div>
-            <div class="wizard-review-item">
-              <p class="meta-label">{{ t("Domain") }}</p>
-              <p class="meta-value">{{ normalizedDomain }}</p>
-            </div>
-            <div class="wizard-review-item">
-              <p class="meta-label">{{ t("Signing algorithm") }}</p>
-              <p class="meta-value">{{ generatedSigningAlgorithmLabel }}</p>
-            </div>
-          </div>
-          <div class="actions">
-            <button
-              :disabled="!canSaveGenerated"
-              @click="saveGeneratedIdentity"
-            >
-              {{ finalizeIdentityLabel }}
-            </button>
-            <button class="secondary" @click="startNewRegistration">
-              {{ t("Reset") }}
-            </button>
-          </div>
-          <p v-if="onboardingError" class="helper error">
-            {{ onboardingError }}
-          </p>
-          <p v-if="onboardingStatus" class="helper success">
-            {{ onboardingStatus }}
-          </p>
-        </section>
-      </div>
-    </div>
-  </div>
-
-  <div v-else class="card-grid account-grid">
-    <SegmentedControl
-      v-model="savedWorkspaceMode"
-      class="account-workspace-choice"
-      :label="t('Saved Wallets')"
-      :options="[
-        { value: 'wallets', label: t('Saved Wallets') },
-        { value: 'add', label: t('Add another wallet') },
-      ]"
-    />
-
-    <section v-if="savedWorkspaceMode === 'add'" class="card account-primary">
-      <header class="card-header">
-        <div>
-          <h2>
-            {{ isRestoreMode ? t("Restore wallet") : t("Create wallet") }}
-          </h2>
-          <p class="helper">{{ accountSetupHelperText }}</p>
         </div>
-      </header>
-      <SegmentedControl
-        class="account-flow-choice"
-        :model-value="accountFlowMode"
-        :label="t('Account Setup')"
-        :options="accountFlowOptions"
-        @update:model-value="selectAccountFlow"
-      />
-
-      <div class="form-grid wizard-form-grid">
-        <label>
-          {{ t("Wallet name") }}
-          <input v-model.trim="aliasInput" />
-        </label>
-        <label v-if="!isRestoreMode" class="wizard-field-compact">
-          {{ t("Recovery Phrase Length") }}
-          <select v-model.number="wordCount">
-            <option :value="12">{{ t("12 words") }}</option>
-            <option :value="24">{{ t("24 words") }}</option>
-          </select>
-        </label>
-        <label class="wizard-field-compact">
-          {{ t("Signing algorithm") }}
-          <select
-            v-model="selectedSigningAlgorithm"
-            :disabled="
-              generating ||
-              restoring ||
-              Boolean(generatedKeys) ||
-              signingAlgorithmsUnavailable
-            "
-          >
-            <option
-              v-for="option in signingAlgorithmOptions"
-              :key="option.id"
-              :value="option.id"
-            >
-              {{ option.label }}
-            </option>
-          </select>
-        </label>
-        <p v-if="signingAlgorithmCapabilityError" class="helper error">
+        <p
+          v-else-if="signingAlgorithmCapabilityError"
+          role="alert"
+          class="helper error"
+        >
           {{ signingAlgorithmCapabilityError }}
         </p>
-      </div>
-      <details class="technical-details">
-        <summary>{{ t("Advanced wallet details") }}</summary>
-        <label>
-          {{ t("Domain") }}
-          <input v-model.trim="domainInput" />
-        </label>
-      </details>
-
-      <div v-if="generatedKeys" class="wizard-review-grid account-review-grid">
-        <div class="wizard-review-item">
-          <p class="meta-label">{{ t("I105 Account ID") }}</p>
-          <p class="meta-value mono">{{ generatedVisibleAccountId }}</p>
-        </div>
-        <div class="wizard-review-item">
-          <p class="meta-label">{{ t("Domain") }}</p>
-          <p class="meta-value">{{ normalizedDomain }}</p>
-        </div>
-        <div class="wizard-review-item">
-          <p class="meta-label">{{ t("Signing algorithm") }}</p>
-          <p class="meta-value">{{ generatedSigningAlgorithmLabel }}</p>
-        </div>
-      </div>
-
-      <div class="actions">
+        <template v-if="isRestoreMode">
+          <label
+            >{{ t("Recovery Phrase")
+            }}<textarea
+              v-model="restorePhraseInput"
+              rows="4"
+              autocomplete="off"
+              autocapitalize="none"
+              :spellcheck="false"
+            ></textarea>
+          </label>
+          <div class="actions">
+            <button
+              :disabled="restoring || signingAlgorithmsUnavailable"
+              @click="restoreRecovery"
+            >
+              {{
+                restoring ? t("Restoring…") : t("Restore from recovery phrase")
+              }}</button
+            ><button
+              class="secondary"
+              :disabled="restoring"
+              @click="openBackupImportPicker"
+            >
+              {{ t("Open encrypted backup") }}
+            </button>
+          </div>
+        </template>
         <button
-          v-if="!isRestoreMode && !generatedKeys"
-          :disabled="generating || restoring || signingAlgorithmsUnavailable"
+          v-else
+          :disabled="generating || signingAlgorithmsUnavailable"
           @click="generateRecovery"
         >
-          {{ generating ? t("Generating…") : t("Generate recovery phrase") }}
+          {{ generating ? t("Generating…") : t("Create wallet") }}
         </button>
-        <button
-          v-if="generatedKeys"
-          :disabled="!canSaveGenerated"
-          @click="saveGeneratedIdentity"
+        <p
+          v-if="generateError || restoreError"
+          role="alert"
+          class="helper error"
         >
-          {{ finalizeIdentityLabel }}
-        </button>
-        <button
-          v-if="hasPendingSetupState"
-          class="secondary"
-          @click="startNewRegistration"
-        >
-          {{ t("Reset") }}
-        </button>
-      </div>
-      <p v-if="generateError" class="helper error">{{ generateError }}</p>
-      <div v-if="showRestorePanel" class="backup-panel restore-panel">
-        <label>
-          {{ t("Recovery Phrase") }}
-          <textarea v-model.trim="restorePhraseInput" rows="4"></textarea>
-        </label>
-        <div class="actions">
+          {{ generateError || restoreError }}
+        </p>
+      </section>
+      <RecoveryBackupStep
+        v-if="onboardingStage === 'backup' && generatedIdentity"
+        :phrase="recoveryMnemonic"
+        :identity="generatedIdentity"
+        :display-name="aliasInput"
+        :domain="normalizedDomain"
+        :network-id="connectionForm.networkId"
+        :network-prefix="connectionForm.networkPrefix"
+        @verified="saveAfterVerifiedBackup"
+      />
+      <section v-if="onboardingStage === 'register'" class="setup-stage">
+        <template v-if="isRestoreMode">
+          <h2>{{ aliasInput || t("Wallet") }}</h2>
+          <p class="helper">{{ activeNetworkLabel }}</p>
+          <p>{{ t("Review this wallet before saving it on this device.") }}</p>
+          <details class="technical-details">
+            <summary>{{ t("Advanced") }}</summary>
+            <dl class="setup-wallet-facts">
+              <div>
+                <dt>{{ t("I105 Account ID") }}</dt>
+                <dd class="mono setup-address">
+                  {{ generatedVisibleAccountId }}
+                </dd>
+              </div>
+              <div>
+                <dt>{{ t("Domain") }}</dt>
+                <dd>{{ normalizedDomain }}</dd>
+              </div>
+              <div>
+                <dt>{{ t("Signing algorithm") }}</dt>
+                <dd>{{ generatedSigningAlgorithmLabel }}</dd>
+              </div>
+            </dl>
+          </details>
           <button
-            :disabled="restoring || signingAlgorithmsUnavailable"
-            @click="restoreRecovery"
+            :disabled="!canSaveGenerated || savingIdentity"
+            @click="saveGeneratedIdentity"
           >
-            {{ restoring ? t("Restoring…") : t("Load recovery phrase") }}
+            {{ savingIdentity ? t("Saving…") : t("Restore wallet") }}
           </button>
-          <button
-            class="secondary"
-            :disabled="restoring || signingAlgorithmsUnavailable"
-            @click="openBackupImportPicker"
-          >
-            {{ t("Import backup JSON") }}
-          </button>
-        </div>
-        <p v-if="restoreError" class="helper error">{{ restoreError }}</p>
-      </div>
-      <p v-if="onboardingError" class="helper error">{{ onboardingError }}</p>
-      <p v-if="onboardingStatus" class="helper success">
-        {{ onboardingStatus }}
-      </p>
-
-      <div v-if="showBackupPanel" class="backup-panel">
-        <p class="meta-label">{{ t("Back up recovery phrase") }}</p>
-        <p class="helper">
-          {{ t("Write these words down in order. They restore your wallet.") }}
+          <p v-if="onboardingError" role="alert" class="helper error">
+            {{ onboardingError }}
+          </p>
+        </template>
+        <p v-else-if="onboardingStatus" role="status" class="helper success">
+          {{ onboardingStatus }}
         </p>
-        <div class="mnemonic-grid">
-          <span v-for="(word, index) in mnemonicWords" :key="word + index">
-            <strong>{{ index + 1 }}.</strong> {{ word }}
-          </span>
-        </div>
-        <div class="backup-actions">
-          <button class="secondary" @click="copyRecoveryPhrase">
-            {{ t("Copy phrase") }}
-          </button>
-          <button class="secondary" @click="downloadBackup('icloud')">
-            {{ t("Store for iCloud Drive") }}
-          </button>
-          <button class="secondary" @click="downloadBackup('google')">
-            {{ t("Store for Google Drive") }}
-          </button>
-        </div>
-        <p v-if="backupCopyMessage" class="helper success">
-          {{ backupCopyMessage }}
-        </p>
-        <p v-if="backupCopyError" class="helper error">
-          {{ backupCopyError }}
-        </p>
-        <label class="backup-confirm">
-          <input v-model="backupConfirmed" type="checkbox" />
-          <span>{{ t("I stored my recovery phrase safely.") }}</span>
-        </label>
-      </div>
-    </section>
-
+        <template v-else-if="onboardingError && !savingIdentity">
+          <p role="alert" class="helper error">{{ onboardingError }}</p>
+          <div class="actions">
+            <button type="button" @click="saveGeneratedIdentity">
+              {{ t("Try again") }}
+            </button>
+          </div>
+        </template>
+        <p v-else role="status">{{ t("Saving…") }}</p>
+      </section>
+      <button
+        v-if="generatedIdentity"
+        class="secondary setup-cancel"
+        :disabled="savingIdentity"
+        @click="startNewRegistration"
+      >
+        {{ t("Cancel setup") }}
+      </button>
+    </div>
     <section v-else class="account-saved account-section">
       <header class="card-header">
         <div>
@@ -523,215 +285,218 @@
         </button>
       </div>
     </section>
-
-    <TechnicalDisclosure
-      class="account-connect account-pairing-disclosure"
-      :summary="t('IrohaConnect connection')"
-    >
-      <div class="account-connect-content">
-        <p class="helper">
-          {{
-            t(
-              "Scan a wallet-role QR from an app to connect it to this wallet. Every signing request still requires your approval.",
-            )
-          }}
-        </p>
-        <div class="connect-reader">
-          <div class="actions connect-reader-actions">
-            <button
-              class="secondary"
-              type="button"
-              data-testid="account-connect-scan"
-              @click="toggleConnectScanner"
-            >
-              {{
-                connectScanner.scanning
-                  ? t("Stop scan")
-                  : "Scan IrohaConnect QR"
-              }}
-            </button>
-            <button
-              class="secondary"
-              type="button"
-              @click="connectScanner.openFilePicker"
-            >
-              {{ t("Upload QR image") }}
-            </button>
-            <input
-              ref="connectScanner.fileInputRef"
-              type="file"
-              accept="image/*"
-              class="sr-only"
-              :aria-label="t('Upload QR image')"
-              @change="connectScanner.decodeFile"
-            />
-          </div>
-
-          <div v-if="connectScanner.scanning" class="connect-scanner">
-            <video ref="connectScanner.videoRef" autoplay muted playsinline />
-          </div>
-
-          <div v-if="scannedConnectSession" class="connect-scanned">
-            <div class="kv">
-              <span class="kv-label">{{ t("Approval") }}</span>
-              <span class="kv-value">
-                {{
-                  connectApprovalLoading
-                    ? t("Approving…")
-                    : connectApprovalStatus || t("Ready")
-                }}
-              </span>
-            </div>
-            <div class="kv monospace">
-              <span class="kv-label">{{ t("Session ID") }}</span>
-              <span class="kv-value">{{ scannedConnectSession.sid }}</span>
-            </div>
-            <div v-if="scannedConnectSession.chainId" class="kv monospace">
-              <span class="kv-label">{{ t("Chain ID") }}</span>
-              <span class="kv-value">{{ scannedConnectSession.chainId }}</span>
-            </div>
-            <div v-if="scannedConnectSession.node" class="kv monospace">
-              <span class="kv-label">{{ t("Endpoint") }}</span>
-              <span class="kv-value">{{ scannedConnectSession.node }}</span>
-            </div>
-            <div class="actions">
+    <template v-if="!isFirstLaunch">
+      <TechnicalDisclosure
+        class="account-connect account-pairing-disclosure"
+        :summary="t('IrohaConnect connection')"
+      >
+        <div class="account-connect-content">
+          <p class="helper">
+            {{
+              t(
+                "Scan a wallet-role QR from an app to connect it to this wallet. Every signing request still requires your approval.",
+              )
+            }}
+          </p>
+          <div class="connect-reader">
+            <div class="actions connect-reader-actions">
               <button
                 class="secondary"
                 type="button"
-                @click="copyScannedConnectUri"
+                data-testid="account-connect-scan"
+                @click="toggleConnectScanner"
               >
-                {{ scannedConnectCopied ? "Copied" : "Copy URI" }}
+                {{
+                  connectScanner.scanning
+                    ? t("Stop scan")
+                    : "Scan IrohaConnect QR"
+                }}
               </button>
+              <button
+                class="secondary"
+                type="button"
+                @click="connectScanner.openFilePicker"
+              >
+                {{ t("Upload QR image") }}
+              </button>
+              <input
+                ref="connectScanner.fileInputRef"
+                type="file"
+                accept="image/*"
+                class="sr-only"
+                :aria-label="t('Upload QR image')"
+                @change="connectScanner.decodeFile"
+              />
             </div>
-          </div>
 
+            <div v-if="connectScanner.scanning" class="connect-scanner">
+              <video ref="connectScanner.videoRef" autoplay muted playsinline />
+            </div>
+
+            <div v-if="scannedConnectSession" class="connect-scanned">
+              <div class="kv">
+                <span class="kv-label">{{ t("Approval") }}</span>
+                <span class="kv-value">
+                  {{
+                    connectApprovalLoading
+                      ? t("Approving…")
+                      : connectApprovalStatus || t("Ready")
+                  }}
+                </span>
+              </div>
+              <div class="kv monospace">
+                <span class="kv-label">{{ t("Session ID") }}</span>
+                <span class="kv-value">{{ scannedConnectSession.sid }}</span>
+              </div>
+              <div class="kv monospace">
+                <span class="kv-label">{{ t("Network ID") }}</span>
+                <span class="kv-value">{{
+                  scannedConnectSession.networkId
+                }}</span>
+              </div>
+              <div v-if="scannedConnectSession.node" class="kv monospace">
+                <span class="kv-label">{{ t("Endpoint") }}</span>
+                <span class="kv-value">{{ scannedConnectSession.node }}</span>
+              </div>
+              <div class="actions">
+                <button
+                  class="secondary"
+                  type="button"
+                  @click="copyScannedConnectUri"
+                >
+                  {{ scannedConnectCopied ? "Copied" : "Copy URI" }}
+                </button>
+              </div>
+            </div>
+
+            <p
+              v-if="connectScanError || connectScanner.message"
+              class="helper"
+              :class="{ error: connectScanError }"
+            >
+              {{ connectScanError || connectScanner.message }}
+            </p>
+          </div>
           <p
-            v-if="connectScanError || connectScanner.message"
-            class="helper"
-            :class="{ error: connectScanError }"
+            v-if="!connectPairingAvailable"
+            class="helper warning"
+            data-testid="account-connect-prerequisite"
           >
-            {{ connectScanError || connectScanner.message }}
+            {{ connectPairingPrerequisite }}
           </p>
         </div>
-        <p
-          v-if="!connectPairingAvailable"
-          class="helper warning"
-          data-testid="account-connect-prerequisite"
-        >
-          {{ connectPairingPrerequisite }}
+      </TechnicalDisclosure>
+
+      <AppDialog
+        :open="Boolean(pendingConnectSession)"
+        :eyebrow="t('IrohaConnect connection')"
+        :title="t('Approve connection?')"
+        :description="
+          t(
+            'Review the requesting app details before allowing it to send wallet requests.',
+          )
+        "
+        :busy="connectApprovalLoading"
+        :show-close="false"
+        initial-focus-selector="[data-testid='account-connect-reject']"
+        @close="rejectPendingConnection"
+      >
+        <div class="connect-modal-grid">
+          <div
+            v-for="detail in pendingConnectionDetails"
+            :key="detail.label"
+            class="kv"
+            :class="{ monospace: detail.monospace }"
+          >
+            <span class="kv-label">{{ detail.label }}</span>
+            <span class="kv-value">{{ detail.value }}</span>
+          </div>
+        </div>
+        <template #actions>
+          <button
+            type="button"
+            class="secondary"
+            data-testid="account-connect-reject"
+            :disabled="connectApprovalLoading"
+            @click="rejectPendingConnection"
+          >
+            {{ t("Reject") }}
+          </button>
+          <button
+            type="button"
+            :disabled="connectApprovalLoading"
+            @click="approvePendingConnection"
+          >
+            {{
+              connectApprovalLoading ? t("Approving…") : t("Approve connection")
+            }}
+          </button>
+        </template>
+      </AppDialog>
+
+      <AppDialog
+        :open="Boolean(pendingConnectRequest)"
+        :eyebrow="t('IrohaConnect request')"
+        :title="t('Approve signing request?')"
+        :description="
+          t(
+            'Review the exact request before allowing the connected app to use this wallet.',
+          )
+        "
+        :busy="connectRequestLoading"
+        :show-close="false"
+        initial-focus-selector="[data-testid='account-connect-request-reject']"
+        @close="rejectPendingConnectRequest"
+      >
+        <div v-if="pendingConnectRequest" class="connect-modal-grid">
+          <div class="kv">
+            <span class="kv-label">{{ t("Request type") }}</span>
+            <span class="kv-value">{{ pendingConnectRequest.label }}</span>
+          </div>
+          <div class="kv">
+            <span class="kv-label">{{ t("Payload bytes") }}</span>
+            <span class="kv-value">{{ pendingConnectRequest.byteLength }}</span>
+          </div>
+          <div v-if="pendingConnectRequest.domainTag" class="kv monospace">
+            <span class="kv-label">{{ t("Domain") }}</span>
+            <span class="kv-value">{{ pendingConnectRequest.domainTag }}</span>
+          </div>
+          <div class="kv monospace">
+            <span class="kv-label">{{ t("Signing payload preview") }}</span>
+            <span class="kv-value">{{ pendingConnectRequest.preview }}</span>
+          </div>
+        </div>
+        <p v-if="connectRequestError" class="helper error">
+          {{ connectRequestError }}
         </p>
-      </div>
-    </TechnicalDisclosure>
-
-    <AppDialog
-      :open="Boolean(pendingConnectSession)"
-      :eyebrow="t('IrohaConnect connection')"
-      :title="t('Approve connection?')"
-      :description="
-        t(
-          'Review the requesting app details before allowing it to send wallet requests.',
-        )
-      "
-      :busy="connectApprovalLoading"
-      :show-close="false"
-      initial-focus-selector="[data-testid='account-connect-reject']"
-      @close="rejectPendingConnection"
-    >
-      <div class="connect-modal-grid">
-        <div
-          v-for="detail in pendingConnectionDetails"
-          :key="detail.label"
-          class="kv"
-          :class="{ monospace: detail.monospace }"
-        >
-          <span class="kv-label">{{ detail.label }}</span>
-          <span class="kv-value">{{ detail.value }}</span>
-        </div>
-      </div>
-      <template #actions>
-        <button
-          type="button"
-          class="secondary"
-          data-testid="account-connect-reject"
-          :disabled="connectApprovalLoading"
-          @click="rejectPendingConnection"
-        >
-          {{ t("Reject") }}
-        </button>
-        <button
-          type="button"
-          :disabled="connectApprovalLoading"
-          @click="approvePendingConnection"
-        >
-          {{
-            connectApprovalLoading ? t("Approving…") : t("Approve connection")
-          }}
-        </button>
-      </template>
-    </AppDialog>
-
-    <AppDialog
-      :open="Boolean(pendingConnectRequest)"
-      :eyebrow="t('IrohaConnect request')"
-      :title="t('Approve signing request?')"
-      :description="
-        t(
-          'Review the exact request before allowing the connected app to use this wallet.',
-        )
-      "
-      :busy="connectRequestLoading"
-      :show-close="false"
-      initial-focus-selector="[data-testid='account-connect-request-reject']"
-      @close="rejectPendingConnectRequest"
-    >
-      <div v-if="pendingConnectRequest" class="connect-modal-grid">
-        <div class="kv">
-          <span class="kv-label">{{ t("Request type") }}</span>
-          <span class="kv-value">{{ pendingConnectRequest.label }}</span>
-        </div>
-        <div class="kv">
-          <span class="kv-label">{{ t("Payload bytes") }}</span>
-          <span class="kv-value">{{ pendingConnectRequest.byteLength }}</span>
-        </div>
-        <div v-if="pendingConnectRequest.domainTag" class="kv monospace">
-          <span class="kv-label">{{ t("Domain") }}</span>
-          <span class="kv-value">{{ pendingConnectRequest.domainTag }}</span>
-        </div>
-        <div class="kv monospace">
-          <span class="kv-label">{{ t("Signing payload preview") }}</span>
-          <span class="kv-value">{{ pendingConnectRequest.preview }}</span>
-        </div>
-      </div>
-      <p v-if="connectRequestError" class="helper error">
-        {{ connectRequestError }}
-      </p>
-      <template #actions>
-        <button
-          type="button"
-          class="secondary"
-          data-testid="account-connect-request-reject"
-          :disabled="connectRequestLoading"
-          @click="rejectPendingConnectRequest"
-        >
-          {{ t("Reject") }}
-        </button>
-        <button
-          type="button"
-          :disabled="connectRequestLoading"
-          @click="approvePendingConnectRequest"
-        >
-          {{ connectRequestLoading ? t("Approving…") : t("Approve request") }}
-        </button>
-      </template>
-    </AppDialog>
+        <template #actions>
+          <button
+            type="button"
+            class="secondary"
+            data-testid="account-connect-request-reject"
+            :disabled="connectRequestLoading"
+            @click="rejectPendingConnectRequest"
+          >
+            {{ t("Reject") }}
+          </button>
+          <button
+            type="button"
+            :disabled="connectRequestLoading"
+            @click="approvePendingConnectRequest"
+          >
+            {{ connectRequestLoading ? t("Approving…") : t("Approve request") }}
+          </button>
+        </template>
+      </AppDialog>
+    </template>
   </div>
-  <input
-    ref="backupFileInput"
-    type="file"
-    accept=".json,application/json"
-    style="display: none"
-    :aria-label="t('Import backup JSON')"
-    @change="handleBackupFileSelection"
+  <EncryptedBackupDialog
+    :open="showEncryptedImport"
+    mode="restore"
+    :network-id="connectionForm.networkId"
+    :network-prefix="connectionForm.networkPrefix"
+    @close="showEncryptedImport = false"
+    @prepared="acceptEncryptedPreview"
   />
 </template>
 
@@ -747,6 +512,8 @@ import {
 } from "vue";
 import { useRouter } from "vue-router";
 import AppDialog from "@/components/ui/AppDialog.vue";
+import RecoveryBackupStep from "@/components/RecoveryBackupStep.vue";
+import EncryptedBackupDialog from "@/components/EncryptedBackupDialog.vue";
 import SegmentedControl from "@/components/ui/SegmentedControl.vue";
 import StatusBadge from "@/components/ui/StatusBadge.vue";
 import TechnicalDisclosure from "@/components/ui/TechnicalDisclosure.vue";
@@ -759,30 +526,21 @@ import {
   approveIrohaConnectSession,
   closeIrohaConnectSession,
   copyTextToClipboard,
-  deriveAccountAddress,
-  exportConfidentialWalletBackup,
-  generateKeyPair,
-  getSigningAlgorithms,
-  importConfidentialWalletBackup,
+  deriveAccountFromRecoveryPhrase,
+  getWalletSigningAlgorithms,
   inspectEndpoint,
-  isSecureVaultAvailable,
   prepareIrohaConnectSession,
   processIrohaConnectFrame,
   rejectIrohaConnectRequest,
   resetIrohaConnectBoundary,
   setIrohaConnectContext,
-  storeAccountSecret,
+  storeAccountFromRecoveryPhrase,
 } from "@/services/iroha";
 import {
   generateMnemonicWords,
-  mnemonicToPrivateKeyHex,
   normalizeMnemonicPhrase,
 } from "@/utils/mnemonic";
-import {
-  buildWalletBackupPayload,
-  parseWalletBackupPayload,
-  type ConfidentialWalletBackupMetadata,
-} from "@/utils/walletBackup";
+import type { AccountAddressView, SigningAlgorithmOption } from "@/types/iroha";
 import {
   DEFAULT_SIGNING_ALGORITHM,
   signingAlgorithmLabel,
@@ -808,8 +566,23 @@ import {
 const session = useSessionStore();
 const endpointStore = useEndpointStore();
 const router = useRouter();
-const { t } = useAppI18n();
+const { t, n } = useAppI18n();
+const stepNumberOptions: Intl.NumberFormatOptions = {
+  minimumIntegerDigits: 2,
+  useGrouping: false,
+};
 const DEFAULT_DOMAIN_LABEL = "default";
+// Transport-level failures (timeouts, refused or unresolvable connections) as
+// they surface from the preload Torii client. Endpoint answers that do not
+// match this wallet stay signing-capability errors.
+const NETWORK_UNREACHABLE_ERROR =
+  /\b(?:timed? ?out|aborted|fetch failed|failed to fetch|network ?error|socket hang up|socket disconnected|ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENETDOWN|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_[A-Z_]+|ERR_NETWORK_CHANGED|ERR_TIMED_OUT)\b/i;
+const isNetworkUnreachableError = (error: unknown) =>
+  NETWORK_UNREACHABLE_ERROR.test(
+    error instanceof Error
+      ? `${error.name} ${error.message}`
+      : String(error ?? ""),
+  );
 const getAccountLabel = (account: (typeof session.accounts)[number]) =>
   getAccountDisplayLabel(
     account,
@@ -820,26 +593,27 @@ const getAccountLabel = (account: (typeof session.accounts)[number]) =>
 const connectionForm = reactive({
   toriiUrl: session.connection.toriiUrl,
   chainId: session.connection.chainId,
+  networkId: session.connection.networkId,
   networkPrefix: session.connection.networkPrefix,
 });
-const signingAlgorithmOptions = ref([
-  {
-    id: DEFAULT_SIGNING_ALGORITHM,
-    label: signingAlgorithmLabel(DEFAULT_SIGNING_ALGORITHM),
-    isDefault: true,
-  },
-]);
+const signingAlgorithmOptions = ref<SigningAlgorithmOption[]>([]);
+const signingAlgorithmsLoading = ref(true);
+const signingAlgorithmLoadError = ref("");
+const signingAlgorithmLoadUnreachable = ref(false);
+let signingAlgorithmRequest = 0;
 const selectedSigningAlgorithm = ref(DEFAULT_SIGNING_ALGORITHM);
 const activeNetworkPreset = computed(() =>
   CHAIN_PRESETS.find(
     (preset) =>
       preset.connection.toriiUrl === session.connection.toriiUrl &&
-      preset.connection.chainId === session.connection.chainId &&
+      preset.connection.networkId === session.connection.networkId &&
       preset.connection.networkPrefix === session.connection.networkPrefix,
   ),
 );
-const activeNetworkLabel = computed(
-  () => activeNetworkPreset.value?.label ?? t("Custom endpoint"),
+const activeNetworkLabel = computed(() =>
+  activeNetworkPreset.value
+    ? t(activeNetworkPreset.value.label)
+    : t("Custom endpoint"),
 );
 
 const findSigningAlgorithmOption = (algorithm: string) =>
@@ -849,9 +623,7 @@ const signingAlgorithmsUnavailable = computed(
 );
 const signingAlgorithmCapabilityError = computed(() =>
   signingAlgorithmsUnavailable.value
-    ? t(
-        "This endpoint does not advertise any signing algorithms supported by this app.",
-      )
+    ? t("No supported wallet signing algorithm is available.")
     : "",
 );
 const selectedSigningAlgorithmLabel = computed(() =>
@@ -866,30 +638,60 @@ const assertSigningAlgorithmAvailable = (algorithm: string) => {
     throw new Error(signingAlgorithmCapabilityError.value);
   }
   if (!findSigningAlgorithmOption(algorithm)) {
-    throw new Error(
-      t("Select a signing algorithm supported by this endpoint."),
-    );
+    throw new Error(t("Select a signing algorithm supported by this wallet."));
   }
 };
 const generatedSigningAlgorithmLabel = computed(() =>
-  generatedKeys.value
-    ? signingAlgorithmLabel(generatedKeys.value.signingAlgorithm)
+  generatedIdentity.value
+    ? signingAlgorithmLabel(generatedIdentity.value.signingAlgorithm)
     : selectedSigningAlgorithmLabel.value,
 );
 
 const loadSigningAlgorithmOptions = async () => {
+  const request = ++signingAlgorithmRequest;
+  const context = {
+    toriiUrl: connectionForm.toriiUrl,
+    networkId: connectionForm.networkId,
+    networkPrefix: connectionForm.networkPrefix,
+  };
+  signingAlgorithmsLoading.value = true;
+  signingAlgorithmOptions.value = [];
+  signingAlgorithmLoadError.value = "";
+  signingAlgorithmLoadUnreachable.value = false;
   try {
-    const options = await getSigningAlgorithms(connectionForm.toriiUrl);
+    const options = await getWalletSigningAlgorithms(context);
+    if (
+      request !== signingAlgorithmRequest ||
+      context.toriiUrl !== connectionForm.toriiUrl ||
+      context.networkId !== connectionForm.networkId ||
+      context.networkPrefix !== connectionForm.networkPrefix
+    )
+      return;
     signingAlgorithmOptions.value = options;
   } catch (error) {
-    console.warn("Failed to load signing algorithm capabilities", error);
+    if (request !== signingAlgorithmRequest) return;
+    signingAlgorithmOptions.value = [];
+    signingAlgorithmLoadError.value = toUserFacingErrorMessage(
+      error,
+      String(error),
+    );
+    signingAlgorithmLoadUnreachable.value = isNetworkUnreachableError(error);
+  } finally {
+    if (request === signingAlgorithmRequest)
+      signingAlgorithmsLoading.value = false;
   }
-  if (!findSigningAlgorithmOption(selectedSigningAlgorithm.value)) {
+  if (
+    !generatedIdentity.value ||
+    !findSigningAlgorithmOption(selectedSigningAlgorithm.value)
+  ) {
     selectedSigningAlgorithm.value =
       signingAlgorithmOptions.value.find((option) => option.isDefault)?.id ??
-      signingAlgorithmOptions.value[0]?.id ??
       "";
   }
+};
+
+const retrySigningAlgorithms = () => {
+  void loadSigningAlgorithmOptions();
 };
 
 watch(
@@ -898,6 +700,7 @@ watch(
     const nextConnection = {
       toriiUrl: value.toriiUrl || DEFAULT_CHAIN_PRESET.connection.toriiUrl,
       chainId: value.chainId || DEFAULT_CHAIN_PRESET.connection.chainId,
+      networkId: value.networkId || DEFAULT_CHAIN_PRESET.connection.networkId,
       networkPrefix:
         value.networkPrefix ?? DEFAULT_CHAIN_PRESET.connection.networkPrefix,
       assetDefinitionId:
@@ -906,13 +709,18 @@ watch(
     };
     connectionForm.toriiUrl = nextConnection.toriiUrl;
     connectionForm.chainId = nextConnection.chainId;
+    connectionForm.networkId = nextConnection.networkId;
     connectionForm.networkPrefix = nextConnection.networkPrefix;
   },
   { deep: true, immediate: true },
 );
 
 watch(
-  () => connectionForm.toriiUrl,
+  () => [
+    connectionForm.toriiUrl,
+    connectionForm.networkId,
+    connectionForm.networkPrefix,
+  ],
   () => {
     void loadSigningAlgorithmOptions();
   },
@@ -924,12 +732,20 @@ const domainInput = ref(session.activeAccount?.domain || DEFAULT_DOMAIN_LABEL);
 const wordCount = ref<12 | 24>(24);
 const mnemonicWords = ref<string[]>([]);
 const recoveryMnemonic = ref("");
-const backupFileInput = ref<HTMLInputElement | null>(null);
-const generatedKeys = ref<{
-  privateKeyHex: string;
-  publicKeyHex: string;
-  signingAlgorithm: string;
-} | null>(null);
+const showEncryptedImport = ref(false);
+const pendingImportToken = ref("");
+const savingIdentity = ref(false);
+let setupGeneration = 0;
+const setupContextKey = () =>
+  JSON.stringify([
+    session.activeAccountId,
+    session.connection.toriiUrl,
+    session.connection.chainId,
+    session.connection.networkId,
+    session.connection.networkPrefix,
+    session.connection.assetDefinitionId,
+  ]);
+const generatedIdentity = ref<AccountAddressView | null>(null);
 const restorePhraseInput = ref("");
 const backupConfirmed = ref(false);
 const showRestorePanel = ref(false);
@@ -941,56 +757,22 @@ const generateError = ref("");
 const restoreError = ref("");
 const onboardingError = ref("");
 const onboardingStatus = ref("");
-const backupCopyMessage = ref("");
-const backupCopyError = ref("");
-const pendingConfidentialWalletBackup =
-  ref<ConfidentialWalletBackupMetadata | null>(null);
 const hasSavedAccounts = computed(() => session.accounts.length > 0);
 const isFirstLaunch = computed(() => !hasSavedAccounts.value);
 const isRestoreMode = computed(() => accountFlowMode.value === "restore");
 const accountFlowOptions = computed(() => [
   { value: "generate", label: t("Create wallet") },
-  { value: "restore", label: t("Restore from recovery phrase") },
+  { value: "restore", label: t("Restore wallet") },
 ]);
-const accountSetupHelperText = computed(() =>
-  isRestoreMode.value
-    ? t("Restore your wallet from a recovery phrase and save it locally.")
-    : t(
-        "Generate your account keys, store a recovery phrase, and save the wallet locally.",
-      ),
-);
-const identityStageTitle = computed(() =>
-  isRestoreMode.value
-    ? t("Restore from recovery phrase")
-    : t("Generate recovery phrase"),
-);
-const identityStageHelperText = computed(() =>
-  isRestoreMode.value
-    ? t(
-        "Paste a 12- or 24-word recovery phrase to derive the same wallet keys locally.",
-      )
-    : "",
-);
-const finalizeIdentityLabel = computed(() =>
-  isRestoreMode.value ? t("Restore wallet") : t("Save identity"),
+// "Add another wallet" reuses the first-launch wizard unchanged.
+const showSetupWizard = computed(
+  () => isFirstLaunch.value || savedWorkspaceMode.value === "add",
 );
 const normalizedDomain = computed(
   () => domainInput.value.trim() || DEFAULT_DOMAIN_LABEL,
 );
 const generatedAccountSummary = computed(() => {
-  if (!generatedKeys.value) {
-    return null;
-  }
-  try {
-    return deriveAccountAddress({
-      domain: normalizedDomain.value,
-      publicKeyHex: generatedKeys.value.publicKeyHex,
-      networkPrefix: session.connection.networkPrefix,
-      signingAlgorithm: generatedKeys.value.signingAlgorithm,
-    });
-  } catch (_error) {
-    return null;
-  }
+  return generatedIdentity.value;
 });
 const generatedAccountId = computed(
   () => generatedAccountSummary.value?.accountId ?? "",
@@ -1002,7 +784,7 @@ const generatedVisibleAccountId = computed(() =>
   ),
 );
 const onboardingStage = computed<"identity" | "backup" | "register">(() => {
-  if (!generatedKeys.value) {
+  if (!generatedIdentity.value) {
     return "identity";
   }
   if (!backupConfirmed.value) {
@@ -1010,55 +792,33 @@ const onboardingStage = computed<"identity" | "backup" | "register">(() => {
   }
   return "register";
 });
-const recoveryStepLabel = computed(() =>
-  isRestoreMode.value
-    ? t("Recovery phrase confirmed")
-    : t("Recovery phrase saved"),
-);
 const onboardingSteps = computed(() => [
   {
-    step: "01",
-    label: identityStageTitle.value,
-    done: Boolean(generatedKeys.value),
+    step: n(1, stepNumberOptions),
+    label: t("Create wallet"),
+    done: Boolean(generatedIdentity.value),
     current: onboardingStage.value === "identity",
   },
   {
-    step: "02",
-    label: recoveryStepLabel.value,
+    step: n(2, stepNumberOptions),
+    label: t("Back up"),
     done: backupConfirmed.value,
-    current: onboardingStage.value === "backup",
-  },
-  {
-    step: "03",
-    label: finalizeIdentityLabel.value,
-    done: Boolean(onboardingStatus.value || session.hasAccount),
-    current: onboardingStage.value === "register",
+    current: onboardingStage.value !== "identity",
   },
 ]);
-const showBackupPanel = computed(
-  () => mnemonicWords.value.length > 0 && !isRestoreMode.value,
-);
-const copyableRecoveryPhrase = computed(() =>
-  normalizeMnemonicPhrase(
-    mnemonicWords.value.join(" ") || recoveryMnemonic.value,
-  ),
-);
-const hasPendingSetupState = computed(() =>
-  Boolean(
-    generatedKeys.value ||
-      mnemonicWords.value.length ||
-      restorePhraseInput.value.trim() ||
-      showRestorePanel.value,
-  ),
-);
 
 const startNewRegistration = () => {
+  setupGeneration += 1;
+  savingIdentity.value = false;
+  window.iroha.cancelBackupOperation();
+  pendingImportToken.value = "";
+  showEncryptedImport.value = false;
   aliasInput.value = "";
   domainInput.value = DEFAULT_DOMAIN_LABEL;
   wordCount.value = 24;
   mnemonicWords.value = [];
   recoveryMnemonic.value = "";
-  generatedKeys.value = null;
+  generatedIdentity.value = null;
   selectedSigningAlgorithm.value =
     signingAlgorithmOptions.value.find((option) => option.isDefault)?.id ??
     signingAlgorithmOptions.value[0]?.id ??
@@ -1073,13 +833,10 @@ const startNewRegistration = () => {
   restoreError.value = "";
   onboardingStatus.value = "";
   onboardingError.value = "";
-  backupCopyMessage.value = "";
-  backupCopyError.value = "";
-  pendingConfidentialWalletBackup.value = null;
 };
 
+// Entering either workspace mode resets the wizard (see the watch below).
 const openNewWalletSetup = () => {
-  startNewRegistration();
   savedWorkspaceMode.value = "add";
 };
 
@@ -1104,7 +861,6 @@ const applyBackupMetadata = (payload: {
   displayName?: string;
   domain?: string;
   signingAlgorithm?: string;
-  confidentialWallet?: ConfidentialWalletBackupMetadata;
 }) => {
   if (typeof payload.displayName === "string") {
     aliasInput.value = payload.displayName;
@@ -1115,16 +871,29 @@ const applyBackupMetadata = (payload: {
   if (typeof payload.signingAlgorithm === "string") {
     selectedSigningAlgorithm.value = payload.signingAlgorithm;
   }
-  pendingConfidentialWalletBackup.value = payload.confidentialWallet ?? null;
 };
 
 const openBackupImportPicker = () => {
   restoreError.value = "";
-  if (!backupFileInput.value) {
-    return;
-  }
-  backupFileInput.value.value = "";
-  backupFileInput.value.click();
+  showEncryptedImport.value = true;
+};
+const acceptEncryptedPreview = (
+  preview: Awaited<
+    ReturnType<typeof window.iroha.prepareEncryptedBackupImport>
+  >,
+) => {
+  pendingImportToken.value = preview.importToken;
+  generatedIdentity.value = preview.identity;
+  recoveryMnemonic.value = "";
+  mnemonicWords.value = [];
+  restorePhraseInput.value = "";
+  accountFlowMode.value = "restore";
+  showRestorePanel.value = false;
+  backupConfirmed.value = true;
+  applyBackupMetadata({
+    ...preview,
+    signingAlgorithm: preview.identity.signingAlgorithm,
+  });
 };
 
 const setActiveAccount = async (accountId: string) => {
@@ -1150,21 +919,16 @@ watch(
   { deep: true },
 );
 
-const deriveKeysFromRecoveryPhrase = async (
+const deriveIdentityFromRecoveryPhrase = (
   mnemonic: string,
   signingAlgorithm: string,
 ) => {
   assertSigningAlgorithmAvailable(signingAlgorithm);
-  const seedHex = mnemonicToPrivateKeyHex(mnemonic);
-  const pair = await generateKeyPair({
+  return deriveAccountFromRecoveryPhrase({
+    recoveryPhrase: mnemonic,
     signingAlgorithm,
-    seedHex,
+    networkPrefix: connectionForm.networkPrefix,
   });
-  return {
-    privateKeyHex: pair.privateKeyHex,
-    publicKeyHex: pair.publicKeyHex,
-    signingAlgorithm: pair.signingAlgorithm || signingAlgorithm,
-  };
 };
 
 const generateRecovery = async () => {
@@ -1172,8 +936,6 @@ const generateRecovery = async () => {
   restoreError.value = "";
   onboardingError.value = "";
   onboardingStatus.value = "";
-  backupCopyMessage.value = "";
-  backupCopyError.value = "";
   accountFlowMode.value = "generate";
   showRestorePanel.value = false;
   restorePhraseInput.value = "";
@@ -1183,7 +945,7 @@ const generateRecovery = async () => {
     mnemonicWords.value = words;
     const mnemonic = normalizeMnemonicPhrase(words.join(" "));
     recoveryMnemonic.value = mnemonic;
-    generatedKeys.value = await deriveKeysFromRecoveryPhrase(
+    generatedIdentity.value = deriveIdentityFromRecoveryPhrase(
       mnemonic,
       selectedSigningAlgorithm.value,
     );
@@ -1191,7 +953,7 @@ const generateRecovery = async () => {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     generateError.value = message;
-    generatedKeys.value = null;
+    generatedIdentity.value = null;
   } finally {
     generating.value = false;
   }
@@ -1214,7 +976,7 @@ const restoreFromPhrase = async (
   mnemonicWords.value = [];
   recoveryMnemonic.value = normalizedPhrase;
   selectedSigningAlgorithm.value = signingAlgorithm;
-  generatedKeys.value = await deriveKeysFromRecoveryPhrase(
+  generatedIdentity.value = deriveIdentityFromRecoveryPhrase(
     normalizedPhrase,
     signingAlgorithm,
   );
@@ -1229,8 +991,6 @@ const restoreRecovery = async () => {
   generateError.value = "";
   onboardingError.value = "";
   onboardingStatus.value = "";
-  backupCopyMessage.value = "";
-  backupCopyError.value = "";
   accountFlowMode.value = "restore";
 
   try {
@@ -1242,118 +1002,84 @@ const restoreRecovery = async () => {
       message === "Invalid recovery phrase"
         ? t("Invalid recovery phrase")
         : message;
-    generatedKeys.value = null;
+    generatedIdentity.value = null;
   } finally {
     restoring.value = false;
-  }
-};
-
-const handleBackupFileSelection = async (event: Event) => {
-  const input = event.target as HTMLInputElement | null;
-  const file = input?.files?.[0];
-  if (!file) {
-    return;
-  }
-
-  restoreError.value = "";
-  generateError.value = "";
-  onboardingError.value = "";
-  onboardingStatus.value = "";
-  backupCopyMessage.value = "";
-  backupCopyError.value = "";
-  accountFlowMode.value = "restore";
-
-  try {
-    restoring.value = true;
-    const payload = parseWalletBackupPayload(await file.text());
-    selectedSigningAlgorithm.value = payload.signingAlgorithm;
-    await restoreFromPhrase(payload.mnemonic, payload.signingAlgorithm);
-    applyBackupMetadata(payload);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    restoreError.value =
-      message === "Invalid recovery phrase"
-        ? t("Invalid recovery phrase")
-        : message;
-    generatedKeys.value = null;
-  } finally {
-    restoring.value = false;
-    if (input) {
-      input.value = "";
-    }
   }
 };
 
 const canSaveGenerated = computed(() => {
   return Boolean(
-    generatedKeys.value &&
+    generatedIdentity.value &&
       generatedAccountId.value &&
       backupConfirmed.value &&
       !signingAlgorithmsUnavailable.value &&
       connectionForm.toriiUrl &&
-      connectionForm.chainId,
+      connectionForm.networkId,
   );
 });
 
-const persistGeneratedIdentity = async (localOnly: boolean) => {
+const persistGeneratedIdentity = async (
+  localOnly: boolean,
+  isCurrent: () => boolean,
+) => {
   const accountSummary = generatedAccountSummary.value;
-  if (!generatedKeys.value || !accountSummary?.accountId) {
-    return;
+  if (!generatedIdentity.value || !accountSummary?.accountId) {
+    return false;
   }
-  const accountId = accountSummary.accountId;
-  const i105AccountId = accountSummary.i105AccountId || accountId;
-  const i105DefaultAccountId = accountSummary.i105DefaultAccountId || "";
-  const vaultAvailable = await isSecureVaultAvailable().catch(() => false);
-  if (!vaultAvailable) {
-    throw new Error(
-      t("Secure OS-backed key storage is unavailable on this device."),
-    );
-  }
-  await storeAccountSecret({
-    accountId,
-    privateKeyHex: generatedKeys.value.privateKeyHex,
-    signingAlgorithm: generatedKeys.value.signingAlgorithm,
-  });
-  if (pendingConfidentialWalletBackup.value && recoveryMnemonic.value) {
-    await importConfidentialWalletBackup({
-      toriiUrl: connectionForm.toriiUrl,
-      chainId: connectionForm.chainId,
-      networkPrefix: connectionForm.networkPrefix,
-      accountId,
-      mnemonic: recoveryMnemonic.value,
-      confidentialWallet: pendingConfidentialWalletBackup.value,
-    });
-  }
-  session.updateConnection({
-    toriiUrl: connectionForm.toriiUrl,
-    chainId: connectionForm.chainId,
-    networkPrefix: session.connection.networkPrefix,
+  const connection = {
+    ...connectionForm,
     assetDefinitionId: session.connection.assetDefinitionId,
-  });
+  };
+  const displayName = aliasInput.value.trim();
+  const domain = normalizedDomain.value;
+  const storedIdentity = pendingImportToken.value
+    ? (
+        await window.iroha.confirmEncryptedBackupImport({
+          importToken: pendingImportToken.value,
+          networkId: connectionForm.networkId,
+          networkPrefix: connectionForm.networkPrefix,
+        })
+      ).identity
+    : await storeAccountFromRecoveryPhrase({
+        recoveryPhrase: recoveryMnemonic.value,
+        signingAlgorithm: generatedIdentity.value.signingAlgorithm,
+        networkPrefix: connectionForm.networkPrefix,
+      });
+  // A confirmed vault write may finish after cancellation. It must not publish
+  // into a different setup, account, or network, or redirect a departed page.
+  if (!isCurrent()) return false;
+  if (
+    storedIdentity.accountId !== accountSummary.accountId ||
+    storedIdentity.publicKeyHex !== accountSummary.publicKeyHex ||
+    storedIdentity.signingAlgorithm !== accountSummary.signingAlgorithm
+  ) {
+    throw new Error("Stored account identity does not match the preview.");
+  }
+  session.updateConnection(connection);
   session.addAccount({
-    displayName: aliasInput.value.trim(),
-    domain: normalizedDomain.value,
-    accountId,
-    i105AccountId,
-    i105DefaultAccountId,
-    publicKeyHex: generatedKeys.value.publicKeyHex,
-    signingAlgorithm: generatedKeys.value.signingAlgorithm,
+    displayName,
+    domain,
+    accountId: storedIdentity.accountId,
+    publicKeyHex: storedIdentity.publicKeyHex,
+    signingAlgorithm: storedIdentity.signingAlgorithm,
     hasStoredSecret: true,
     localOnly,
   });
   session.persistState();
-  pendingConfidentialWalletBackup.value = null;
+  return true;
 };
 
 const saveGeneratedIdentity = async () => {
+  if (savingIdentity.value) return;
   onboardingError.value = "";
   onboardingStatus.value = "";
-  if (!generatedKeys.value) {
+  if (!generatedIdentity.value) {
     onboardingError.value = t("Generate a keypair first.");
     return;
   }
   try {
-    assertSigningAlgorithmAvailable(generatedKeys.value.signingAlgorithm);
+    assertSigningAlgorithmAvailable(generatedIdentity.value.signingAlgorithm);
   } catch (error) {
     onboardingError.value =
       error instanceof Error ? error.message : String(error);
@@ -1367,20 +1093,32 @@ const saveGeneratedIdentity = async () => {
     onboardingError.value = t("Confirm that you stored the recovery phrase.");
     return;
   }
-  if (!connectionForm.toriiUrl || !connectionForm.chainId) {
+  if (!connectionForm.toriiUrl || !connectionForm.networkId) {
     onboardingError.value = t(
       "Network connection is unavailable. Reload and try again.",
     );
     return;
   }
+  const generation = setupGeneration;
+  const context = setupContextKey();
+  const isCurrent = () =>
+    generation === setupGeneration && context === setupContextKey();
   try {
-    await persistGeneratedIdentity(true);
+    savingIdentity.value = true;
+    const published = await persistGeneratedIdentity(true, isCurrent);
+    if (!published || generation !== setupGeneration) return;
+    pendingImportToken.value = "";
   } catch (error) {
-    onboardingError.value = toUserFacingErrorMessage(
-      error,
-      t("Secure OS-backed key storage is unavailable on this device."),
+    if (!isCurrent()) return;
+    onboardingError.value = t(
+      toUserFacingErrorMessage(
+        error,
+        t("Secure OS-backed key storage is unavailable on this device."),
+      ),
     );
     return;
+  } finally {
+    if (generation === setupGeneration) savingIdentity.value = false;
   }
   onboardingStatus.value = isRestoreMode.value
     ? t("Wallet {accountId} restored locally.", {
@@ -1389,72 +1127,17 @@ const saveGeneratedIdentity = async () => {
     : t("Account {accountId} saved locally.", {
         accountId: generatedVisibleAccountId.value || generatedAccountId.value,
       });
+  recoveryMnemonic.value = "";
+  mnemonicWords.value = [];
+  restorePhraseInput.value = "";
   await router.push("/wallet");
 };
 
-const downloadBackup = async (target: "manual" | "icloud" | "google") => {
-  if (!recoveryMnemonic.value) {
-    return;
-  }
-  onboardingError.value = "";
-  let confidentialWallet: ConfidentialWalletBackupMetadata | undefined;
-  if (generatedAccountId.value) {
-    confidentialWallet = await exportConfidentialWalletBackup({
-      toriiUrl: session.connection.toriiUrl,
-      chainId: session.connection.chainId,
-      networkPrefix: session.connection.networkPrefix,
-      accountId: generatedAccountId.value,
-      mnemonic: recoveryMnemonic.value,
-    }).catch((error) => {
-      console.warn("Failed to export confidential wallet backup state", error);
-      return pendingConfidentialWalletBackup.value ?? undefined;
-    });
-  }
-  const payload = buildWalletBackupPayload({
-    mnemonic: recoveryMnemonic.value,
-    wordCount: wordCount.value,
-    target,
-    displayName: aliasInput.value.trim(),
-    domain: normalizedDomain.value,
-    signingAlgorithm:
-      generatedKeys.value?.signingAlgorithm ?? selectedSigningAlgorithm.value,
-    confidentialWallet,
-  });
-  const blob = new Blob([JSON.stringify(payload, null, 2)], {
-    type: "application/json",
-  });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  const filename =
-    target === "icloud"
-      ? "iroha-icloud-backup.json"
-      : target === "google"
-        ? "iroha-google-backup.json"
-        : "iroha-backup.json";
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(link.href);
-};
-
-const copyRecoveryPhrase = async () => {
-  const phrase = copyableRecoveryPhrase.value;
-  if (!phrase) {
-    backupCopyMessage.value = "";
-    backupCopyError.value = t("Nothing to copy yet.");
-    return;
-  }
-  try {
-    await copyTextToClipboard(phrase);
-    backupCopyError.value = "";
-    backupCopyMessage.value = t("Recovery phrase copied to clipboard.");
-  } catch (_error) {
-    backupCopyMessage.value = "";
-    backupCopyError.value = t(
-      "Clipboard access failed. Copy the phrase manually.",
-    );
-  }
+/** A verified written or encrypted backup completes setup: save right away. */
+const saveAfterVerifiedBackup = () => {
+  if (backupConfirmed.value) return;
+  backupConfirmed.value = true;
+  void saveGeneratedIdentity();
 };
 
 const connectApprovalGeneration = ref(0);
@@ -1475,6 +1158,7 @@ let scannedConnectApprovedAccountId = "";
 let scannedConnectNetworkContext: {
   toriiUrl: string;
   chainId: string;
+  networkId: string;
   networkPrefix: number;
 } | null = null;
 let scannedConnectContextKey = "";
@@ -1528,7 +1212,7 @@ const activeConnectAccountId = computed(
 const connectContextKey = computed(() =>
   JSON.stringify([
     session.connection.toriiUrl,
-    session.connection.chainId,
+    session.connection.networkId,
     session.connection.networkPrefix,
     session.activeAccountId,
   ]),
@@ -1554,8 +1238,8 @@ const pendingConnectionDetails = computed<IrohaConnectDetail[]>(() => {
     },
     { label: t("Session ID"), value: parsed.sid, monospace: true },
     {
-      label: t("Chain ID"),
-      value: displayOptional(parsed.chainId),
+      label: t("Network ID"),
+      value: displayOptional(parsed.networkId),
       monospace: true,
     },
     {
@@ -1693,7 +1377,7 @@ const approveOpenConnectFrame = async (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
   appPublicKeyHex: string,
-  requestedChainId: string,
+  requestedNetworkId: string,
   permissions: ConnectPermissions | null,
 ) => {
   const network = requireCurrentScannedConnection(socket);
@@ -1708,9 +1392,9 @@ const approveOpenConnectFrame = async (
     throw new Error("IrohaConnect relay sent a duplicate Open frame.");
   }
   scannedConnectOpenApprovalInFlight = true;
-  validateIrohaConnectNetworkClaim({ chainId: requestedChainId }, network, {
+  validateIrohaConnectNetworkClaim({ networkId: requestedNetworkId }, network, {
     label: "The IrohaConnect relay request",
-    requireChainId: true,
+    requireNetworkId: true,
   });
   const accountId = scannedConnectApprovedAccountId;
   if (!accountId) {
@@ -1720,13 +1404,14 @@ const approveOpenConnectFrame = async (
     context: {
       toriiUrl: network.toriiUrl,
       chainId: network.chainId,
+      networkId: network.networkId,
       networkPrefix: network.networkPrefix,
       accountId,
     },
     sid: parsed.sid,
     appPublicKeyHex,
     relayToken: parsed.relayToken,
-    requestedChainId,
+    requestedNetworkId,
     permissions,
   });
   requireCurrentScannedConnection(socket);
@@ -1843,7 +1528,7 @@ const handleScannedConnectMessage = async (
       socket,
       parsed,
       frame.control.appPublicKeyHex,
-      frame.control.constraints.chainId,
+      frame.control.constraints.networkId,
       frame.control.permissions,
     );
   } catch (error) {
@@ -1881,7 +1566,7 @@ const approveScannedConnectSession = async (parsed: ParsedIrohaConnectUri) => {
       parsed,
       session.connection,
       {
-        requireChainId: true,
+        requireNetworkId: true,
         requireNode: true,
       },
     );
@@ -1890,20 +1575,20 @@ const approveScannedConnectSession = async (parsed: ParsedIrohaConnectUri) => {
     if (!accountId) {
       throw new Error("Choose an active wallet before approving IrohaConnect.");
     }
-    const inspection = await inspectEndpoint(network);
+    const inspection = await inspectEndpoint({ ...network, accountId });
     if (!isCurrentApproval()) {
       return;
     }
     assertIrohaConnectEndpointCanPair(inspection);
     const validatedSession: ParsedIrohaConnectUri = {
       ...parsed,
-      chainId: network.chainId,
+      networkId: network.networkId,
       node: network.toriiUrl,
-      networkPrefix: network.networkPrefix,
     };
     setIrohaConnectContext({
       toriiUrl: network.toriiUrl,
       chainId: network.chainId,
+      networkId: network.networkId,
       networkPrefix: network.networkPrefix,
       accountId,
     });
@@ -2124,19 +1809,115 @@ watch(
   { flush: "sync" },
 );
 
+watch(
+  () => [
+    connectionForm.toriiUrl,
+    connectionForm.networkId,
+    connectionForm.networkPrefix,
+  ],
+  () => {
+    if (generatedIdentity.value || showEncryptedImport.value)
+      startNewRegistration();
+  },
+);
+watch(savedWorkspaceMode, () => {
+  startNewRegistration();
+});
+
 onBeforeUnmount(() => {
+  setupGeneration += 1;
+  signingAlgorithmRequest += 1;
+  window.iroha.cancelBackupOperation();
+  recoveryMnemonic.value = "";
+  mnemonicWords.value = [];
+  restorePhraseInput.value = "";
+  pendingImportToken.value = "";
   closeScannedConnectSocket();
 });
 </script>
 
 <style scoped>
+.focused-onboarding {
+  max-width: 740px;
+  margin-inline: auto;
+  display: grid;
+  gap: var(--space-5);
+}
+.setup-heading,
+.setup-stage {
+  display: grid;
+  gap: var(--space-4);
+}
+.setup-heading h2,
+.setup-stage p {
+  margin: 0;
+}
+.setup-stage label {
+  display: grid;
+  gap: var(--space-2);
+}
+.setup-progress {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-3);
+}
+.setup-progress li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+  border-bottom: 2px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+.setup-progress .current,
+.setup-progress .done {
+  color: var(--color-text);
+  border-color: var(--color-accent);
+}
+.setup-progress span {
+  font-size: 0.8rem;
+}
+.setup-cancel {
+  justify-self: start;
+}
+.setup-address {
+  overflow-wrap: anywhere;
+}
+.setup-network-problem {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-soft);
+}
+.setup-network-problem .actions {
+  margin: 0;
+}
+.setup-network-message {
+  font-weight: 700;
+}
+.setup-wallet-facts {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 0;
+}
+.setup-wallet-facts dt {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+.setup-wallet-facts dd {
+  margin: var(--space-1) 0 0;
+}
+
 .account-workspace-choice {
   grid-column: 1 / -1;
 }
 
 .account-wizard-intro,
 .wizard-stage.card,
-.account-primary.card,
 .account-saved {
   border-color: var(--frost-border);
   background: var(--frost-panel-raised);
@@ -2152,37 +1933,22 @@ onBeforeUnmount(() => {
 }
 
 .account-grid {
-  grid-template-columns: minmax(440px, 1.15fr) minmax(300px, 0.85fr);
-  grid-template-areas:
-    "primary saved"
-    "pairing saved";
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 24px 32px;
-}
-
-.account-primary {
-  grid-area: primary;
+  gap: 24px;
 }
 
 .account-saved {
-  grid-area: saved;
-  padding: var(--space-5);
-  border: 1px solid var(--frost-border);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--shadow-raised);
+  grid-column: 1;
 }
 
 .account-connect {
-  grid-area: pairing;
+  grid-column: 1;
 }
 
 .account-section {
   min-width: 0;
   padding: 4px 0;
-}
-
-.account-flow-choice {
-  margin-top: 18px;
 }
 
 .account-connect-content {
@@ -2200,15 +1966,6 @@ onBeforeUnmount(() => {
 
 .keygen-form label textarea {
   resize: vertical;
-}
-
-.backup-panel {
-  margin-top: 16px;
-  padding: 18px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: var(--color-surface-soft);
-  box-shadow: var(--shadow-inset);
 }
 
 .mnemonic-grid {
@@ -2239,11 +1996,6 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: center;
   font-size: 0.85rem;
-}
-
-.restore-panel textarea {
-  resize: vertical;
-  min-height: 112px;
 }
 
 .error {
@@ -2376,14 +2128,6 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1080px) {
-  .account-grid {
-    grid-template-columns: 1fr;
-    grid-template-areas:
-      "saved"
-      "primary"
-      "pairing";
-  }
-
   .keygen-form {
     grid-template-columns: 1fr;
   }
@@ -2404,10 +2148,6 @@ onBeforeUnmount(() => {
 
   .connect-modal-grid {
     grid-template-columns: 1fr;
-  }
-
-  .account-flow-choice {
-    width: 100%;
   }
 }
 </style>

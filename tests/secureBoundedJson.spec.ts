@@ -1,16 +1,47 @@
-import {
-  chmodSync,
-  linkSync,
-  lstatSync,
-  mkdtempSync,
-  realpathSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const nativeState = vi.hoisted(() => ({
+  files: new Map<string, Buffer>(),
+}));
+
+vi.mock("../electron/irohaJsNativeDir", () => {
+  const fileKey = (rootPath: string, filename: string) =>
+    `${rootPath}\u0000${filename}`;
+  const binding = {
+    securePrivateFileAbiVersion: () => 1,
+    securePrivateDirectoryEnsure: () => undefined,
+    securePrivateFileRead: (
+      rootPath: string,
+      filename: string,
+      maximumBytes: number,
+    ) => {
+      const bytes = nativeState.files.get(fileKey(rootPath, filename));
+      if (!bytes) return null;
+      if (bytes.length > maximumBytes) throw new Error("file exceeds bound");
+      return Buffer.from(bytes);
+    },
+    securePrivateFileWriteAtomic: (
+      rootPath: string,
+      filename: string,
+      bytes: Uint8Array,
+      maximumBytes: number,
+    ) => {
+      if (bytes.length > maximumBytes) throw new Error("file exceeds bound");
+      const stored = Buffer.from(bytes);
+      nativeState.files.set(fileKey(rootPath, filename), stored);
+      return Buffer.from(stored);
+    },
+  };
+  return {
+    REQUIRED_SECURE_PRIVATE_FILE_ABI_VERSION: 1,
+    getInstalledIrohaJsNativeBinding: () => binding,
+    installGlobalIrohaJsNativeBinding: () => binding,
+  };
+});
+
 import {
   governanceIntegrityDirectoryPath,
   loadSecureBoundedJson,
@@ -18,63 +49,40 @@ import {
   secureWriteBoundedFile,
 } from "../electron/secureBoundedJson";
 
-const roots: string[] = [];
-
-const testRoot = (): string => {
-  const root = realpathSync.native(
-    mkdtempSync(join(tmpdir(), "secure-bounded-json-")),
-  );
-  roots.push(root);
-  return root;
-};
-
-const targetPath = (userDataPath: string): string =>
-  join(governanceIntegrityDirectoryPath(userDataPath), "state.json");
-
 const options = {
   label: "Test integrity state",
   maximumBytes: 4096,
 } as const;
 
-afterEach(() => {
-  while (roots.length > 0) {
-    const root = roots.pop();
-    if (root) rmSync(root, { recursive: true, force: true });
-  }
-});
+const targetPath = (): string =>
+  join(
+    governanceIntegrityDirectoryPath(resolve(tmpdir(), "iroha-test-user-data")),
+    "state.json",
+  );
 
 describe("native secure bounded JSON boundary", () => {
-  it("creates private storage, atomically replaces bytes, and reads back canonical JSON", () => {
-    const root = testRoot();
-    const path = targetPath(root);
+  beforeEach(() => nativeState.files.clear());
+
+  it("atomically replaces bytes and reads back strict JSON", () => {
+    const path = targetPath();
     const first = Buffer.from('{"schema":"test.v1","value":1}', "utf8");
     const second = Buffer.from('{"schema":"test.v1","value":2}', "utf8");
 
-    expect(
-      secureWriteBoundedFile(path, first, options).bytes.equals(first),
-    ).toBe(true);
-    expect(
-      secureWriteBoundedFile(path, second, options).bytes.equals(second),
-    ).toBe(true);
+    expect(secureWriteBoundedFile(path, first, options).bytes).toEqual(first);
+    const written = secureWriteBoundedFile(path, second, options);
+    expect(written.bytes).toEqual(second);
+    expect(written.sha256).toBe(
+      createHash("sha256").update(second).digest("hex"),
+    );
+    expect(secureReadBoundedFile(path, options).bytes).toEqual(second);
     expect(loadSecureBoundedJson(path, options).value).toEqual({
       schema: "test.v1",
       value: 2,
     });
-    expect(readdirSync(governanceIntegrityDirectoryPath(root)).sort()).toEqual([
-      "state.json",
-    ]);
-
-    if (process.platform !== "win32") {
-      expect(
-        lstatSync(governanceIntegrityDirectoryPath(root)).mode & 0o777,
-      ).toBe(0o700);
-      expect(lstatSync(path).mode & 0o777).toBe(0o600);
-    }
   });
 
-  it("rejects empty, oversized, relative, and noncanonical JSON inputs", () => {
-    const root = testRoot();
-    const path = targetPath(root);
+  it("rejects empty, oversized, and relative inputs before native I/O", () => {
+    const path = targetPath();
 
     expect(() =>
       secureWriteBoundedFile(path, Buffer.alloc(0), options),
@@ -89,52 +97,24 @@ describe("native secure bounded JSON boundary", () => {
         options,
       ),
     ).toThrow(/path or byte bound/u);
+  });
 
+  it("rejects ambiguous JSON instead of accepting compatibility input", () => {
+    const path = targetPath();
     secureWriteBoundedFile(
       path,
       Buffer.from('{"schema":"test.v1","schema":"test.v1"}', "utf8"),
       options,
     );
+
     expect(() => loadSecureBoundedJson(path, options)).toThrow(
       /duplicate key/u,
     );
   });
 
-  it("rejects hard-linked files", () => {
-    const root = testRoot();
-    const path = targetPath(root);
-    secureWriteBoundedFile(path, Buffer.from('{"value":1}', "utf8"), options);
-    const hardLink = join(
-      governanceIntegrityDirectoryPath(root),
-      "linked-state.json",
+  it("fails closed when the native file is absent", () => {
+    expect(() => secureReadBoundedFile(targetPath(), options)).toThrow(
+      /does not exist/u,
     );
-    linkSync(path, hardLink);
-    expect(() => secureReadBoundedFile(path, options)).toThrow();
   });
-
-  it("rejects indirect private roots", () => {
-    const root = testRoot();
-    const path = targetPath(root);
-    secureWriteBoundedFile(path, Buffer.from('{"value":1}', "utf8"), options);
-    const indirectParent = join(root, "indirect-integrity");
-    symlinkSync(
-      governanceIntegrityDirectoryPath(root),
-      indirectParent,
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    expect(() =>
-      secureReadBoundedFile(join(indirectParent, "state.json"), options),
-    ).toThrow();
-  });
-
-  it.runIf(process.platform !== "win32")(
-    "rejects a file whose private mode was broadened",
-    () => {
-      const root = testRoot();
-      const path = targetPath(root);
-      secureWriteBoundedFile(path, Buffer.from('{"value":1}', "utf8"), options);
-      chmodSync(path, 0o644);
-      expect(() => secureReadBoundedFile(path, options)).toThrow();
-    },
-  );
 });

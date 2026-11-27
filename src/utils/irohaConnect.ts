@@ -7,6 +7,7 @@ import type {
   EndpointNetworkContext,
 } from "@/types/endpointInspection";
 import { normalizeEndpointUrl } from "@/utils/endpoint";
+import { NetworkId } from "@iroha/iroha-js/browser";
 
 export type IrohaConnectRole = "app" | "wallet";
 
@@ -15,9 +16,10 @@ export interface ParsedIrohaConnectUri {
   canonicalUri: string;
   launchUri: string;
   sid: string;
-  chainId: string | null;
+  networkId: string;
+  appPublicKeyBase64Url: string;
+  nonceBase64Url: string;
   node: string | null;
-  networkPrefix: number | null;
   role: IrohaConnectRole;
   token: string | null;
   relayToken: string | null;
@@ -26,8 +28,7 @@ export interface ParsedIrohaConnectUri {
 
 export interface IrohaConnectNetworkClaim {
   node?: string | null;
-  chainId?: string | null;
-  networkPrefix?: unknown;
+  networkId?: string | null;
 }
 
 export interface IrohaConnectApprovalRequestInput {
@@ -45,6 +46,19 @@ const CONNECT_PROTOCOLS = new Set(["iroha:", "irohaconnect:"]);
 const CONNECT_HOST = "connect";
 const CONNECT_LAUNCH_PROTOCOL = "irohaconnect:";
 const CONNECT_FIXED_KEY_LENGTH = 32;
+const CONNECT_NONCE_LENGTH = 16;
+const CONNECT_URI_FIELDS = new Set([
+  "sid",
+  "network_id",
+  "app_pk",
+  "nonce",
+  "node",
+  "v",
+  "role",
+  "token",
+  "relay",
+]);
+const CONNECT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 
 const decodeSidBytes = (sid: string | Uint8Array) => {
   if (sid instanceof Uint8Array) {
@@ -82,33 +96,23 @@ const normalizeRole = (value: string | null): IrohaConnectRole => {
   throw new Error("IrohaConnect URI role must be app or wallet.");
 };
 
-const normalizeIrohaConnectNetworkPrefix = (
-  value: unknown,
-  label: string,
-): number => {
-  const normalized =
-    typeof value === "string" && /^(?:0|[1-9]\d*)$/u.test(value.trim())
-      ? Number(value.trim())
-      : value;
-  if (
-    typeof normalized !== "number" ||
-    !Number.isInteger(normalized) ||
-    normalized < 0 ||
-    normalized > 0x3fff
-  ) {
-    throw new Error(`${label} must be an integer between 0 and 16383.`);
+const decodeBase64Url = (value: string, label: string, byteLength: number) => {
+  if (!/^[A-Za-z0-9_-]+$/u.test(value) || value.includes("=")) {
+    throw new Error(`${label} must be canonical unpadded base64url.`);
   }
-  return normalized;
-};
-
-const optionalIrohaConnectNetworkPrefix = (url: URL): number | null => {
-  if (!url.searchParams.has("network_prefix")) {
-    return null;
-  }
-  return normalizeIrohaConnectNetworkPrefix(
-    url.searchParams.get("network_prefix"),
-    "IrohaConnect URI network_prefix",
+  const remainder = value.length % 4;
+  const bytes = Uint8Array.from(
+    atob(
+      `${value.replace(/-/gu, "+").replace(/_/gu, "/")}${"=".repeat(
+        (4 - remainder) % 4,
+      )}`,
+    ),
+    (character) => character.charCodeAt(0),
   );
+  if (bytes.length !== byteLength) {
+    throw new Error(`${label} must decode to ${byteLength} bytes.`);
+  }
+  return bytes;
 };
 
 const normalizeEndpointOrigin = (value: string, label: string): string => {
@@ -128,32 +132,30 @@ export const validateIrohaConnectNetworkClaim = (
   active: EndpointNetworkContext,
   options: {
     label?: string;
-    requireChainId?: boolean;
+    requireNetworkId?: boolean;
     requireNode?: boolean;
   } = {},
 ): EndpointNetworkContext => {
   const label = options.label?.trim() || "IrohaConnect pairing QR";
   const activeChainId = String(active.chainId ?? "").trim();
-  if (!activeChainId) {
-    throw new Error("The active wallet connection is missing its chain ID.");
-  }
-  const activeNetworkPrefix = normalizeIrohaConnectNetworkPrefix(
-    active.networkPrefix,
-    "Active wallet network prefix",
-  );
+  const activeNetworkId = NetworkId.parse(active.networkId).literal;
+  const activeNetworkPrefix = active.networkPrefix;
   const activeToriiUrl = normalizeEndpointUrl(active.toriiUrl);
   const activeOrigin = normalizeEndpointOrigin(
     activeToriiUrl,
     "Active wallet endpoint",
   );
 
-  const claimedChainId = String(claim.chainId ?? "").trim();
-  if (options.requireChainId && !claimedChainId) {
-    throw new Error(`${label} is missing its chain ID.`);
+  const claimedNetworkId = String(claim.networkId ?? "").trim();
+  if (options.requireNetworkId && !claimedNetworkId) {
+    throw new Error(`${label} is missing its NetworkId.`);
   }
-  if (claimedChainId && claimedChainId !== activeChainId) {
+  if (
+    claimedNetworkId &&
+    NetworkId.parse(claimedNetworkId).literal !== activeNetworkId
+  ) {
     throw new Error(
-      `${label} targets a different chain than the active wallet.`,
+      `${label} targets a different NetworkId than the active wallet.`,
     );
   }
 
@@ -170,22 +172,10 @@ export const validateIrohaConnectNetworkClaim = (
     );
   }
 
-  if (
-    claim.networkPrefix !== undefined &&
-    claim.networkPrefix !== null &&
-    normalizeIrohaConnectNetworkPrefix(
-      claim.networkPrefix,
-      `${label} network prefix`,
-    ) !== activeNetworkPrefix
-  ) {
-    throw new Error(
-      `${label} targets a different network prefix than the active wallet.`,
-    );
-  }
-
   return {
     toriiUrl: activeToriiUrl,
     chainId: activeChainId,
+    networkId: activeNetworkId,
     networkPrefix: activeNetworkPrefix,
   };
 };
@@ -227,6 +217,51 @@ export const parseIrohaConnectUri = (input: string): ParsedIrohaConnectUri => {
   if (version !== "1") {
     throw new Error("IrohaConnect URI version must be v=1.");
   }
+  if (url.pathname || url.hash) {
+    throw new Error("IrohaConnect URI must not contain a path or fragment.");
+  }
+  const seen = new Set<string>();
+  for (const [key] of url.searchParams) {
+    if (!CONNECT_URI_FIELDS.has(key)) {
+      throw new Error(
+        `IrohaConnect URI contains unsupported parameter ${key}.`,
+      );
+    }
+    if (seen.has(key)) {
+      throw new Error(`IrohaConnect URI contains duplicate parameter ${key}.`);
+    }
+    seen.add(key);
+  }
+  for (const field of CONNECT_URI_FIELDS) {
+    if (!seen.has(field)) {
+      throw new Error(`IrohaConnect URI is missing ${field}.`);
+    }
+  }
+  const networkId = NetworkId.parse(
+    requireConnectParam(url, "network_id"),
+  ).literal;
+  const appPublicKeyBase64Url = requireConnectParam(url, "app_pk");
+  decodeBase64Url(
+    appPublicKeyBase64Url,
+    "IrohaConnect URI app_pk",
+    CONNECT_FIXED_KEY_LENGTH,
+  );
+  const nonceBase64Url = requireConnectParam(url, "nonce");
+  decodeBase64Url(
+    nonceBase64Url,
+    "IrohaConnect URI nonce",
+    CONNECT_NONCE_LENGTH,
+  );
+  const token = requireConnectParam(url, "token");
+  const relayToken = requireConnectParam(url, "relay");
+  if (
+    !CONNECT_TOKEN_PATTERN.test(token) ||
+    !CONNECT_TOKEN_PATTERN.test(relayToken)
+  ) {
+    throw new Error(
+      "IrohaConnect token and relay must be canonical 32-byte unpadded base64url values.",
+    );
+  }
   const canonical = new URL(url.toString());
   canonical.protocol = "iroha:";
   const launch = new URL(url.toString());
@@ -237,12 +272,13 @@ export const parseIrohaConnectUri = (input: string): ParsedIrohaConnectUri => {
     canonicalUri: canonical.toString(),
     launchUri: launch.toString(),
     sid,
-    chainId: url.searchParams.get("chain_id")?.trim() || null,
+    networkId,
+    appPublicKeyBase64Url,
+    nonceBase64Url,
     node: url.searchParams.get("node")?.trim() || null,
-    networkPrefix: optionalIrohaConnectNetworkPrefix(url),
     role,
-    token: url.searchParams.get("token")?.trim() || null,
-    relayToken: url.searchParams.get("relay")?.trim() || null,
+    token,
+    relayToken,
     version,
   };
 };

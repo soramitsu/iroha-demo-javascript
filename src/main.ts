@@ -5,7 +5,6 @@ import App from "./App.vue";
 import router from "./router";
 import { useSessionStore } from "./stores/session";
 import { useThemeStore } from "./stores/theme";
-import { useOfflineStore } from "./stores/offline";
 import { useSubscriptionStore } from "./stores/subscriptions";
 import { useLocaleStore } from "./stores/locale";
 import { useKaigiStore } from "./stores/kaigi";
@@ -17,30 +16,38 @@ app.use(pinia);
 
 const session = useSessionStore();
 const theme = useThemeStore();
-const offline = useOfflineStore();
 const subscriptions = useSubscriptionStore();
 const locale = useLocaleStore();
 const kaigi = useKaigiStore();
 
 const bootstrap = async () => {
-  await session.hydrate();
-  theme.hydrate();
-  offline.hydrate();
+  const sessionHydration = session.hydrate();
+  const localeHydration = locale.hydrate();
+  const themeHydration = theme.hydrate();
   subscriptions.hydrate();
-  locale.hydrate();
-  kaigi.hydrate();
+  await kaigi.hydrate();
+  await Promise.all([sessionHydration, localeHydration, themeHydration]);
 
   app.use(router);
 
+  let persistScheduled = false;
   watch(
     () => session.$state,
-    (state) => {
-      session.persistState(state);
+    () => {
+      if (persistScheduled) {
+        return;
+      }
+      persistScheduled = true;
+      queueMicrotask(() => {
+        persistScheduled = false;
+        session.persistState();
+      });
     },
-    { deep: true },
+    { deep: true, flush: "post" },
   );
 
   app.mount("#app");
+  void session.syncStoredSecrets();
 };
 
 void bootstrap();

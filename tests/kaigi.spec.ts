@@ -111,8 +111,8 @@ describe("Kaigi helpers", () => {
     ).toThrow("Kaigi packet kind must match the session description.");
   });
 
-  it("accepts a raw session description object when the expected kind is known", () => {
-    expect(
+  it("rejects raw session descriptions and schema-less fragments", () => {
+    expect(() =>
       parseKaigiSignalInput(
         JSON.stringify({
           type: "offer",
@@ -120,17 +120,8 @@ describe("Kaigi helpers", () => {
         }),
         "offer",
       ),
-    ).toEqual({
-      kind: "offer",
-      description: {
-        type: "offer",
-        sdp: "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-      },
-    });
-  });
-
-  it("accepts an sdp fragment without the outer envelope", () => {
-    expect(
+    ).toThrow();
+    expect(() =>
       parseKaigiSignalInput(
         [
           '"sdp": "v=0\\r\\na=ice-ufrag:test\\r\\nm=audio 9 UDP/TLS/RTP/SAVPF 111\\r\\n",',
@@ -139,30 +130,31 @@ describe("Kaigi helpers", () => {
         ].join("\n"),
         "offer",
       ),
-    ).toEqual({
-      kind: "offer",
-      roomId: "daily-standup",
-      participantName: "Bob",
-      description: {
-        type: "offer",
-        sdp: "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-      },
-    });
-  });
-
-  it("accepts plain sdp text when the caller already knows the signal kind", () => {
-    expect(
+    ).toThrow();
+    expect(() =>
       parseKaigiSignalInput(
         "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
         "answer",
       ),
-    ).toEqual({
-      kind: "answer",
-      description: {
-        type: "answer",
-        sdp: "v=0\r\na=ice-ufrag:test\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
-      },
+    ).toThrow();
+  });
+
+  it("rejects extra fields on the current manual packet schema", () => {
+    const packet = buildKaigiSignalEnvelope({
+      kind: "offer",
+      roomId: "sakura-room",
+      participantId: "alice",
+      participantName: "Alice",
+      description: { type: "offer", sdp: "v=0\r\n" },
+      createdAtMs: 1234,
     });
+
+    expect(() =>
+      parseKaigiSignalInput(
+        JSON.stringify({ ...packet, legacyInvite: "retired" }),
+        "offer",
+      ),
+    ).toThrow("current schema");
   });
 
   it("merges remote tracks even when the track event omits streams", () => {

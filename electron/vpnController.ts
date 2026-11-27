@@ -1,7 +1,7 @@
 import { access } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { execFile } from "node:child_process";
-import { join } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { VpnExitClass } from "../src/types/iroha";
 import { sanitizeErrorMessage } from "../src/utils/errorMessage";
@@ -63,8 +63,10 @@ type JsonControllerResponse = {
   message?: string;
 };
 
-const defaultControllerBinaryName = (platform: string) =>
-  platform === "win32" ? "sora-vpn-controller.exe" : "sora-vpn-controller";
+const supportsNativeVpnController = (platform: string) =>
+  platform === "darwin" || platform === "linux";
+
+const defaultControllerBinaryName = () => "sora-vpn-controller";
 
 const missingStatus = (
   platform: string,
@@ -88,7 +90,7 @@ const missingStatus = (
   message:
     platform === "darwin" || platform === "linux"
       ? "Bundled VPN controller is not installed. Build or package the platform controller first."
-      : "Bundled VPN controller is unavailable on this platform.",
+      : "Bundled VPN controller is unavailable on this platform; native tunnel control ships only on macOS and Linux.",
 });
 
 const normalizeNumber = (value: unknown) =>
@@ -109,18 +111,8 @@ export const getMacVpnProvisioningMessage = (input: {
   const adHocOrUnsigned =
     /Signature=adhoc/i.test(normalizedSignatureDetails) ||
     /TeamIdentifier=not set/i.test(normalizedSignatureDetails);
-  if (
-    (!normalizedEntitlements ||
-      !normalizedEntitlements.includes("com.apple.")) &&
-    adHocOrUnsigned
-  ) {
+  if (adHocOrUnsigned) {
     return "Bundled VPN helper is ad hoc-signed and cannot install the macOS VPN system extension. Rebuild the macOS helper app with Apple provisioning and the VPN capabilities enabled for its App ID.";
-  }
-  if (
-    !normalizedEntitlements ||
-    !normalizedEntitlements.includes("com.apple.")
-  ) {
-    return null;
   }
   return hasRequiredMacVpnEntitlements(normalizedEntitlements)
     ? null
@@ -159,10 +151,24 @@ const normalizeStatus = (
 });
 
 const resolveCandidatePaths = (platform: string, env: NodeJS.ProcessEnv) => {
+  if (!supportsNativeVpnController(platform)) {
+    return [];
+  }
   const explicit = env["SORANET_VPN_CONTROLLER"]?.trim();
-  const binaryName = defaultControllerBinaryName(platform);
+  const binaryName = defaultControllerBinaryName();
   const candidates = [];
   if (explicit) {
+    if (
+      platform === "darwin" &&
+      (!isAbsolute(explicit) ||
+        !resolve(explicit).endsWith(
+          `${sep}SoraVpnController.app${sep}Contents${sep}MacOS${sep}${binaryName}`,
+        ))
+    ) {
+      throw new Error(
+        "SORANET_VPN_CONTROLLER must point to the current SoraVpnController.app executable.",
+      );
+    }
     return [explicit];
   }
   const resourcesPath =
@@ -184,19 +190,9 @@ const resolveCandidatePaths = (platform: string, env: NodeJS.ProcessEnv) => {
           binaryName,
         ),
       );
-      candidates.push(
-        join(
-          resourcesPath,
-          "..",
-          "Helpers",
-          "SoraVpnController.bundle",
-          "Contents",
-          "MacOS",
-          binaryName,
-        ),
-      );
+    } else {
+      candidates.push(join(resourcesPath, "vpn", binaryName));
     }
-    candidates.push(join(resourcesPath, "vpn", binaryName));
   }
   if (platform === "darwin") {
     candidates.push(
@@ -211,22 +207,11 @@ const resolveCandidatePaths = (platform: string, env: NodeJS.ProcessEnv) => {
         binaryName,
       ),
     );
+  } else {
     candidates.push(
-      join(
-        process.cwd(),
-        "dist-native",
-        "vpn",
-        platform,
-        "SoraVpnController.bundle",
-        "Contents",
-        "MacOS",
-        binaryName,
-      ),
+      join(process.cwd(), "dist-native", "vpn", platform, binaryName),
     );
   }
-  candidates.push(
-    join(process.cwd(), "dist-native", "vpn", platform, binaryName),
-  );
   return candidates;
 };
 
@@ -257,6 +242,8 @@ export class BundledVpnController implements VpnLocalController {
 
   private controllerPath: string | null = null;
 
+  private provisioningError: string | null = null;
+
   constructor(options?: { platform?: string; env?: NodeJS.ProcessEnv }) {
     this.platform = options?.platform ?? process.platform;
     this.env = options?.env ?? process.env;
@@ -269,15 +256,15 @@ export class BundledVpnController implements VpnLocalController {
     if (!this.controllerPath) {
       return missingStatus(this.platform, null);
     }
-    const provisioningMessage = await this.validateMacProvisioning(
+    this.provisioningError = await this.validateMacProvisioning(
       this.controllerPath,
     );
-    if (provisioningMessage) {
+    if (this.provisioningError) {
       return {
         ...missingStatus(this.platform, this.controllerPath),
         controllerPath: this.controllerPath,
         repairRequired: true,
-        message: provisioningMessage,
+        message: this.provisioningError,
       };
     }
     try {
@@ -309,7 +296,8 @@ export class BundledVpnController implements VpnLocalController {
   ): Promise<VpnControllerStatus> {
     if (!(await this.ensureInstalled())) {
       throw new Error(
-        missingStatus(this.platform, this.controllerPath).message,
+        this.provisioningError ??
+          missingStatus(this.platform, this.controllerPath).message,
       );
     }
     return this.run("connect", input);
@@ -330,13 +318,17 @@ export class BundledVpnController implements VpnLocalController {
   }
 
   private async ensureInstalled() {
-    if (this.controllerPath) {
-      return true;
-    }
-    this.controllerPath = await firstExistingPath(
+    this.controllerPath ??= await firstExistingPath(
       resolveCandidatePaths(this.platform, this.env),
     );
-    return Boolean(this.controllerPath);
+    if (!this.controllerPath) {
+      this.provisioningError = null;
+      return false;
+    }
+    this.provisioningError = await this.validateMacProvisioning(
+      this.controllerPath,
+    );
+    return this.provisioningError === null;
   }
 
   private async validateMacProvisioning(controllerPath: string) {
@@ -361,14 +353,21 @@ export class BundledVpnController implements VpnLocalController {
         entitlements: `${entitlementStdout ?? ""}${entitlementStderr ?? ""}`,
         signatureDetails: `${signatureStdout ?? ""}${signatureStderr ?? ""}`,
       });
-    } catch {
-      return null;
+    } catch (error) {
+      return `Unable to verify the bundled macOS VPN helper provisioning: ${sanitizeErrorMessage(
+        error instanceof Error ? error.message : String(error),
+      )}`;
     }
   }
 
   private async run(command: ControllerCommand, payload?: unknown) {
     if (!(await this.ensureInstalled()) || !this.controllerPath) {
-      return missingStatus(this.platform, this.controllerPath);
+      return {
+        ...missingStatus(this.platform, this.controllerPath),
+        ...(this.provisioningError
+          ? { repairRequired: true, message: this.provisioningError }
+          : {}),
+      };
     }
     const args = [command, "--json"];
     if (payload !== undefined) {

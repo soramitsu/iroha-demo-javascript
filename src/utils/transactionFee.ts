@@ -11,208 +11,77 @@ type Translate = (
   params?: Record<string, string | number>,
 ) => string;
 
+/** Current bridge representation of one finalized Nexus fee receipt. */
 export type TransactionFeeLike = {
-  amount?: string | number | null;
-  quantity?: string | number | null;
-  assetId?: string | null;
-  asset_id?: string | null;
-  asset?: string | null;
-  feeAssetId?: string | null;
-  fee_asset_id?: string | null;
-  fee_amount?: string | number | null;
-  feeAmount?: string | number | null;
-  gas_asset_id?: string | null;
-  gasAssetId?: string | null;
-  source?: string | null;
-  estimated?: boolean | null;
-};
-
-type TransactionFeeContainer = TransactionFeeLike & {
-  fee?: TransactionFeeLike | string | number | null;
-  fees?: TransactionFeeLike | TransactionFeeLike[] | string | number | null;
-  tx_fee?: TransactionFeeLike | string | number | null;
-  txFee?: TransactionFeeLike | string | number | null;
-  transaction_fee?: TransactionFeeLike | string | number | null;
-  transactionFee?: TransactionFeeLike | string | number | null;
-  network_fee?: TransactionFeeLike | string | number | null;
-  networkFee?: TransactionFeeLike | string | number | null;
-  fee_amount?: string | number | null;
-  feeAmount?: string | number | null;
+  amount: string;
+  assetId: string;
 };
 
 const trim = (value: unknown) => String(value ?? "").trim();
+const CANONICAL_FEE_AMOUNT = /^(0|[1-9][0-9]*)(?:\.[0-9]+)?$/u;
 
 export const transactionFeeHintForEndpoint = (
   toriiUrl: unknown,
 ): TransactionFeeLike | null => {
   void toriiUrl;
-  // An endpoint URL is not evidence of its live fee schedule. Callers may use
-  // this helper as a fallback slot, but the amount must come from the Torii
-  // transaction/finality response rather than a wallet-side estimate.
   return null;
 };
 
-const readNestedFee = (
-  value: TransactionFeeLike | string | number | null | undefined,
-): TransactionFeeLike | null => {
-  if (value === undefined || value === null || value === "") {
-    return null;
-  }
-  if (typeof value === "string" || typeof value === "number") {
-    return { amount: value };
-  }
-  if (typeof value === "object" && !Array.isArray(value)) {
-    return value;
-  }
-  return null;
-};
-
-const readFeeCollection = (
-  value:
-    | TransactionFeeLike
-    | TransactionFeeLike[]
-    | string
-    | number
-    | null
-    | undefined,
-): TransactionFeeLike | null => {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const fee = readNestedFee(item);
-      if (fee) {
-        return fee;
-      }
-    }
-    return null;
-  }
-  return readNestedFee(value);
-};
-
-const readDirectTransactionFee = (
-  record: TransactionFeeContainer,
-): TransactionFeeLike | null =>
-  readNestedFee(record.fee) ??
-  readFeeCollection(record.fees) ??
-  readNestedFee(record.tx_fee) ??
-  readNestedFee(record.txFee) ??
-  readNestedFee(record.transaction_fee) ??
-  readNestedFee(record.transactionFee) ??
-  readNestedFee(record.network_fee) ??
-  readNestedFee(record.networkFee) ??
-  (trim(record.fee_amount ?? record.feeAmount)
-    ? {
-        amount: record.fee_amount ?? record.feeAmount,
-        assetId:
-          record.feeAssetId ??
-          record.fee_asset_id ??
-          record.gasAssetId ??
-          record.gas_asset_id,
-        source: record.source,
-        estimated: record.estimated,
-      }
-    : null) ??
-  (trim(
-    record.feeAssetId ??
-      record.fee_asset_id ??
-      record.gasAssetId ??
-      record.gas_asset_id,
-  )
-    ? {
-        assetId:
-          record.feeAssetId ??
-          record.fee_asset_id ??
-          record.gasAssetId ??
-          record.gas_asset_id,
-        source: record.source,
-        estimated: record.estimated,
-      }
-    : null);
-
-const FEE_CONTAINER_KEYS = [
-  "status",
-  "content",
-  "result",
-  "execution_result",
-  "executionResult",
-  "receipt",
-  "committed",
-  "transaction",
-] as const;
-
-const readTransactionFeeFromContainer = (
-  value: unknown,
-  seen: WeakSet<object>,
-): TransactionFeeLike | null => {
+const toCurrentFee = (value: unknown): TransactionFeeLike | null => {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
-  if (seen.has(value)) {
+  const record = value as Record<string, unknown>;
+  if (
+    Object.keys(record).length !== 2 ||
+    !Object.prototype.hasOwnProperty.call(record, "amount") ||
+    !Object.prototype.hasOwnProperty.call(record, "assetId") ||
+    typeof record.amount !== "string" ||
+    !CANONICAL_FEE_AMOUNT.test(record.amount) ||
+    typeof record.assetId !== "string" ||
+    record.assetId.length === 0 ||
+    record.assetId.trim() !== record.assetId
+  ) {
     return null;
   }
-  seen.add(value);
-
-  const record = value as TransactionFeeContainer & Record<string, unknown>;
-  const direct = readDirectTransactionFee(record);
-  if (direct) {
-    return direct;
-  }
-
-  for (const key of FEE_CONTAINER_KEYS) {
-    const fee = readTransactionFeeFromContainer(record[key], seen);
-    if (fee) {
-      return fee;
-    }
-  }
-  return null;
+  return { amount: record.amount, assetId: record.assetId };
 };
 
 export const readTransactionFee = (
   value: unknown,
 ): TransactionFeeLike | null => {
+  const direct = toCurrentFee(value);
+  if (direct) return direct;
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
   }
-  return readTransactionFeeFromContainer(value, new WeakSet());
+  const record = value as Record<string, unknown>;
+  return toCurrentFee(record.fee);
 };
 
-const formatFeeAsset = (fee: TransactionFeeLike): string => {
-  const assetId = trim(
-    fee.assetId ??
-      fee.asset_id ??
-      fee.feeAssetId ??
-      fee.fee_asset_id ??
-      fee.gasAssetId ??
-      fee.gas_asset_id ??
-      fee.asset,
-  );
-  if (!assetId) {
-    return "asset";
-  }
-  if (areAssetDefinitionIdsEquivalent(assetId, SORA_XOR_ASSET_DEFINITION_ID)) {
+const formatFeeAsset = (fee: TransactionFeeLike, t: Translate): string => {
+  if (
+    areAssetDefinitionIdsEquivalent(fee.assetId, SORA_XOR_ASSET_DEFINITION_ID)
+  ) {
     return "XOR";
   }
-  const symbol = deriveAssetSymbol(assetId, "");
-  return symbol || formatAssetDefinitionLabel(assetId, assetId);
+  const symbol = deriveAssetSymbol(fee.assetId, "");
+  return (
+    symbol || formatAssetDefinitionLabel(fee.assetId, fee.assetId) || t("asset")
+  );
 };
-
-const isEstimatedFee = (fee: TransactionFeeLike): boolean =>
-  Boolean(fee.estimated) || trim(fee.source).toLowerCase() === "estimated";
 
 export const formatTransactionFeeInline = (
   value: unknown,
   t: Translate,
 ): string => {
   const fee = readTransactionFee(value);
-  if (!fee) {
-    return t("Charged on-chain");
-  }
-  const amount = trim(
-    fee.amount ?? fee.quantity ?? fee.fee_amount ?? fee.feeAmount,
-  );
-  if (amount) {
-    return `${amount} ${formatFeeAsset(fee)}`;
-  }
-  return t("Charged on-chain");
+  return fee
+    ? t("{amount} {asset}", {
+        amount: String(fee.amount),
+        asset: formatFeeAsset(fee, t),
+      })
+    : t("Charged on-chain");
 };
 
 export const formatTransactionFee = (
@@ -224,19 +93,10 @@ export const formatTransactionFee = (
   if (!fee) {
     return t("Network fee: charged on-chain (amount unavailable).");
   }
-  const amount = trim(
-    fee.amount ?? fee.quantity ?? fee.fee_amount ?? fee.feeAmount,
-  );
-  const asset = formatFeeAsset(fee);
-  if (amount) {
-    return t(
-      isEstimatedFee(fee)
-        ? "Network fee: {amount} {asset} (estimated)."
-        : "Network fee: {amount} {asset}.",
-      { amount, asset },
-    );
-  }
-  return t("Network fee: charged on-chain ({asset}).", { asset });
+  return t("Network fee: {amount} {asset}.", {
+    amount: String(fee.amount),
+    asset: formatFeeAsset(fee, t),
+  });
 };
 
 export const appendTransactionFee = (

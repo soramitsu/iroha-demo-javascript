@@ -141,7 +141,6 @@ describe("subscription unsigned mutation drafts", () => {
         planId: PLAN_ID,
         plan: fixedPlan(),
         firstChargeMs: CHARGE_AT_MS,
-        ivmMaxCycles: "100000",
         networkPrefix: 369,
       },
       decodeFrom(createDecoded()),
@@ -173,7 +172,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: fixedPlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(redirectedInstructions),
@@ -192,7 +190,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: fixedPlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
@@ -209,7 +206,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: usagePlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
@@ -281,13 +277,31 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: usagePlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(decodedInstructions),
         inspect,
       ),
     ).not.toThrow();
+
+    expect(() =>
+      decodeSubscriptionCreateMutationDraft(
+        payload,
+        {
+          authority: SUBSCRIBER_ID,
+          subscriptionId: SUBSCRIPTION_ID,
+          planId: PLAN_ID,
+          plan: usagePlan(),
+          firstChargeMs: CHARGE_AT_MS,
+          networkPrefix: 369,
+        },
+        decodeFrom(decodedInstructions),
+        (action) => ({
+          ...inspect(action),
+          max_cycles: action === "billing-action" ? "100000" : "99999",
+        }),
+      ),
+    ).toThrow("max_cycles consistency");
 
     (
       decodedInstructions.dd as {
@@ -303,7 +317,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: usagePlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(decodedInstructions),
@@ -312,7 +325,7 @@ describe("subscription unsigned mutation drafts", () => {
     ).toThrow("destination");
   });
 
-  it("binds omitted charge times to the request window and triggers to the live IVM ceiling", () => {
+  it("binds omitted charge times to the request window and requires canonical trigger cycle ceilings", () => {
     expect(() =>
       decodeSubscriptionCreateMutationDraft(
         createDraft(),
@@ -326,7 +339,6 @@ describe("subscription unsigned mutation drafts", () => {
             responseReceivedAtMs: CHARGE_AT_MS + 10,
             clockSkewMs: 30_000,
           },
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
@@ -347,7 +359,6 @@ describe("subscription unsigned mutation drafts", () => {
             responseReceivedAtMs: CHARGE_AT_MS + 60_100,
             clockSkewMs: 1_000,
           },
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
@@ -364,11 +375,13 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: fixedPlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "99999",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
-        inspectBilling,
+        (encodedAction) => ({
+          ...inspectBilling(encodedAction),
+          max_cycles: "0100000",
+        }),
       ),
     ).toThrow("max_cycles");
   });
@@ -385,7 +398,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: fixedPlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
@@ -402,7 +414,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: fixedPlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         () => {
@@ -423,7 +434,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: fixedPlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
@@ -440,7 +450,6 @@ describe("subscription unsigned mutation drafts", () => {
           planId: PLAN_ID,
           plan: fixedPlan(),
           firstChargeMs: CHARGE_AT_MS,
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom(createDecoded()),
@@ -491,7 +500,6 @@ describe("subscription unsigned mutation drafts", () => {
         currentSubscription: current,
         currentPlan: fixedPlan(),
         chargeAtMs: CHARGE_AT_MS,
-        ivmMaxCycles: "100000",
         networkPrefix: 369,
       },
       decodeFrom({
@@ -531,7 +539,6 @@ describe("subscription unsigned mutation drafts", () => {
           currentSubscription: state(),
           currentPlan: fixedPlan(),
           cancelMode: "period_end",
-          ivmMaxCycles: "100000",
           networkPrefix: 369,
         },
         decodeFrom({

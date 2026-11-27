@@ -37,30 +37,12 @@ describe("sanitizeErrorMessage", () => {
     );
   });
 
-  it("formats opaque norito literals inside readable errors", () => {
-    expect(
-      sanitizeErrorMessage(
-        "Shield policy check failed for norito:00112233445566778899aabbccddeeff",
-      ),
-    ).toBe("Shield policy check failed for 4Zust3cNxsgov3757wxRW7DtR8n6");
-  });
-
   it("collapses HTML gateway responses to readable text", () => {
     expect(
       sanitizeErrorMessage(
         "<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx/1.29.8</center></body></html>",
       ),
     ).toBe("502 Bad Gateway");
-  });
-
-  it("turns binary transaction chain rejections into settings guidance", () => {
-    expect(
-      sanitizeErrorMessage(
-        'transaction_rejected — NRT0"\uFFFDF\uFFFDF transaction_rejected failed to accept transaction: Chain id doesn\'t correspond to the id of current blockchain: Expected ChainId("00000000-0000-0000-0000-000000000000"), actual ChainId("sora nexus main net")',
-      ),
-    ).toBe(
-      'Torii endpoint chain id mismatch: endpoint expects "00000000-0000-0000-0000-000000000000", but the app signed for "sora nexus main net". Open Settings and use Check & Save for this endpoint before sending.',
-    );
   });
 });
 

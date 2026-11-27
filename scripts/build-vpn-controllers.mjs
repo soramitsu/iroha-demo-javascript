@@ -1,18 +1,19 @@
 import {
   cpSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const irohaRoot = resolve(repoRoot, "../iroha");
 const distRoot = resolve(repoRoot, "dist-native", "vpn");
-const macDistTargets = ["darwin", "mac"];
 const macHelperAppName = "SoraVpnController.app";
 const macPacketEngineAppName = "SoraVpnPacketEngine.app";
 const macPacketEngineExecutableName = "sora-vpn-packet-engine";
@@ -96,28 +97,35 @@ const copyBuiltBinary = (source, target) => {
   console.log(`copied ${source} -> ${target}`);
 };
 
-const copyBuiltDirectory = (source, target) => {
-  ensureParent(target);
-  cpSync(source, target, { recursive: true });
-  console.log(`copied ${source} -> ${target}`);
-};
-
-const copyBuiltBinaryToTargets = (source, targets) => {
-  for (const target of targets) {
-    copyBuiltBinary(source, target);
-  }
-};
-
-const copyBuiltDirectoryToTargets = (source, targets) => {
-  for (const target of targets) {
-    copyBuiltDirectory(source, target);
-  }
-};
-
 const readTrimmedEnv = (name) => {
   const value = process.env[name]?.trim();
   return value ? value : null;
 };
+
+const resolveCargoTargetRoot = () => {
+  const configured = readTrimmedEnv("CARGO_TARGET_DIR");
+  const candidate = configured ?? join(irohaRoot, "target");
+  if (
+    configured &&
+    (!isAbsolute(configured) || resolve(configured) !== configured)
+  ) {
+    throw new Error("CARGO_TARGET_DIR must be an absolute canonical path.");
+  }
+  const stat = lstatSync(candidate);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    throw new Error(
+      "Cargo target root must be a real non-symbolic-link directory.",
+    );
+  }
+  const canonical = realpathSync(candidate);
+  if (canonical !== resolve(candidate)) {
+    throw new Error("Cargo target root must use its canonical path.");
+  }
+  return canonical;
+};
+
+const cargoReleaseBinary = (name) =>
+  join(resolveCargoTargetRoot(), "release", name);
 
 const resolveMacBundleConfig = () => {
   const helperBundleId =
@@ -305,7 +313,7 @@ const buildLinuxController = () => {
     cwd: irohaRoot,
   });
   copyBuiltBinary(
-    join(irohaRoot, "target", "release", "sora-vpn-controller"),
+    cargoReleaseBinary("sora-vpn-controller"),
     join(distRoot, "linux", "sora-vpn-controller"),
   );
 };
@@ -361,12 +369,7 @@ const buildMacPacketEngine = () => {
       NORITO_SKIP_BINDINGS_SYNC: "1",
     },
   });
-  copyBuiltBinaryToTargets(
-    join(irohaRoot, "target", "release", "sora-vpn-controller"),
-    macDistTargets.map((target) =>
-      join(distRoot, target, "sora-vpn-packet-engine"),
-    ),
-  );
+  return cargoReleaseBinary("sora-vpn-controller");
 };
 
 const buildMacPacketTunnelExtension = (signing) => {
@@ -417,8 +420,10 @@ const stageMacControllerApp = ({
   systemExtensionName,
 }) => {
   const packetEngineEntitlementsPath = join(
-    distRoot,
-    "darwin",
+    repoRoot,
+    "native",
+    "macos-vpn-helper-app",
+    "xcode-derived-data",
     "packet-engine-entitlements.plist",
   );
   ensureParent(packetEngineEntitlementsPath);
@@ -436,39 +441,41 @@ const stageMacControllerApp = ({
 </plist>
 `,
   );
-  for (const target of macDistTargets) {
-    const targetRoot = join(distRoot, target);
-    const appRoot = join(targetRoot, macHelperAppName);
-    rmSync(appRoot, { recursive: true, force: true });
-    cpSync(builtApp, appRoot, { recursive: true });
-    mkdirSync(join(appRoot, "Contents", "Library", "SystemExtensions"), {
-      recursive: true,
-    });
-    mkdirSync(join(appRoot, "Contents", "Resources", "vpn"), {
-      recursive: true,
-    });
-    const packetEngineBundleId = `${
-      signing?.helperBundleId || defaultMacHelperBundleId
-    }.packet-engine`;
-    const stagedPacketEngineApp = join(
-      appRoot,
-      "Contents",
-      "Resources",
-      "vpn",
-      macPacketEngineAppName,
-    );
-    const stagedPacketEngine = join(
-      stagedPacketEngineApp,
-      "Contents",
-      "MacOS",
-      macPacketEngineExecutableName,
-    );
-    mkdirSync(join(stagedPacketEngineApp, "Contents", "MacOS"), {
-      recursive: true,
-    });
-    writeFileSync(
-      join(stagedPacketEngineApp, "Contents", "Info.plist"),
-      `<?xml version="1.0" encoding="UTF-8"?>
+  const targetRoot = join(distRoot, "darwin");
+  const retiredTargetRoot = join(distRoot, "mac");
+  rmSync(targetRoot, { recursive: true, force: true });
+  rmSync(retiredTargetRoot, { recursive: true, force: true });
+  mkdirSync(targetRoot, { recursive: true });
+  const appRoot = join(targetRoot, macHelperAppName);
+  cpSync(builtApp, appRoot, { recursive: true });
+  mkdirSync(join(appRoot, "Contents", "Library", "SystemExtensions"), {
+    recursive: true,
+  });
+  mkdirSync(join(appRoot, "Contents", "Resources", "vpn"), {
+    recursive: true,
+  });
+  const packetEngineBundleId = `${
+    signing?.helperBundleId || defaultMacHelperBundleId
+  }.packet-engine`;
+  const stagedPacketEngineApp = join(
+    appRoot,
+    "Contents",
+    "Resources",
+    "vpn",
+    macPacketEngineAppName,
+  );
+  const stagedPacketEngine = join(
+    stagedPacketEngineApp,
+    "Contents",
+    "MacOS",
+    macPacketEngineExecutableName,
+  );
+  mkdirSync(join(stagedPacketEngineApp, "Contents", "MacOS"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(stagedPacketEngineApp, "Contents", "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -493,37 +500,36 @@ const stageMacControllerApp = ({
 </dict>
 </plist>
 `,
-    );
-    cpSync(packetEnginePath, stagedPacketEngine);
-    const stagedSystemExtension = join(
+  );
+  cpSync(packetEnginePath, stagedPacketEngine);
+  const stagedSystemExtension = join(
+    appRoot,
+    "Contents",
+    "Library",
+    "SystemExtensions",
+    systemExtensionName,
+  );
+  cpSync(packetTunnelPath, stagedSystemExtension, { recursive: true });
+  signMacPath(stagedPacketEngineApp, signing, {
+    entitlementsPath: packetEngineEntitlementsPath,
+  });
+  signMacPath(stagedSystemExtension, signing, { preserveMetadata: true });
+  signMacPath(appRoot, signing, { preserveMetadata: true });
+  if (signing) {
+    assertMacVpnHelperEntitlements(appRoot);
+    assertMacSystemExtensionEntitlements(stagedSystemExtension);
+    assertMacPacketTunnelProviderMode(
       appRoot,
-      "Contents",
-      "Library",
-      "SystemExtensions",
-      systemExtensionName,
+      "macOS VPN helper app",
+      signing.networkExtensionEntitlement,
     );
-    cpSync(packetTunnelPath, stagedSystemExtension, { recursive: true });
-    signMacPath(stagedPacketEngineApp, signing, {
-      entitlementsPath: packetEngineEntitlementsPath,
-    });
-    signMacPath(stagedSystemExtension, signing, { preserveMetadata: true });
-    signMacPath(appRoot, signing, { preserveMetadata: true });
-    if (signing) {
-      assertMacVpnHelperEntitlements(appRoot);
-      assertMacSystemExtensionEntitlements(stagedSystemExtension);
-      assertMacPacketTunnelProviderMode(
-        appRoot,
-        "macOS VPN helper app",
-        signing.networkExtensionEntitlement,
-      );
-      assertMacPacketTunnelProviderMode(
-        stagedSystemExtension,
-        "macOS VPN system extension",
-        signing.networkExtensionEntitlement,
-      );
-    }
-    console.log(`assembled ${appRoot}`);
+    assertMacPacketTunnelProviderMode(
+      stagedSystemExtension,
+      "macOS VPN system extension",
+      signing.networkExtensionEntitlement,
+    );
   }
+  console.log(`assembled ${appRoot}`);
 };
 
 const platform = parsePlatformArg();
@@ -534,34 +540,11 @@ if (platform === "linux") {
   const macConfig = resolveMacBundleConfig();
   const signing = resolveMacSigningConfig(macConfig);
   const builtControllerApp = buildMacControllerApp(signing);
-  buildMacPacketEngine();
+  const packetEnginePath = buildMacPacketEngine();
   const builtPacketTunnel = buildMacPacketTunnelExtension(signing);
-  copyBuiltBinaryToTargets(
-    join(builtControllerApp, "Contents", "MacOS", "sora-vpn-controller"),
-    macDistTargets.map((target) =>
-      join(distRoot, target, "sora-vpn-controller"),
-    ),
-  );
-  copyBuiltBinaryToTargets(
-    join(irohaRoot, "target", "release", "sora-vpn-controller"),
-    macDistTargets.map((target) =>
-      join(distRoot, target, "sora-vpn-packet-engine"),
-    ),
-  );
-  copyBuiltDirectoryToTargets(
-    builtPacketTunnel,
-    macDistTargets.map((target) =>
-      join(distRoot, target, macConfig.systemExtensionName),
-    ),
-  );
   stageMacControllerApp({
     builtApp: builtControllerApp,
-    packetEnginePath: join(
-      irohaRoot,
-      "target",
-      "release",
-      "sora-vpn-controller",
-    ),
+    packetEnginePath,
     packetTunnelPath: builtPacketTunnel,
     signing,
     systemExtensionName: macConfig.systemExtensionName,

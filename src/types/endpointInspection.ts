@@ -10,18 +10,14 @@ export type EndpointAccessMode = "read-write" | "read-only" | "offline";
 
 export type EndpointFeature =
   | "accountRegistration"
-  | "accountOnboarding"
   | "assetTransfers"
-  | "faucetClaim"
-  | "confidentialTransfers"
   | "kaigiMeetings"
   | "governanceWrites"
   | "stakingWrites"
   | "subscriptionWrites"
-  | "soraCloudDeploy"
+  | "soraCloudLeases"
   | "vpnSessions"
-  | "irohaConnectSessions"
-  | "zkProofJobs";
+  | "irohaConnectSessions";
 
 export interface EndpointFeatureAvailability {
   supported: boolean;
@@ -36,19 +32,21 @@ export type EndpointFeatureMap = Record<
 >;
 
 export type EndpointIdentityEvidenceSource =
+  | "account-capabilities-v1"
   | "governance-capabilities-v1"
-  | "chain-metadata"
-  | "response-headers"
   | "blocked-deployment-fingerprint";
 
 export interface EndpointNetworkContext {
   toriiUrl: string;
   chainId: string;
+  networkId: string;
   networkPrefix: number;
+  accountId?: string;
 }
 
 export interface EndpointChainIdentity {
-  chainId: string;
+  chainId?: string;
+  networkId?: string;
   networkPrefix: number;
   genesisHash?: string;
 }

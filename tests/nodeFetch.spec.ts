@@ -196,10 +196,9 @@ describe("nodeFetch", () => {
       },
     );
 
-    const accountId = "testuロ1NtルaFbdカ";
-    const body = JSON.stringify({ account_id: accountId });
+    const body = JSON.stringify({ payload: "current-request" });
     const { nodeFetch } = await import("../electron/nodeFetch");
-    const response = await nodeFetch("http://taira.sora.org/onboard", {
+    const response = await nodeFetch("http://taira.sora.org/v1/example", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -354,4 +353,131 @@ describe("nodeFetch", () => {
       expect.any(Function),
     );
   });
+
+  it.each([
+    ["POST", 204],
+    ["GET", 205],
+    ["GET", 304],
+    ["HEAD", 200],
+  ] as const)(
+    "returns a null body for %s with status %i",
+    async (method, statusCode) => {
+      const request = createMockRequest();
+      const response = createMockResponse({
+        statusCode,
+        statusMessage: "",
+        headers:
+          method === "HEAD" || statusCode === 304
+            ? { "content-length": "512" }
+            : {},
+      });
+      httpRequestMock.mockImplementation((_url, _options, callback) => {
+        queueMicrotask(() => {
+          callback(response);
+          response.emit("end");
+        });
+        return request;
+      });
+      const { nodeFetch } = await import("../electron/nodeFetch");
+      const result = await nodeFetch(
+        "http://torii.example/v1/pipeline/transactions",
+        { method },
+        { maxResponseBytes: 0 },
+      );
+      expect(result.status).toBe(statusCode);
+      expect(result.body).toBeNull();
+      await expect(result.text()).resolves.toBe("");
+    },
+  );
+
+  it.each([
+    ["without a declared length", {}],
+    ["with a misleading declared length", { "content-length": "1" }],
+  ])("destroys the response at the byte limit %s", async (_label, headers) => {
+    const request = createMockRequest();
+    const response = createMockResponse({
+      statusCode: 200,
+      statusMessage: "OK",
+      headers,
+    });
+    httpRequestMock.mockImplementation((_url, _options, callback) => {
+      queueMicrotask(() => {
+        callback(response);
+        response.emit("data", Buffer.from("1234"));
+        response.emit("data", Buffer.from("5"));
+        response.emit("data", Buffer.alloc(1024));
+        response.emit("end");
+      });
+      return request;
+    });
+    const { nodeFetch, ResponseByteLimitError } = await import(
+      "../electron/nodeFetch"
+    );
+    await expect(
+      nodeFetch("http://torii.example/history", undefined, {
+        maxResponseBytes: 4,
+      }),
+    ).rejects.toBeInstanceOf(ResponseByteLimitError);
+    expect(request.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects oversized Content-Length before receiving any body", async () => {
+    const request = createMockRequest();
+    const response = createMockResponse({
+      statusCode: 200,
+      statusMessage: "OK",
+      headers: { "content-length": "5" },
+    });
+    httpRequestMock.mockImplementation((_url, _options, callback) => {
+      queueMicrotask(() => callback(response));
+      return request;
+    });
+    const { nodeFetch, ResponseByteLimitError } = await import(
+      "../electron/nodeFetch"
+    );
+    await expect(
+      nodeFetch("http://torii.example/history", undefined, {
+        maxResponseBytes: 4,
+      }),
+    ).rejects.toBeInstanceOf(ResponseByteLimitError);
+    expect(response.listenerCount("data")).toBe(0);
+    expect(request.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a response exactly at the optional byte limit", async () => {
+    const request = createMockRequest();
+    const response = createMockResponse({
+      statusCode: 200,
+      statusMessage: "OK",
+      headers: { "content-length": "4" },
+    });
+    httpRequestMock.mockImplementation((_url, _options, callback) => {
+      queueMicrotask(() => {
+        callback(response);
+        response.emit("data", Buffer.from("12"));
+        response.emit("data", Buffer.from("34"));
+        response.emit("end");
+      });
+      return request;
+    });
+    const { nodeFetch } = await import("../electron/nodeFetch");
+    const result = await nodeFetch("http://torii.example/history", undefined, {
+      maxResponseBytes: 4,
+    });
+    await expect(result.text()).resolves.toBe("1234");
+    expect(request.destroy).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, NaN, Infinity, 1.5])(
+    "rejects an invalid byte bound %s before opening a socket",
+    async (maxResponseBytes) => {
+      const { nodeFetch } = await import("../electron/nodeFetch");
+      await expect(
+        nodeFetch("http://torii.example/history", undefined, {
+          maxResponseBytes,
+        }),
+      ).rejects.toThrow("safe integer");
+      expect(httpRequestMock).not.toHaveBeenCalled();
+    },
+  );
 });

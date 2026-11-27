@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   KAIGI_INVITE_SECRET_BASE64URL_LENGTH,
+  KAIGI_MEETING_PRIVACY,
+  KAIGI_PEER_IDENTITY_REVEAL,
   buildKaigiCallId,
   buildKaigiInvite,
   buildKaigiInviteDeepLink,
@@ -13,6 +15,7 @@ import {
   parseKaigiInviteInput,
   requireKaigiCallId,
   requireKaigiInviteSecretBase64Url,
+  requireCurrentKaigiMeetingProfile,
 } from "@/utils/kaigiInvite";
 
 const INVITE_SECRET = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u";
@@ -32,6 +35,10 @@ describe("Kaigi invite helpers", () => {
     );
     expect(deepLink).not.toMatch(/sdp|ice|wallet/i);
     expect(hashRoute).not.toMatch(/sdp|ice|wallet/i);
+    expect(invite).toMatchObject({
+      privacyMode: KAIGI_MEETING_PRIVACY,
+      peerIdentityReveal: KAIGI_PEER_IDENTITY_REVEAL,
+    });
     expect(parseKaigiInviteDeepLink(deepLink)).toEqual(invite);
     expect(parseKaigiInviteInput(deepLink)).toEqual(invite);
     expect(parseKaigiInviteInput(`#${hashRoute}`)).toEqual(invite);
@@ -47,6 +54,8 @@ describe("Kaigi invite helpers", () => {
     `iroha://kaigi/join?call=${encodeURIComponent(CALL_ID)}`,
     `iroha://kaigi/join?secret=${INVITE_SECRET}`,
     `iroha://kaigi/join?call=${encodeURIComponent(CALL_ID)}&secret=${INVITE_SECRET}&extra=true`,
+    `iroha://kaigi/join?call=${encodeURIComponent(CALL_ID)}&secret=${INVITE_SECRET}&privacy=private`,
+    `iroha://kaigi/join?call=${encodeURIComponent(CALL_ID)}&secret=${INVITE_SECRET}&reveal=Hidden`,
     `iroha://kaigi/join?call=${encodeURIComponent(CALL_ID)}&call=${encodeURIComponent(CALL_ID)}&secret=${INVITE_SECRET}`,
     `iroha://kaigi/join?call=${encodeURIComponent(CALL_ID)}&secret=${INVITE_SECRET}&secret=${INVITE_SECRET}`,
     `iroha://kaigi/other?call=${encodeURIComponent(CALL_ID)}&secret=${INVITE_SECRET}`,
@@ -101,6 +110,21 @@ describe("Kaigi invite helpers", () => {
     expect(() =>
       requireKaigiInviteSecretBase64Url(`${INVITE_SECRET}=`),
     ).toThrow(/exactly 24 bytes/i);
+  });
+
+  it("rejects retired private and hidden meeting profiles", () => {
+    expect(() =>
+      requireCurrentKaigiMeetingProfile({
+        privacyMode: "private",
+        peerIdentityReveal: "RevealAfterJoin",
+      }),
+    ).toThrow(/transparent RevealAfterJoin meeting profile/i);
+    expect(() =>
+      requireCurrentKaigiMeetingProfile({
+        privacyMode: "transparent",
+        peerIdentityReveal: "Hidden",
+      }),
+    ).toThrow(/transparent RevealAfterJoin meeting profile/i);
   });
 
   it("computes 24h expiry and detects expiration", () => {

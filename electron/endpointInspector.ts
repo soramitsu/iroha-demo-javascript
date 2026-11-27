@@ -1,21 +1,17 @@
+import { ToriiClient } from "@iroha/iroha-js";
 import { parseGovernanceCapabilitiesV1 } from "./governanceCapabilities";
 import { parseRetryAfterMs, withBoundedHttpGetRetry } from "./httpReadRetry";
-import { nodeFetch } from "./nodeFetch";
-import {
-  normalizeChainMetadata,
-  parseFirstReleaseChainMetadataPayload,
-  type ChainMetadataDraft,
-} from "../src/utils/chainMetadata";
+import { nodeFetch, type NodeFetchOptions } from "./nodeFetch";
+import { explorerHashHex } from "./transactionFinality";
+import { normalizeChainMetadata } from "../src/utils/chainMetadata";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
+import { normalizeOptionalNetworkIdLiteral } from "../src/utils/networkId";
 import {
-  canAttemptFaucetIdentityChallenge,
+  FINALIZED_TRANSACTION_OPERATIONS,
   isEndpointFeatureOperationSupported,
   normalizeEndpointOperation,
 } from "../src/utils/endpointFeatures";
-export {
-  canAttemptFaucetIdentityChallenge,
-  isEndpointFeatureOperationSupported,
-} from "../src/utils/endpointFeatures";
+export { isEndpointFeatureOperationSupported } from "../src/utils/endpointFeatures";
 import type {
   EndpointChainIdentity,
   EndpointDiagnostic,
@@ -27,27 +23,38 @@ import type {
 } from "../src/types/endpointInspection";
 import {
   getTrustedEndpointIdentityScopeInput,
+  isAuthoritativeEndpointIdentitySource,
   type EndpointIdentityScopeInput,
 } from "../src/utils/endpointScope";
 
 type FetchLike = (
   input: Parameters<typeof fetch>[0],
   init?: RequestInit,
+  options?: NodeFetchOptions,
 ) => Promise<Response>;
 
 type EndpointInspectorOptions = {
   fetchImpl?: FetchLike;
   now?: () => number;
   timeoutMs?: number;
+  governanceRequestInit?: Readonly<{
+    method: "GET";
+    headers: HeadersInit;
+    redirect: "error";
+  }>;
 };
 
 type ProbeResult = {
   reachedEndpoint: boolean;
   evidence: EndpointIdentityEvidence[];
   openApiOperations?: string[];
+  genesisNetworkId?: string;
 };
 
-const DEFAULT_TIMEOUT_MS = 5_000;
+export const ENDPOINT_IDENTITY_TIMEOUT_MS = 15_000;
+// The public OpenAPI document is several MiB on TAIRA.
+const OPENAPI_TIMEOUT_MS = 45_000;
+const OPENAPI_MAX_BYTES = 32 * 1024 * 1024;
 const ENDPOINT_PROBE_CONCURRENCY = 2;
 const HTTP_DISCOVERY_METHODS = [
   "get",
@@ -56,107 +63,54 @@ const HTTP_DISCOVERY_METHODS = [
   "patch",
   "delete",
 ] as const;
-const SORACLOUD_HF_DEPLOY_CONTRACT_EXTENSION =
-  "x-iroha-soracloud-hf-deploy-contract";
-const SORACLOUD_HF_DEPLOY_CONTRACT_VERSION = "cap-bound-local-signing-v1";
-const SORACLOUD_HF_DEPLOY_CONTRACT_OPERATION =
-  "CONTRACT /v1/soracloud/hf/deploy cap-bound-local-signing-v1";
-const FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS = [
-  "GET /v1/pipeline/transactions/status",
-  "GET /v1/explorer/transactions/{hash}",
-  "GET /v1/explorer/blocks/{identifier}",
-  "GET /v1/explorer/metrics",
-] as const;
-
 const FEATURE_OPERATION_REQUIREMENTS: Record<
   EndpointFeature,
   readonly string[]
 > = {
-  accountRegistration: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
-  accountOnboarding: ["POST /v1/accounts/onboard"],
-  assetTransfers: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
-  faucetClaim: [
-    "GET /v1/accounts/faucet/puzzle",
-    "POST /v1/accounts/faucet",
-    "GET /v1/sumeragi/status",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
-  confidentialTransfers: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    "POST /v1/pipeline/transaction-entrypoints",
-    "POST /v1/zk/roots",
-    "POST /v1/confidential/relay/submit",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
+  accountRegistration: FINALIZED_TRANSACTION_OPERATIONS,
+  assetTransfers: FINALIZED_TRANSACTION_OPERATIONS,
   kaigiMeetings: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    "POST /v1/pipeline/transaction-entrypoints",
-    "POST /v1/zk/roots",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+    "GET /v1/kaigi/calls/{call_id}",
+    "GET /v1/kaigi/calls/{call_id}/signals",
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
   governanceWrites: [
-    "POST /v1/fees/quote",
     "POST /v1/gov/citizens/draft",
-    "POST /v1/validation-fee/proposals/draft",
-    "POST /v1/validation-fee/proposals/{proposal_id}/plain-ballot/draft",
-    "POST /v1/gov/ballots/plain",
-    "POST /v1/gov/parliament/ballots",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+    "POST /v1/gov/parliament/attempts/draft",
+    "POST /v1/gov/parliament/transitions/draft",
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
-  stakingWrites: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
+  stakingWrites: FINALIZED_TRANSACTION_OPERATIONS,
   subscriptionWrites: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
+    "GET /v1/subscriptions/plans",
+    "GET /v1/subscriptions/{subscription_id}",
     "POST /v1/subscriptions",
     "POST /v1/subscriptions/{subscription_id}/pause",
     "POST /v1/subscriptions/{subscription_id}/resume",
     "POST /v1/subscriptions/{subscription_id}/cancel",
     "POST /v1/subscriptions/{subscription_id}/keep",
     "POST /v1/subscriptions/{subscription_id}/charge-now",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
-  soraCloudDeploy: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    "POST /v1/soracloud/hf/deploy",
-    SORACLOUD_HF_DEPLOY_CONTRACT_OPERATION,
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+  soraCloudLeases: [
+    "POST /v1/soracloud/hf/lease/join",
+    "GET /v1/soracloud/hf/lease/status",
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
   vpnSessions: [
-    "POST /v1/fees/quote",
+    "GET /v1/vpn/profile",
     "POST /v1/vpn/quotes",
     "POST /v1/vpn/sessions",
-    "DELETE /v1/vpn/sessions/{session_id}",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+    "GET /v1/vpn/sessions/{session_id}",
+    "GET /v1/vpn/receipts",
+    "POST /v1/vpn/receipts",
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
   irohaConnectSessions: ["POST /v1/connect/session"],
-  zkProofJobs: [
-    "POST /v1/fees/quote",
-    "POST /v1/zk/ivm/derive",
-    "POST /v1/zk/ivm/prove",
-    "DELETE /v1/zk/ivm/prove/{job_id}",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
 };
 
-// This is a deny-only fingerprint for the archived deployment currently served
-// by the public Taira hostname. It must never be used to authorize a write.
+// This retained archived-deployment fingerprint can only deny a connection.
+// It must never be used to authorize a write.
 const BLOCKED_DEPLOYMENT_FINGERPRINTS: ReadonlyArray<{
   genesisHash: string;
   identity: EndpointChainIdentity;
@@ -173,28 +127,6 @@ const BLOCKED_DEPLOYMENT_FINGERPRINTS: ReadonlyArray<{
   },
 ];
 
-const normalizeHash = (value: unknown): string | null => {
-  const normalized = String(value ?? "")
-    .trim()
-    .toLowerCase();
-  return /^[0-9a-f]{64}$/u.test(normalized) ? normalized : null;
-};
-
-const readHeaderMetadata = (response: Response): ChainMetadataDraft => ({
-  chainId: response.headers.get("x-iroha-chain-id"),
-  networkPrefix: response.headers.get("x-iroha-network-prefix"),
-});
-
-const completeIdentity = (
-  draft: ChainMetadataDraft,
-): EndpointChainIdentity | null => {
-  try {
-    return normalizeChainMetadata(draft);
-  } catch {
-    return null;
-  }
-};
-
 const evidenceFor = (
   source: EndpointIdentityEvidence["source"],
   identity: EndpointChainIdentity,
@@ -209,6 +141,7 @@ const fetchWithTimeout = async (
   fetchImpl: FetchLike,
   endpoint: string,
   timeoutMs: number,
+  fetchOptions?: NodeFetchOptions,
 ): Promise<Response> => {
   const controller = new AbortController();
   const timeout = setTimeout(
@@ -220,11 +153,15 @@ const fetchWithTimeout = async (
     try {
       return await withBoundedHttpGetRetry(
         async () => {
-          const response = await fetchImpl(endpoint, {
-            method: "GET",
-            headers: { Accept: "application/json" },
-            signal: controller.signal,
-          });
+          const response = await fetchImpl(
+            endpoint,
+            {
+              method: "GET",
+              headers: { Accept: "application/json" },
+              signal: controller.signal,
+            },
+            fetchOptions,
+          );
           if (response.status !== 429) {
             return response;
           }
@@ -244,6 +181,27 @@ const fetchWithTimeout = async (
       }
       throw error;
     }
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+const fetchCanonicalWithTimeout = async (
+  fetchImpl: FetchLike,
+  endpoint: string,
+  timeoutMs: number,
+  requestInit: NonNullable<EndpointInspectorOptions["governanceRequestInit"]>,
+): Promise<Response> => {
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(new Error("Endpoint probe timed out.")),
+    timeoutMs,
+  );
+  try {
+    return await fetchImpl(endpoint, {
+      ...requestInit,
+      signal: controller.signal,
+    });
   } finally {
     clearTimeout(timeout);
   }
@@ -282,18 +240,18 @@ const parseJsonResponse = async (response: Response): Promise<unknown> => {
   }
 };
 
-const readOpenApiWriteOperations = (payload: unknown): string[] => {
+const readOpenApiWriteOperations = (payload: unknown): string[] | undefined => {
   if (
     !payload ||
     typeof payload !== "object" ||
     Array.isArray(payload) ||
     !("paths" in payload)
   ) {
-    return [];
+    return undefined;
   }
   const paths = (payload as { paths?: unknown }).paths;
   if (!paths || typeof paths !== "object" || Array.isArray(paths)) {
-    return [];
+    return undefined;
   }
   const operations: string[] = [];
   for (const [path, pathItem] of Object.entries(paths)) {
@@ -311,129 +269,6 @@ const readOpenApiWriteOperations = (payload: unknown): string[] => {
       }
     }
   }
-  const components = (payload as { components?: unknown }).components;
-  const schemas =
-    components &&
-    typeof components === "object" &&
-    !Array.isArray(components) &&
-    (components as { schemas?: unknown }).schemas;
-  const deployPath = (paths as Record<string, unknown>)[
-    "/v1/soracloud/hf/deploy"
-  ];
-  const deployOperation =
-    deployPath && typeof deployPath === "object" && !Array.isArray(deployPath)
-      ? (deployPath as Record<string, unknown>).post
-      : null;
-  const deployResponseSchemaRef =
-    deployOperation &&
-    typeof deployOperation === "object" &&
-    !Array.isArray(deployOperation)
-      ? (
-          deployOperation as {
-            responses?: {
-              "200"?: {
-                content?: {
-                  "application/json"?: { schema?: { $ref?: unknown } };
-                };
-              };
-            };
-          }
-        ).responses?.["200"]?.content?.["application/json"]?.schema?.$ref
-      : null;
-  const draftSchema =
-    schemas && typeof schemas === "object" && !Array.isArray(schemas)
-      ? (schemas as Record<string, unknown>).SoracloudHfDeployDraftV1
-      : null;
-  const instructionSchema =
-    schemas && typeof schemas === "object" && !Array.isArray(schemas)
-      ? (schemas as Record<string, unknown>).SoracloudTxInstruction
-      : null;
-  const requiredFields =
-    draftSchema &&
-    typeof draftSchema === "object" &&
-    !Array.isArray(draftSchema) &&
-    Array.isArray((draftSchema as Record<string, unknown>).required)
-      ? ((draftSchema as Record<string, unknown>).required as unknown[])
-      : [];
-  const instructionRequiredFields =
-    instructionSchema &&
-    typeof instructionSchema === "object" &&
-    !Array.isArray(instructionSchema) &&
-    Array.isArray((instructionSchema as Record<string, unknown>).required)
-      ? ((instructionSchema as Record<string, unknown>).required as unknown[])
-      : [];
-  const draftProperties =
-    draftSchema &&
-    typeof draftSchema === "object" &&
-    !Array.isArray(draftSchema) &&
-    (draftSchema as Record<string, unknown>).properties &&
-    typeof (draftSchema as Record<string, unknown>).properties === "object" &&
-    !Array.isArray((draftSchema as Record<string, unknown>).properties)
-      ? ((draftSchema as Record<string, unknown>).properties as Record<
-          string,
-          unknown
-        >)
-      : null;
-  const draftInstructions =
-    draftProperties?.tx_instructions &&
-    typeof draftProperties.tx_instructions === "object" &&
-    !Array.isArray(draftProperties.tx_instructions)
-      ? (draftProperties.tx_instructions as Record<string, unknown>)
-      : null;
-  const instructionProperties =
-    instructionSchema &&
-    typeof instructionSchema === "object" &&
-    !Array.isArray(instructionSchema) &&
-    (instructionSchema as Record<string, unknown>).properties &&
-    typeof (instructionSchema as Record<string, unknown>).properties ===
-      "object" &&
-    !Array.isArray((instructionSchema as Record<string, unknown>).properties)
-      ? ((instructionSchema as Record<string, unknown>).properties as Record<
-          string,
-          unknown
-        >)
-      : null;
-  const instructionPayloadHex =
-    instructionProperties?.payload_hex &&
-    typeof instructionProperties.payload_hex === "object" &&
-    !Array.isArray(instructionProperties.payload_hex)
-      ? (instructionProperties.payload_hex as Record<string, unknown>)
-      : null;
-  const deployContractIsExact =
-    deployOperation !== null &&
-    typeof deployOperation === "object" &&
-    !Array.isArray(deployOperation) &&
-    (deployOperation as Record<string, unknown>)[
-      SORACLOUD_HF_DEPLOY_CONTRACT_EXTENSION
-    ] === SORACLOUD_HF_DEPLOY_CONTRACT_VERSION &&
-    deployResponseSchemaRef ===
-      "#/components/schemas/SoracloudHfDeployDraftV1" &&
-    draftSchema !== null &&
-    typeof draftSchema === "object" &&
-    !Array.isArray(draftSchema) &&
-    (draftSchema as Record<string, unknown>)[
-      SORACLOUD_HF_DEPLOY_CONTRACT_EXTENSION
-    ] === SORACLOUD_HF_DEPLOY_CONTRACT_VERSION &&
-    (draftSchema as Record<string, unknown>).additionalProperties === false &&
-    ["ok", "authority", "signed_by", "tx_instructions"].every((field) =>
-      requiredFields.includes(field),
-    ) &&
-    draftInstructions?.type === "array" &&
-    draftInstructions.minItems === 1 &&
-    draftInstructions.maxItems === 3 &&
-    instructionSchema !== null &&
-    typeof instructionSchema === "object" &&
-    !Array.isArray(instructionSchema) &&
-    (instructionSchema as Record<string, unknown>).additionalProperties ===
-      false &&
-    ["wire_id", "payload_hex"].every((field) =>
-      instructionRequiredFields.includes(field),
-    ) &&
-    instructionPayloadHex?.type === "string" &&
-    instructionPayloadHex.pattern === "^(?:[0-9a-f]{2})+$";
-  if (deployContractIsExact) {
-    operations.push(SORACLOUD_HF_DEPLOY_CONTRACT_OPERATION);
-  }
   return operations;
 };
 
@@ -442,25 +277,27 @@ const probeOpenApi = async (
   fetchImpl: FetchLike,
   timeoutMs: number,
 ): Promise<ProbeResult> => {
+  let response: Response;
   try {
-    const response = await fetchWithTimeout(
+    response = await fetchWithTimeout(
       fetchImpl,
       `${baseUrl}/openapi.json`,
       timeoutMs,
+      { maxResponseBytes: OPENAPI_MAX_BYTES },
     );
-    if (!response.ok) {
-      return { reachedEndpoint: true, evidence: [] };
-    }
-    return {
-      reachedEndpoint: true,
-      evidence: [],
-      openApiOperations: readOpenApiWriteOperations(
-        await parseJsonResponse(response),
-      ),
-    };
   } catch {
     return { reachedEndpoint: false, evidence: [] };
   }
+  if (!response.ok) {
+    return { reachedEndpoint: true, evidence: [] };
+  }
+  return {
+    reachedEndpoint: true,
+    evidence: [],
+    openApiOperations: readOpenApiWriteOperations(
+      await parseJsonResponse(response),
+    ),
+  };
 };
 
 const featureMapFor = (
@@ -493,21 +330,81 @@ const featureMapFor = (
   ) as EndpointFeatureMap;
 };
 
-const probeGovernanceCapabilities = async (
+// Public account-bootstrap capabilities are the SDK's endpoint identity source
+// (see `discoverNetworkIdentity`). The SDK reader validates the four required
+// V1 fields and ignores unrelated metadata, so additive network upgrades keep
+// identity verifiable. Governance contract changes must never block writes.
+const probeAccountCapabilities = async (
   baseUrl: string,
   fetchImpl: FetchLike,
   timeoutMs: number,
   observedAtMs: number,
 ): Promise<ProbeResult> => {
+  let reachedEndpoint = false;
+  const signal = AbortSignal.timeout(timeoutMs);
+  const client = new ToriiClient(baseUrl, {
+    fetchImpl: (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      withBoundedHttpGetRetry(
+        async () => {
+          const response = await fetchImpl(input, init);
+          reachedEndpoint = true;
+          if (response.status !== 429) {
+            return response;
+          }
+          throw Object.assign(new Error("Endpoint probe was rate limited."), {
+            status: 429,
+            retryAfterMs: parseRetryAfterMs(
+              response.headers.get("retry-after"),
+            ),
+          });
+        },
+        { signal },
+      ),
+    maxRetries: 0,
+  });
   try {
-    const response = await fetchWithTimeout(
+    const capabilities = await client.getAccountCapabilities({ signal });
+    return {
+      reachedEndpoint: true,
+      evidence: [
+        evidenceFor(
+          "account-capabilities-v1",
+          {
+            networkId: capabilities.network_id,
+            networkPrefix: capabilities.network_prefix,
+          },
+          observedAtMs,
+        ),
+      ],
+    };
+  } catch {
+    return { reachedEndpoint, evidence: [] };
+  }
+};
+
+const probeGovernanceCapabilities = async (
+  baseUrl: string,
+  fetchImpl: FetchLike,
+  timeoutMs: number,
+  observedAtMs: number,
+  requestInit: NonNullable<EndpointInspectorOptions["governanceRequestInit"]>,
+): Promise<ProbeResult> => {
+  let response: Response;
+  try {
+    const endpoint = `${baseUrl}/v1/gov/capabilities`;
+    response = await fetchCanonicalWithTimeout(
       fetchImpl,
-      `${baseUrl}/v1/gov/capabilities`,
+      endpoint,
       timeoutMs,
+      requestInit,
     );
-    if (!response.ok) {
-      return { reachedEndpoint: true, evidence: [] };
-    }
+  } catch {
+    return { reachedEndpoint: false, evidence: [] };
+  }
+  if (!response.ok) {
+    return { reachedEndpoint: true, evidence: [] };
+  }
+  try {
     const payload = await parseJsonResponse(response);
     const capabilities = parseGovernanceCapabilitiesV1(payload);
     return {
@@ -516,52 +413,15 @@ const probeGovernanceCapabilities = async (
         evidenceFor(
           "governance-capabilities-v1",
           {
-            chainId: capabilities.chainId,
+            networkId: capabilities.networkId,
             networkPrefix: capabilities.networkPrefix,
-            genesisHash: capabilities.genesisHash,
           },
           observedAtMs,
         ),
       ],
     };
   } catch {
-    return { reachedEndpoint: false, evidence: [] };
-  }
-};
-
-const probeChainMetadata = async (
-  baseUrl: string,
-  fetchImpl: FetchLike,
-  timeoutMs: number,
-  observedAtMs: number,
-): Promise<ProbeResult> => {
-  try {
-    const response = await fetchWithTimeout(
-      fetchImpl,
-      `${baseUrl}/v1/chain/metadata`,
-      timeoutMs,
-    );
-    const evidence: EndpointIdentityEvidence[] = [];
-    const headerIdentity = completeIdentity(readHeaderMetadata(response));
-    if (headerIdentity) {
-      evidence.push(
-        evidenceFor("response-headers", headerIdentity, observedAtMs),
-      );
-    }
-    if (response.ok) {
-      const payload = await parseJsonResponse(response);
-      try {
-        const payloadIdentity = parseFirstReleaseChainMetadataPayload(payload);
-        evidence.push(
-          evidenceFor("chain-metadata", payloadIdentity, observedAtMs),
-        );
-      } catch {
-        // Invalid or drifted metadata is not identity evidence.
-      }
-    }
-    return { reachedEndpoint: true, evidence };
-  } catch {
-    return { reachedEndpoint: false, evidence: [] };
+    return { reachedEndpoint: true, evidence: [] };
   }
 };
 
@@ -571,26 +431,36 @@ const probeGenesisFingerprint = async (
   timeoutMs: number,
   observedAtMs: number,
 ): Promise<ProbeResult> => {
+  let response: Response;
   try {
-    const response = await fetchWithTimeout(
+    response = await fetchWithTimeout(
       fetchImpl,
       `${baseUrl}/v1/explorer/blocks/1`,
       timeoutMs,
     );
-    if (!response.ok) {
-      return { reachedEndpoint: true, evidence: [] };
-    }
+  } catch {
+    return { reachedEndpoint: false, evidence: [] };
+  }
+  if (!response.ok) {
+    return { reachedEndpoint: true, evidence: [] };
+  }
+  try {
     const payload = await parseJsonResponse(response);
     const record =
       payload && typeof payload === "object" && !Array.isArray(payload)
         ? (payload as Record<string, unknown>)
         : null;
-    const genesisHash = normalizeHash(record?.hash);
+    const genesisHash = explorerHashHex(record?.hash, "Genesis block hash");
     const blocked = BLOCKED_DEPLOYMENT_FINGERPRINTS.find(
       (entry) => entry.genesisHash === genesisHash,
     );
     return {
       reachedEndpoint: true,
+      // The canonical genesis hash literal is the deployment NetworkId.
+      genesisNetworkId:
+        record?.height === 1 && record.prev_block_hash === null
+          ? (record.hash as string)
+          : undefined,
       evidence: blocked
         ? [
             evidenceFor(
@@ -602,7 +472,7 @@ const probeGenesisFingerprint = async (
         : [],
     };
   } catch {
-    return { reachedEndpoint: false, evidence: [] };
+    return { reachedEndpoint: true, evidence: [] };
   }
 };
 
@@ -613,7 +483,12 @@ const identitiesConflict = (evidence: EndpointIdentityEvidence[]) => {
   const first = evidence[0].identity;
   return evidence.slice(1).some(({ identity }) => {
     if (
-      identity.chainId !== first.chainId ||
+      (identity.chainId !== undefined &&
+        first.chainId !== undefined &&
+        identity.chainId !== first.chainId) ||
+      (identity.networkId !== undefined &&
+        first.networkId !== undefined &&
+        identity.networkId !== first.networkId) ||
       identity.networkPrefix !== first.networkPrefix
     ) {
       return true;
@@ -630,7 +505,8 @@ const identitiesMatch = (
   expected: EndpointChainIdentity,
   observed: EndpointChainIdentity,
 ) =>
-  expected.chainId === observed.chainId &&
+  (!observed.chainId || expected.chainId === observed.chainId) &&
+  (!expected.networkId || expected.networkId === observed.networkId) &&
   expected.networkPrefix === observed.networkPrefix &&
   (!expected.genesisHash ||
     !observed.genesisHash ||
@@ -650,7 +526,7 @@ const diagnosticFor = (input: {
     case "mismatched":
       return {
         code: "endpoint_identity_mismatch",
-        message: `Endpoint reports chain "${input.observed?.chainId ?? "unknown"}" with network prefix "${input.observed?.networkPrefix ?? "unknown"}", but the wallet is configured for chain "${input.expected.chainId}" with network prefix "${input.expected.networkPrefix}". Reads remain available; writes are blocked.`,
+        message: `Endpoint reports NetworkId "${input.observed?.networkId ?? "unknown"}" with network prefix "${input.observed?.networkPrefix ?? "unknown"}", but the wallet is configured for NetworkId "${input.expected.networkId ?? "missing"}" with network prefix "${input.expected.networkPrefix}". Reads remain available; writes are blocked.`,
       };
     case "blocked":
       return {
@@ -688,17 +564,42 @@ export const inspectEndpoint = async (
     chainId: input.chainId,
     networkPrefix: input.networkPrefix,
   });
+  const expectedNetworkId = normalizeOptionalNetworkIdLiteral(
+    input.networkId,
+    "Configured networkId",
+  );
+  const expectedIdentity: EndpointChainIdentity = {
+    ...expected,
+    ...(expectedNetworkId ? { networkId: expectedNetworkId } : {}),
+  };
   const now = options.now ?? Date.now;
   const observedAtMs = now();
   const fetchImpl = options.fetchImpl ?? nodeFetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? ENDPOINT_IDENTITY_TIMEOUT_MS;
 
+  const governanceRequestInit = options.governanceRequestInit;
   const results = await runEndpointProbes([
     () =>
-      probeGovernanceCapabilities(toriiUrl, fetchImpl, timeoutMs, observedAtMs),
-    () => probeChainMetadata(toriiUrl, fetchImpl, timeoutMs, observedAtMs),
+      probeAccountCapabilities(toriiUrl, fetchImpl, timeoutMs, observedAtMs),
     () => probeGenesisFingerprint(toriiUrl, fetchImpl, timeoutMs, observedAtMs),
-    () => probeOpenApi(toriiUrl, fetchImpl, timeoutMs),
+    ...(governanceRequestInit
+      ? [
+          () =>
+            probeGovernanceCapabilities(
+              toriiUrl,
+              fetchImpl,
+              timeoutMs,
+              observedAtMs,
+              governanceRequestInit,
+            ),
+        ]
+      : []),
+    () =>
+      probeOpenApi(
+        toriiUrl,
+        fetchImpl,
+        options.timeoutMs ?? OPENAPI_TIMEOUT_MS,
+      ),
   ]);
 
   const reachedEndpoint = results.some((result) => result.reachedEndpoint);
@@ -710,41 +611,51 @@ export const inspectEndpoint = async (
         blocked.identity.networkPrefix === entry.identity.networkPrefix,
     ),
   );
-  const hasAuthoritativeIdentity = evidence.some(
-    (entry) =>
-      entry.source === "governance-capabilities-v1" ||
-      entry.source === "chain-metadata",
-  );
   const openApiOperations =
     results.find((result) => result.openApiOperations !== undefined)
       ?.openApiOperations ?? null;
-
-  let observed: EndpointChainIdentity | null = evidence[0]?.identity ?? null;
+  const genesisNetworkId =
+    results.find((result) => result.genesisNetworkId !== undefined)
+      ?.genesisNetworkId ?? null;
+  const accountIdentity = evidence.find((entry) =>
+    isAuthoritativeEndpointIdentitySource(entry.source),
+  )?.identity;
+  const genesisContradictsIdentity = Boolean(
+    accountIdentity &&
+      genesisNetworkId &&
+      genesisNetworkId !== accountIdentity.networkId,
+  );
+  const observed =
+    accountIdentity && genesisNetworkId === accountIdentity.networkId
+      ? {
+          ...accountIdentity,
+          genesisHash: explorerHashHex(genesisNetworkId, "Genesis block hash"),
+        }
+      : (accountIdentity ?? evidence[0]?.identity ?? null);
   let identityStatus: EndpointInspection["identityStatus"];
   if (!reachedEndpoint) {
-    observed = null;
     identityStatus = "unreachable";
-  } else if (identitiesConflict(evidence)) {
+  } else if (hasBlockedDeploymentIdentity) {
+    identityStatus = "blocked";
+  } else if (identitiesConflict(evidence) || genesisContradictsIdentity) {
     identityStatus = "conflicting";
-  } else if (!observed) {
+  } else if (!accountIdentity) {
     identityStatus = "unverified";
   } else {
-    const matchesExpected = identitiesMatch(expected, observed);
+    const matchesExpected = identitiesMatch(expectedIdentity, accountIdentity);
     if (!matchesExpected) {
       identityStatus = "mismatched";
-    } else if (hasBlockedDeploymentIdentity) {
-      identityStatus = "blocked";
-    } else if (hasAuthoritativeIdentity) {
-      identityStatus = "matched";
-    } else {
+    } else if (!expectedNetworkId || !genesisNetworkId) {
       identityStatus = "unverified";
+    } else {
+      identityStatus = "matched";
     }
   }
 
   return {
     schema: "iroha.wallet.endpoint-inspection.v1",
     toriiUrl,
-    expected,
+    expected: expectedIdentity,
     observed,
     identityStatus,
     accessMode:
@@ -758,7 +669,7 @@ export const inspectEndpoint = async (
     features: featureMapFor(openApiOperations),
     diagnostic: diagnosticFor({
       status: identityStatus,
-      expected,
+      expected: expectedIdentity,
       observed,
     }),
   };
@@ -800,7 +711,9 @@ export class EndpointFeatureUnsupportedError extends Error {
     const availability = inspection.features[feature];
     const missing = availability.missingOperations.join(", ");
     super(
-      `[endpoint_feature_unsupported] Endpoint does not advertise the required ${feature} write operations${missing ? `: ${missing}` : "."}`,
+      availability.source === "unavailable"
+        ? `[endpoint_feature_unsupported] Endpoint operation inventory is unavailable for ${feature}.`
+        : `[endpoint_feature_unsupported] Endpoint does not advertise the required ${feature} write operations${missing ? `: ${missing}` : "."}`,
     );
     this.name = "EndpointFeatureUnsupportedError";
     this.feature = feature;
@@ -820,7 +733,9 @@ export class EndpointFeatureOperationUnsupportedError extends Error {
     operation: string,
   ) {
     super(
-      `[endpoint_feature_operation_unsupported] Endpoint does not advertise ${operation} for ${feature}.`,
+      inspection.features[feature].source === "unavailable"
+        ? `[endpoint_feature_operation_unsupported] Endpoint operation inventory is unavailable for ${operation}.`
+        : `[endpoint_feature_operation_unsupported] Endpoint does not advertise the required operations for ${operation} (${feature}).`,
     );
     this.name = "EndpointFeatureOperationUnsupportedError";
     this.feature = feature;
@@ -859,23 +774,6 @@ export const assertEndpointWriteAuthorized = async (
   const inspection = await inspectEndpoint(input, options);
   if (inspection.identityStatus !== "matched") {
     throw new EndpointWriteBlockedError(inspection);
-  }
-  return inspection;
-};
-
-export const assertEndpointFaucetChallengeAvailable = async (
-  input: EndpointNetworkContext,
-  options: EndpointInspectorOptions = {},
-): Promise<EndpointInspection> => {
-  const inspection = await inspectEndpoint(input, options);
-  if (
-    inspection.identityStatus !== "matched" &&
-    inspection.identityStatus !== "unverified"
-  ) {
-    throw new EndpointWriteBlockedError(inspection);
-  }
-  if (!canAttemptFaucetIdentityChallenge(inspection)) {
-    throw new EndpointFeatureUnsupportedError(inspection, "faucetClaim");
   }
   return inspection;
 };

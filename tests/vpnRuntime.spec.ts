@@ -1,17 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type {
   VpnLocalController,
   VpnControllerStatus,
 } from "../electron/vpnController";
+import { TAIRA_NETWORK_ID } from "@/constants/chains";
 
 const getVpnProfileMock = vi.fn();
 const createVpnQuoteMock = vi.fn();
@@ -24,24 +19,33 @@ const getTransactionStatusMock = vi.fn();
 const quoteAndSignTransactionMock = vi.fn();
 const dnsLookupMock = vi.fn();
 const nodeFetchMock = vi.fn();
+const ALICE_ACCOUNT_ID =
+  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const BOB_ACCOUNT_ID = "sorauﾛ1NﾛKﾅYRｺYﾇq8MﾇﾜﾏヰSPisヱ81EﾅｾVtﾀuHAtﾄｺ2cWqMLUMDW";
+const VPN_SESSION_ID = "12".repeat(16);
 
-vi.mock("@iroha/iroha-js", () => ({
-  quoteAndSignTransaction: (...args: unknown[]) =>
-    quoteAndSignTransactionMock(...args),
-  ToriiClient: vi.fn(function MockToriiClient() {
-    return {
-      getVpnProfile: (...args: unknown[]) => getVpnProfileMock(...args),
-      createVpnQuote: (...args: unknown[]) => createVpnQuoteMock(...args),
-      createVpnSession: (...args: unknown[]) => createVpnSessionMock(...args),
-      submitTransaction: (...args: unknown[]) => submitTransactionMock(...args),
-      getTransactionStatus: (...args: unknown[]) =>
-        getTransactionStatusMock(...args),
-      getVpnSession: (...args: unknown[]) => getVpnSessionMock(...args),
-      deleteVpnSession: (...args: unknown[]) => deleteVpnSessionMock(...args),
-      listVpnReceipts: (...args: unknown[]) => listVpnReceiptsMock(...args),
-    };
-  }),
-}));
+vi.mock("@iroha/iroha-js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@iroha/iroha-js")>();
+  return {
+    ...actual,
+    quoteAndSignTransaction: (...args: unknown[]) =>
+      quoteAndSignTransactionMock(...args),
+    ToriiClient: vi.fn(function MockToriiClient() {
+      return {
+        getVpnProfile: (...args: unknown[]) => getVpnProfileMock(...args),
+        createVpnQuote: (...args: unknown[]) => createVpnQuoteMock(...args),
+        createVpnSession: (...args: unknown[]) => createVpnSessionMock(...args),
+        submitTransaction: (...args: unknown[]) =>
+          submitTransactionMock(...args),
+        getTransactionStatus: (...args: unknown[]) =>
+          getTransactionStatusMock(...args),
+        getVpnSession: (...args: unknown[]) => getVpnSessionMock(...args),
+        deleteVpnSession: (...args: unknown[]) => deleteVpnSessionMock(...args),
+        listVpnReceipts: (...args: unknown[]) => listVpnReceiptsMock(...args),
+      };
+    }),
+  };
+});
 
 vi.mock("../electron/nodeFetch", () => ({
   nodeFetch: (...args: unknown[]) => nodeFetchMock(...args),
@@ -101,8 +105,8 @@ const createControllerMock = (initial?: Partial<VpnControllerStatus>) => {
 };
 
 const canonicalReceipt = {
-  sessionId: "sess_1",
-  accountId: "alice@wonderland",
+  sessionId: VPN_SESSION_ID,
+  accountId: ALICE_ACCOUNT_ID,
   exitClass: "standard",
   relayEndpoint: "/dns/torii.exit.example/udp/9443/quic",
   meterFamily: "soranet.vpn.standard",
@@ -113,11 +117,27 @@ const canonicalReceipt = {
   bytesOut: 456,
   status: "disconnected",
   receiptSource: "torii" as const,
+  quoteId: "11".repeat(32),
+  paymentTxHash: "cd".repeat(32),
+  feeAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+  escrowAccountId: ALICE_ACCOUNT_ID,
+  operatorAccountId: BOB_ACCOUNT_ID,
+  leaseFee: "10",
+  earnedFee: "7",
+  refundedFee: "3",
+  leaseIdHex: "34".repeat(32),
+  settleLeaseInstruction: {
+    wireId: "SettleVpnLease",
+    payloadHex: "abcd",
+  },
 };
 
 const VPN_PAYMENT_HASH = "cd".repeat(32);
-const VPN_PAYMENT_BLOCK_HASH = "ef".repeat(32);
 const VPN_PAYMENT_BLOCK_HEIGHT = 17;
+const VPN_PAYMENT_HASH_LITERAL =
+  "hash:CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD#2A02";
+const VPN_PAYMENT_BLOCK_HASH_LITERAL =
+  "hash:EFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEFEF#D4FC";
 
 const appliedPaymentStatus = () => ({
   hash: VPN_PAYMENT_HASH,
@@ -144,6 +164,32 @@ const finalityResponse = (payload: unknown) =>
     status: 200,
     headers: { "content-type": "application/json" },
   });
+
+const explorerPaymentTransaction = (hash = VPN_PAYMENT_HASH_LITERAL) => ({
+  authority: ALICE_ACCOUNT_ID,
+  hash,
+  block: VPN_PAYMENT_BLOCK_HEIGHT,
+  created_at: "2026-08-31T00:00:00Z",
+  executable: "Instructions",
+  status: "Committed",
+  rejection_reason: null,
+  executable_payload: {},
+  metadata: {},
+  nonce: null,
+  signature: "signature",
+  time_to_live: null,
+});
+
+const explorerPaymentBlock = () => ({
+  hash: VPN_PAYMENT_BLOCK_HASH_LITERAL,
+  height: VPN_PAYMENT_BLOCK_HEIGHT,
+  created_at: "2026-08-31T00:00:00Z",
+  prev_block_hash:
+    "hash:ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB#B99E",
+  transactions_hash: VPN_PAYMENT_HASH_LITERAL,
+  transactions_rejected: 0,
+  transactions_total: 1,
+});
 
 describe("VpnRuntime", () => {
   let userDataPath: string;
@@ -186,31 +232,16 @@ describe("VpnRuntime", () => {
     nodeFetchMock.mockReset().mockImplementation(async (input: unknown) => {
       const url = new URL(String(input));
       if (url.pathname === `/v1/explorer/transactions/${VPN_PAYMENT_HASH}`) {
-        return finalityResponse({
-          hash: VPN_PAYMENT_HASH,
-          block: VPN_PAYMENT_BLOCK_HEIGHT,
-          status: "Committed",
-        });
+        return finalityResponse(explorerPaymentTransaction());
       }
       if (url.pathname === `/v1/explorer/blocks/${VPN_PAYMENT_BLOCK_HEIGHT}`) {
-        return finalityResponse({
-          hash: VPN_PAYMENT_BLOCK_HASH,
-          height: VPN_PAYMENT_BLOCK_HEIGHT,
-          transactions_hash: VPN_PAYMENT_HASH,
-          transactions_total: 1,
-        });
-      }
-      if (url.pathname === "/v1/explorer/metrics") {
-        return finalityResponse({
-          block: VPN_PAYMENT_BLOCK_HEIGHT,
-          finalized_block: VPN_PAYMENT_BLOCK_HEIGHT,
-        });
+        return finalityResponse(explorerPaymentBlock());
       }
       throw new Error(`Unexpected VPN finality request: ${url.pathname}`);
     });
     createVpnSessionMock.mockReset().mockResolvedValue({
-      sessionId: "sess_1",
-      accountId: "alice@wonderland",
+      sessionId: VPN_SESSION_ID,
+      accountId: ALICE_ACCOUNT_ID,
       exitClass: "standard",
       relayEndpoint: "/dns/torii.exit.example/udp/9443/quic",
       leaseSecs: 600,
@@ -228,8 +259,8 @@ describe("VpnRuntime", () => {
       status: "active",
     });
     getVpnSessionMock.mockReset().mockResolvedValue({
-      sessionId: "sess_1",
-      accountId: "alice@wonderland",
+      sessionId: VPN_SESSION_ID,
+      accountId: ALICE_ACCOUNT_ID,
       exitClass: "standard",
       relayEndpoint: "/dns/torii.exit.example/udp/9443/quic",
       leaseSecs: 600,
@@ -435,8 +466,9 @@ describe("VpnRuntime", () => {
       runtime.connect({
         toriiUrl: "https://taira.sora.org",
         chainId: "chain",
+        networkId: TAIRA_NETWORK_ID,
         networkPrefix: 369,
-        accountId: "alice@wonderland",
+        accountId: ALICE_ACCOUNT_ID,
         privateKeyHex: "ab".repeat(32),
         exitClass: "low-latency",
       }),
@@ -448,7 +480,7 @@ describe("VpnRuntime", () => {
   it("rejects a session returned for a different service class", async () => {
     createVpnSessionMock.mockResolvedValueOnce({
       sessionId: "sess_wrong_class",
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       exitClass: "high-security",
       relayEndpoint: "/dns/torii.exit.example/udp/9443/quic",
       leaseSecs: 600,
@@ -476,61 +508,15 @@ describe("VpnRuntime", () => {
       runtime.connect({
         toriiUrl: "https://taira.sora.org",
         chainId: "chain",
+        networkId: TAIRA_NETWORK_ID,
         networkPrefix: 369,
-        accountId: "alice@wonderland",
+        accountId: ALICE_ACCOUNT_ID,
         privateKeyHex: "ab".repeat(32),
         exitClass: "standard",
       }),
     ).rejects.toThrow(/service class mismatch/u);
     expect(controller.connect).not.toHaveBeenCalled();
-    expect(deleteVpnSessionMock).toHaveBeenCalledWith(
-      "sess_wrong_class",
-      expect.any(Object),
-    );
-  });
-
-  it("quarantines legacy global VPN state and never persists session secrets or receipts", async () => {
-    const vpnDataPath = join(userDataPath, "vpn");
-    const activeSessionPath = join(vpnDataPath, "active-session.json");
-    const receiptsPath = join(vpnDataPath, "receipts.json");
-    mkdirSync(vpnDataPath, { recursive: true });
-    writeFileSync(
-      activeSessionPath,
-      JSON.stringify({
-        toriiUrl: "https://archived.example",
-        accountId: "testuArchived",
-        privateKeyHex: "ff".repeat(32),
-        helperTicketHex: "ee".repeat(32),
-      }),
-    );
-    writeFileSync(receiptsPath, JSON.stringify([canonicalReceipt]));
-
-    const runtime = new VpnRuntime({
-      userDataPath,
-      helperVersion: "embedded-1.0.0",
-      controller: createControllerMock(),
-    });
-    expect(existsSync(activeSessionPath)).toBe(false);
-    expect(existsSync(receiptsPath)).toBe(false);
-
-    await runtime.connect({
-      toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
-      networkPrefix: 369,
-      accountId: "alice@wonderland",
-      privateKeyHex: "ab".repeat(32),
-      exitClass: "standard",
-    });
-    expect(existsSync(activeSessionPath)).toBe(false);
-
-    await runtime.disconnect({
-      toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
-      networkPrefix: 369,
-      accountId: "alice@wonderland",
-      privateKeyHex: "ab".repeat(32),
-    });
-    expect(existsSync(receiptsPath)).toBe(false);
+    expect(deleteVpnSessionMock).not.toHaveBeenCalled();
   });
 
   it("connects, reconciles with the authenticated session, and stores canonical receipts", async () => {
@@ -544,8 +530,9 @@ describe("VpnRuntime", () => {
     const connected = await runtime.connect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
       exitClass: "standard",
     });
@@ -557,7 +544,7 @@ describe("VpnRuntime", () => {
     expect(connected.controllerInstalled).toBe(true);
     expect(controller.connect).toHaveBeenCalledWith(
       expect.objectContaining({
-        sessionId: "sess_1",
+        sessionId: VPN_SESSION_ID,
         relayEndpoint: "/ip4/198.51.100.7/udp/9443/quic",
         mtuBytes: 1280,
       }),
@@ -566,8 +553,9 @@ describe("VpnRuntime", () => {
     const refreshed = await runtime.getStatus({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     });
     expect(refreshed.remoteSessionActive).toBe(true);
@@ -576,19 +564,21 @@ describe("VpnRuntime", () => {
     const disconnected = await runtime.disconnect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     });
-    expect(disconnected.state).toBe("idle");
+    expect(disconnected.state).toBe("settlement-pending");
     expect(controller.disconnect).toHaveBeenCalled();
-    expect(deleteVpnSessionMock).toHaveBeenCalled();
+    expect(deleteVpnSessionMock).not.toHaveBeenCalled();
 
     const receipts = await runtime.listReceipts({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     });
     expect(receipts[0]?.receiptSource).toBe("torii");
@@ -605,8 +595,9 @@ describe("VpnRuntime", () => {
     const aliceReceipts = await runtime.listReceipts({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain-a",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     });
     expect(aliceReceipts).toHaveLength(1);
@@ -615,8 +606,9 @@ describe("VpnRuntime", () => {
     const bobReceipts = await runtime.listReceipts({
       toriiUrl: "https://minamoto.sora.org",
       chainId: "chain-b",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 753,
-      accountId: "bob@wonderland",
+      accountId: BOB_ACCOUNT_ID,
       privateKeyHex: "bc".repeat(32),
     });
 
@@ -632,8 +624,9 @@ describe("VpnRuntime", () => {
     await runtime.connect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain-a",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
       exitClass: "standard",
     });
@@ -647,7 +640,7 @@ describe("VpnRuntime", () => {
     const bobReceipt = {
       ...canonicalReceipt,
       sessionId: "sess_bob",
-      accountId: "bob@wonderland",
+      accountId: BOB_ACCOUNT_ID,
     };
     let resolveAlice!: (value: { items: [typeof canonicalReceipt] }) => void;
     let resolveBob!: (value: { items: [typeof bobReceipt] }) => void;
@@ -672,15 +665,17 @@ describe("VpnRuntime", () => {
     const alice = {
       toriiUrl: "https://taira.sora.org",
       chainId: "chain-a",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     };
     const bob = {
       toriiUrl: "https://minamoto.sora.org",
       chainId: "chain-b",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 753,
-      accountId: "bob@wonderland",
+      accountId: BOB_ACCOUNT_ID,
       privateKeyHex: "bc".repeat(32),
     };
 
@@ -718,15 +713,17 @@ describe("VpnRuntime", () => {
     const alice = {
       toriiUrl: "https://taira.sora.org",
       chainId: "chain-a",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     };
     const bob = {
       toriiUrl: "https://minamoto.sora.org",
       chainId: "chain-b",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 753,
-      accountId: "bob@wonderland",
+      accountId: BOB_ACCOUNT_ID,
       privateKeyHex: "bc".repeat(32),
     };
 
@@ -756,11 +753,11 @@ describe("VpnRuntime", () => {
     const ownerStatus = await runtime.getStatus(alice);
     expect(ownerStatus).toMatchObject({
       state: "connected",
-      sessionId: "sess_1",
+      sessionId: VPN_SESSION_ID,
       remoteSessionActive: true,
     });
     expect(getVpnSessionMock).toHaveBeenCalledWith(
-      "sess_1",
+      VPN_SESSION_ID,
       expect.any(Object),
     );
   });
@@ -775,8 +772,9 @@ describe("VpnRuntime", () => {
     const owner = {
       toriiUrl: "https://taira.sora.org",
       chainId: "chain-a",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     };
 
@@ -811,8 +809,9 @@ describe("VpnRuntime", () => {
       runtime.connect({
         toriiUrl: "https://taira.sora.org",
         chainId: "chain",
+        networkId: TAIRA_NETWORK_ID,
         networkPrefix: 369,
-        accountId: "alice@wonderland",
+        accountId: ALICE_ACCOUNT_ID,
         privateKeyHex: "ab".repeat(32),
         signingAlgorithm: "secp256k1",
         exitClass: "standard",
@@ -829,7 +828,7 @@ describe("VpnRuntime", () => {
   it("creates no session until the accepted payment is proven in a finalized block", async () => {
     vi.useFakeTimers();
     let statusKind: "Committed" | "Applied" = "Committed";
-    let finalizedBlockHeight = VPN_PAYMENT_BLOCK_HEIGHT - 1;
+    let blockEvidenceAvailable = false;
     getTransactionStatusMock.mockImplementation(async () =>
       statusKind === "Committed"
         ? committedPaymentStatus()
@@ -838,25 +837,15 @@ describe("VpnRuntime", () => {
     nodeFetchMock.mockImplementation(async (input: unknown) => {
       const url = new URL(String(input));
       if (url.pathname === `/v1/explorer/transactions/${VPN_PAYMENT_HASH}`) {
-        return finalityResponse({
-          hash: VPN_PAYMENT_HASH,
-          block: VPN_PAYMENT_BLOCK_HEIGHT,
-          status: "Committed",
-        });
+        return finalityResponse(explorerPaymentTransaction());
       }
       if (url.pathname === `/v1/explorer/blocks/${VPN_PAYMENT_BLOCK_HEIGHT}`) {
-        return finalityResponse({
-          hash: VPN_PAYMENT_BLOCK_HASH,
-          height: VPN_PAYMENT_BLOCK_HEIGHT,
-          transactions_hash: VPN_PAYMENT_HASH,
-          transactions_total: 1,
-        });
-      }
-      if (url.pathname === "/v1/explorer/metrics") {
-        return finalityResponse({
-          block: VPN_PAYMENT_BLOCK_HEIGHT,
-          finalized_block: finalizedBlockHeight,
-        });
+        if (!blockEvidenceAvailable) {
+          return new Response("Block evidence not yet available", {
+            status: 404,
+          });
+        }
+        return finalityResponse(explorerPaymentBlock());
       }
       throw new Error(`Unexpected VPN finality request: ${url.pathname}`);
     });
@@ -870,8 +859,9 @@ describe("VpnRuntime", () => {
     const connect = runtime.connect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
       exitClass: "standard",
     });
@@ -901,36 +891,30 @@ describe("VpnRuntime", () => {
     );
     expect(createVpnSessionMock).not.toHaveBeenCalled();
 
-    finalizedBlockHeight = VPN_PAYMENT_BLOCK_HEIGHT;
+    blockEvidenceAvailable = true;
     await vi.advanceTimersByTimeAsync(1_000);
 
     await expect(connect).resolves.toMatchObject({ state: "connected" });
     expect(createVpnSessionMock).toHaveBeenCalled();
+    expect(
+      nodeFetchMock.mock.calls.every(
+        ([input]) => new URL(String(input)).pathname !== "/v1/explorer/metrics",
+      ),
+    ).toBe(true);
   });
 
   it("rejects mismatched finalized-block evidence before creating a session", async () => {
     nodeFetchMock.mockImplementation(async (input: unknown) => {
       const url = new URL(String(input));
       if (url.pathname === `/v1/explorer/transactions/${VPN_PAYMENT_HASH}`) {
-        return finalityResponse({
-          hash: "aa".repeat(32),
-          block: VPN_PAYMENT_BLOCK_HEIGHT,
-          status: "Committed",
-        });
+        return finalityResponse(
+          explorerPaymentTransaction(
+            "hash:ADADADADADADADADADADADADADADADADADADADADADADADADADADADADADADADAD#C635",
+          ),
+        );
       }
       if (url.pathname === `/v1/explorer/blocks/${VPN_PAYMENT_BLOCK_HEIGHT}`) {
-        return finalityResponse({
-          hash: VPN_PAYMENT_BLOCK_HASH,
-          height: VPN_PAYMENT_BLOCK_HEIGHT,
-          transactions_hash: VPN_PAYMENT_HASH,
-          transactions_total: 1,
-        });
-      }
-      if (url.pathname === "/v1/explorer/metrics") {
-        return finalityResponse({
-          block: VPN_PAYMENT_BLOCK_HEIGHT,
-          finalized_block: VPN_PAYMENT_BLOCK_HEIGHT,
-        });
+        return finalityResponse(explorerPaymentBlock());
       }
       throw new Error(`Unexpected VPN finality request: ${url.pathname}`);
     });
@@ -945,8 +929,9 @@ describe("VpnRuntime", () => {
       runtime.connect({
         toriiUrl: "https://taira.sora.org",
         chainId: "chain",
+        networkId: TAIRA_NETWORK_ID,
         networkPrefix: 369,
-        accountId: "alice@wonderland",
+        accountId: ALICE_ACCOUNT_ID,
         privateKeyHex: "ab".repeat(32),
         exitClass: "standard",
       }),
@@ -961,7 +946,7 @@ describe("VpnRuntime", () => {
   it("rewrites torii relay host markers before handing them to the controller", async () => {
     createVpnSessionMock.mockResolvedValueOnce({
       sessionId: "sess_torii_marker",
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       exitClass: "standard",
       relayEndpoint: "/dns/torii/udp/9443/quic",
       leaseSecs: 600,
@@ -980,7 +965,7 @@ describe("VpnRuntime", () => {
     });
     getVpnSessionMock.mockResolvedValueOnce({
       sessionId: "sess_torii_marker",
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       exitClass: "standard",
       relayEndpoint: "/dns/torii/udp/9443/quic",
       leaseSecs: 600,
@@ -1007,8 +992,9 @@ describe("VpnRuntime", () => {
     const connected = await runtime.connect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
       exitClass: "standard",
     });
@@ -1025,7 +1011,7 @@ describe("VpnRuntime", () => {
   it("synthesizes controller default routes for live-style empty torii route pushes", async () => {
     createVpnSessionMock.mockResolvedValueOnce({
       sessionId: "sess_default_routes",
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       exitClass: "standard",
       relayEndpoint: "/dns/torii/udp/9443/quic",
       leaseSecs: 600,
@@ -1047,7 +1033,7 @@ describe("VpnRuntime", () => {
     });
     getVpnSessionMock.mockResolvedValueOnce({
       sessionId: "sess_default_routes",
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       exitClass: "standard",
       relayEndpoint: "/dns/torii/udp/9443/quic",
       leaseSecs: 600,
@@ -1077,8 +1063,9 @@ describe("VpnRuntime", () => {
     await runtime.connect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
       exitClass: "standard",
     });
@@ -1091,122 +1078,6 @@ describe("VpnRuntime", () => {
         routePushes: ["0.0.0.0/0", "::/0"],
       }),
     );
-  });
-
-  it("normalizes stale SORA-prefixed account ids for vpn auth calls", async () => {
-    const controller = createControllerMock();
-    const runtime = new VpnRuntime({
-      userDataPath,
-      helperVersion: "embedded-1.0.0",
-      controller,
-    });
-    const privateKey = Buffer.from("ab".repeat(32), "hex");
-
-    await runtime.connect({
-      toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
-      accountId: "sorauLegacyVisibleAccount1234567890",
-      networkPrefix: 369,
-      privateKeyHex: "ab".repeat(32),
-      exitClass: "standard",
-    });
-    expect(createVpnQuoteMock).toHaveBeenCalledWith(
-      {
-        exitClass: "standard",
-        meteringPublicKeyHex: expect.stringMatching(/^[\da-f]{64}$/),
-      },
-      {
-        canonicalAuth: {
-          accountId: "testuLegacyVisibleAccount1234567890",
-          privateKey,
-        },
-      },
-    );
-    expect(quoteAndSignTransactionMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        chainId: "chain",
-        authority: "testuLegacyVisibleAccount1234567890",
-        instructions: [
-          {
-            wire_id: "OpenVpnLeaseEscrow",
-            payload_hex: "abcd",
-          },
-        ],
-        feePayment: {
-          payer: "authority",
-          chargeLimits: [],
-          gasLimit: null,
-        },
-        privateKey,
-        privateKeyAlgorithm: "ed25519",
-      }),
-      {
-        canonicalAuth: {
-          accountId: "testuLegacyVisibleAccount1234567890",
-          privateKey,
-        },
-      },
-    );
-    expect(submitTransactionMock).toHaveBeenCalledWith(
-      Buffer.from("signed-vpn-payment"),
-    );
-    expect(createVpnSessionMock).toHaveBeenCalledWith(
-      {
-        exitClass: "standard",
-        quoteId: "11".repeat(32),
-        paymentTxHash: "cd".repeat(32),
-        meteringPublicKeyHex: expect.stringMatching(/^[\da-f]{64}$/),
-      },
-      {
-        canonicalAuth: {
-          accountId: "testuLegacyVisibleAccount1234567890",
-          privateKey,
-        },
-      },
-    );
-
-    await runtime.getStatus({
-      toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
-      accountId: "sorauLegacyVisibleAccount1234567890",
-      networkPrefix: 369,
-      privateKeyHex: "ab".repeat(32),
-    });
-    expect(getVpnSessionMock).toHaveBeenCalledWith("sess_1", {
-      canonicalAuth: {
-        accountId: "testuLegacyVisibleAccount1234567890",
-        privateKey,
-      },
-    });
-
-    await runtime.disconnect({
-      toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
-      accountId: "sorauLegacyVisibleAccount1234567890",
-      networkPrefix: 369,
-      privateKeyHex: "ab".repeat(32),
-    });
-    expect(deleteVpnSessionMock).toHaveBeenCalledWith("sess_1", {
-      canonicalAuth: {
-        accountId: "testuLegacyVisibleAccount1234567890",
-        privateKey,
-      },
-    });
-
-    await runtime.listReceipts({
-      toriiUrl: "https://taira.sora.org",
-      chainId: "chain",
-      accountId: "sorauLegacyVisibleAccount1234567890",
-      networkPrefix: 369,
-      privateKeyHex: "ab".repeat(32),
-    });
-    expect(listVpnReceiptsMock).toHaveBeenCalledWith({
-      canonicalAuth: {
-        accountId: "testuLegacyVisibleAccount1234567890",
-        privateKey,
-      },
-    });
   });
 
   it("reports unavailable availability when the profile endpoint is missing", async () => {
@@ -1275,10 +1146,7 @@ describe("VpnRuntime", () => {
     expect(listVpnReceiptsMock).not.toHaveBeenCalled();
   });
 
-  it("marks remote cleanup pending when the local disconnect succeeds but the remote delete fails", async () => {
-    deleteVpnSessionMock.mockRejectedValueOnce(
-      new Error("remote delete failed"),
-    );
+  it("keeps the remote lease settlement-pending after local disconnect", async () => {
     const controller = createControllerMock();
     const runtime = new VpnRuntime({
       userDataPath,
@@ -1289,8 +1157,9 @@ describe("VpnRuntime", () => {
     await runtime.connect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
       exitClass: "standard",
     });
@@ -1298,14 +1167,16 @@ describe("VpnRuntime", () => {
     const disconnected = await runtime.disconnect({
       toriiUrl: "https://taira.sora.org",
       chainId: "chain",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     });
 
-    expect(disconnected.state).toBe("remote-delete-pending");
-    expect(disconnected.lastReceipt?.receiptSource).toBe("local-fallback");
+    expect(disconnected.state).toBe("settlement-pending");
+    expect(disconnected.lastReceipt).toBeNull();
     expect(controller.disconnect).toHaveBeenCalled();
+    expect(deleteVpnSessionMock).not.toHaveBeenCalled();
   });
 
   it("disconnects the local tunnel without attempting a remote mutation", async () => {
@@ -1318,8 +1189,9 @@ describe("VpnRuntime", () => {
     const owner = {
       toriiUrl: "https://taira.sora.org",
       chainId: "chain-a",
+      networkId: TAIRA_NETWORK_ID,
       networkPrefix: 369,
-      accountId: "alice@wonderland",
+      accountId: ALICE_ACCOUNT_ID,
       privateKeyHex: "ab".repeat(32),
     };
 
@@ -1331,7 +1203,7 @@ describe("VpnRuntime", () => {
     expect(controller.disconnect).toHaveBeenCalled();
     expect(deleteVpnSessionMock).not.toHaveBeenCalled();
     expect(disconnected).toMatchObject({
-      state: "remote-delete-pending",
+      state: "settlement-pending",
       systemTunnelActive: false,
       remoteSessionActive: true,
     });

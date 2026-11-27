@@ -2,12 +2,38 @@ export const KAIGI_MEETING_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const KAIGI_INVITE_SECRET_BYTES = 24;
 export const KAIGI_INVITE_SECRET_BASE64URL_LENGTH = 32;
 
-export type KaigiMeetingPrivacy = "private" | "transparent";
-export type KaigiPeerIdentityReveal = "Hidden" | "RevealAfterJoin";
+export const KAIGI_MEETING_PRIVACY = "transparent" as const;
+export const KAIGI_PEER_IDENTITY_REVEAL = "RevealAfterJoin" as const;
+
+export type KaigiMeetingPrivacy = typeof KAIGI_MEETING_PRIVACY;
+export type KaigiPeerIdentityReveal = typeof KAIGI_PEER_IDENTITY_REVEAL;
 
 export type KaigiInvite = {
   callId: string;
   inviteSecretBase64Url: string;
+  privacyMode: KaigiMeetingPrivacy;
+  peerIdentityReveal: KaigiPeerIdentityReveal;
+};
+
+export const requireCurrentKaigiMeetingProfile = (input: {
+  privacyMode: unknown;
+  peerIdentityReveal: unknown;
+}): {
+  privacyMode: KaigiMeetingPrivacy;
+  peerIdentityReveal: KaigiPeerIdentityReveal;
+} => {
+  if (
+    input.privacyMode !== KAIGI_MEETING_PRIVACY ||
+    input.peerIdentityReveal !== KAIGI_PEER_IDENTITY_REVEAL
+  ) {
+    throw new Error(
+      "Kaigi invite must use the transparent RevealAfterJoin meeting profile.",
+    );
+  }
+  return {
+    privacyMode: KAIGI_MEETING_PRIVACY,
+    peerIdentityReveal: KAIGI_PEER_IDENTITY_REVEAL,
+  };
 };
 
 const canonicalDomainLabelPattern = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/;
@@ -152,6 +178,8 @@ export const buildKaigiInvite = (
   inviteSecretBase64Url: requireKaigiInviteSecretBase64Url(
     inviteSecretBase64Url,
   ),
+  privacyMode: KAIGI_MEETING_PRIVACY,
+  peerIdentityReveal: KAIGI_PEER_IDENTITY_REVEAL,
 });
 
 const buildKaigiInviteQuery = (invite: KaigiInvite): string => {

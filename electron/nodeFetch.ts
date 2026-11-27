@@ -8,6 +8,15 @@ type RawUtf8FetchInit = RequestInit & {
   [RAW_UTF8_HEADERS_INIT_KEY]?: Record<string, string>;
 };
 
+export class ResponseByteLimitError extends Error {
+  constructor() {
+    super("Response exceeds its byte bound.");
+    this.name = "ResponseByteLimitError";
+  }
+}
+
+export type NodeFetchOptions = { maxResponseBytes?: number };
+
 const normalizeResponseHeaders = (headers: IncomingHttpHeaders) => {
   const normalized = new Headers();
   for (const [key, value] of Object.entries(headers)) {
@@ -231,7 +240,16 @@ const normalizeRequestHeaders = (
 export const nodeFetch = async (
   input: Parameters<typeof fetch>[0],
   init?: Parameters<typeof fetch>[1],
+  options: NodeFetchOptions = {},
 ): Promise<Response> => {
+  const { maxResponseBytes } = options;
+  if (
+    maxResponseBytes !== undefined &&
+    (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 0)
+  )
+    throw new RangeError(
+      "Response byte bound must be a non-negative safe integer.",
+    );
   const sanitizedInit = sanitizeFetchInit(init) as RawUtf8FetchInit | undefined;
   const rawUtf8Headers = normalizeRawUtf8Headers(sanitizedInit);
   const method = normalizeMethod(input, sanitizedInit);
@@ -283,19 +301,59 @@ export const nodeFetch = async (
       },
       (response) => {
         const chunks: Buffer[] = [];
+        const status = response.statusCode ?? 500;
+        const hasBody =
+          method !== "HEAD" &&
+          status !== 204 &&
+          status !== 205 &&
+          status !== 304;
+        let responseBytes = 0;
+        const rejectOversizedResponse = () => {
+          chunks.length = 0;
+          const error = new ResponseByteLimitError();
+          finishReject(error);
+          nodeRequest.destroy(error);
+        };
+        response.on("error", finishReject);
+        const declaredLength = response.headers["content-length"];
+        if (
+          hasBody &&
+          maxResponseBytes !== undefined &&
+          declaredLength !== undefined &&
+          (typeof declaredLength !== "string" ||
+            !/^(?:0|[1-9][0-9]*)$/u.test(declaredLength) ||
+            Number(declaredLength) > maxResponseBytes)
+        ) {
+          rejectOversizedResponse();
+          return;
+        }
 
         response.on("data", (chunk) => {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          if (settled) return;
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          if (
+            maxResponseBytes !== undefined &&
+            bytes.byteLength > maxResponseBytes - responseBytes
+          ) {
+            rejectOversizedResponse();
+            return;
+          }
+          responseBytes += bytes.byteLength;
+          if (hasBody) chunks.push(bytes);
         });
-        response.on("error", finishReject);
         response.on("end", () => {
-          finishResolve(
-            new Response(Buffer.concat(chunks), {
-              status: response.statusCode ?? 500,
-              statusText: response.statusMessage ?? "",
-              headers: normalizeResponseHeaders(response.headers),
-            }),
-          );
+          if (settled) return;
+          try {
+            finishResolve(
+              new Response(hasBody ? Buffer.concat(chunks) : null, {
+                status,
+                statusText: response.statusMessage ?? "",
+                headers: normalizeResponseHeaders(response.headers),
+              }),
+            );
+          } catch (error) {
+            finishReject(error);
+          }
         });
       },
     );

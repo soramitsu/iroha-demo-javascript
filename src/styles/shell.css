@@ -175,15 +175,6 @@
   letter-spacing: -0.02em;
 }
 
-.brand-network {
-  max-width: 210px;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: 0.7rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .header-rail {
   position: relative;
   z-index: 2;
@@ -199,7 +190,7 @@
 }
 
 .header-connect,
-.network-control,
+.network-status-chip,
 .utility-menu {
   position: relative;
   z-index: 2;
@@ -223,7 +214,7 @@
 }
 
 .header-connect-trigger,
-.network-control,
+.network-status-chip,
 .utility-menu-trigger,
 .mobile-nav-trigger,
 .sidebar-close {
@@ -242,7 +233,7 @@
 }
 
 .header-connect-trigger:hover:not(:disabled),
-.network-control:hover,
+.network-status-chip:hover,
 .utility-menu-trigger:hover,
 .mobile-nav-trigger:hover:not(:disabled),
 .sidebar-close:hover:not(:disabled) {
@@ -254,7 +245,7 @@
 }
 
 .header-connect-trigger:active:not(:disabled),
-.network-control:active,
+.network-status-chip:active,
 .utility-menu-trigger:active,
 .mobile-nav-trigger:active:not(:disabled),
 .sidebar-close:active:not(:disabled) {
@@ -390,17 +381,30 @@
   font-size: 0.76rem;
 }
 
-.network-control {
+.network-status-chip {
   height: 44px;
+  max-width: 220px;
   padding-block: 0;
-  padding-inline: 11px 8px;
+  padding-inline: 11px 13px;
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: none;
 }
 
-.network-control > svg,
+.network-status-icon {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+}
+
+.network-status-icon > svg,
 .utility-menu-trigger > svg,
 .mobile-nav-trigger > svg,
 .sidebar-close > svg {
@@ -409,24 +413,45 @@
   flex: 0 0 18px;
 }
 
-.network-control-label {
-  color: var(--color-text-muted);
-  font-size: 0.72rem;
-  font-weight: 650;
+.network-status-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.network-profile-select {
-  width: auto;
-  max-width: 180px;
-  min-height: 44px;
-  padding: 5px 26px 5px 8px;
-  border: 0;
-  border-radius: 8px;
-  color: var(--color-text-strong);
-  background-color: transparent;
-  box-shadow: none;
-  font-size: 0.78rem;
-  font-weight: 700;
+.network-status-dot {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 9px;
+  display: inline-block;
+  border-radius: 50%;
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px var(--color-success-soft);
+}
+
+.network-status-dot.is-pending {
+  background: var(--color-text-muted);
+  box-shadow: 0 0 0 3px var(--color-surface-soft);
+}
+
+.network-status-dot.is-warning {
+  background: var(--color-warning);
+  box-shadow: 0 0 0 3px var(--color-warning-soft);
+}
+
+.network-status-dot.is-danger {
+  background: var(--color-danger);
+  box-shadow: 0 0 0 3px var(--color-danger-soft);
+}
+
+.network-status-icon > .network-status-dot {
+  position: absolute;
+  inset-block-end: -2px;
+  inset-inline-end: -3px;
+  width: 8px;
+  height: 8px;
+  box-shadow: 0 0 0 2px var(--color-surface-raised);
 }
 
 .utility-menu-trigger {
@@ -530,6 +555,7 @@
 
 .nav-groups,
 .sidebar-footer {
+  flex: 0 0 auto;
   display: grid;
   grid-auto-flow: row;
   gap: 4px;
@@ -622,11 +648,11 @@
 
 .nav-label {
   min-width: 0;
-  overflow: hidden;
   font-size: 0.82rem;
   font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  hyphens: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .nav-tooltip {
@@ -691,8 +717,7 @@
   gap: var(--space-4);
   border-bottom: 1px solid var(--color-border);
   background: var(--frost-panel-raised);
-  box-shadow: inset 0 -1px 0
-    color-mix(in srgb, var(--gi-shadow) 24%, transparent);
+  box-shadow: none;
   backdrop-filter: var(--frost-filter-soft);
   -webkit-backdrop-filter: var(--frost-filter-soft);
 }
@@ -720,6 +745,34 @@
   font-size: 0.7rem;
   font-weight: 650;
   letter-spacing: 0.04em;
+}
+
+.workspace-parent-link {
+  min-height: 32px;
+  margin-inline-start: -4px;
+  padding-inline: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 8px;
+  color: inherit;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.workspace-parent-link:hover {
+  color: var(--color-text-strong);
+}
+
+.workspace-parent-link > svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  transform: scaleX(-1);
+}
+
+:root[dir="rtl"] .workspace-parent-link > svg {
+  transform: none;
 }
 
 .workspace-actions {
@@ -815,66 +868,16 @@ main {
   box-shadow: none;
 }
 
-@media (min-width: 1180px) {
+@media (min-width: 761px) {
   .nav-tooltip {
     display: none;
   }
 }
 
 @media (min-width: 761px) and (max-width: 1179px) {
-  .app-shell {
-    grid-template-columns: 72px minmax(0, 1fr);
-  }
-
-  .sidebar {
-    width: 72px;
-    padding-inline: 7px;
-  }
-
-  .sidebar-heading {
-    justify-content: center;
-    padding-inline: 0;
-  }
-
-  .sidebar-heading .nav-title,
-  .nav-group-label,
-  .nav-label {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border: 0;
-  }
-
-  .nav-group {
-    gap: 3px;
-    padding-bottom: 8px;
-  }
-
-  .nav-group + .nav-group {
-    padding-top: 8px;
-    border-top: 1px solid var(--color-border);
-  }
-
-  .nav-link {
-    width: 56px;
-    min-height: 48px;
-    padding: 7px;
-    justify-content: center;
-  }
-
-  .nav-icon-shell {
-    width: 32px;
-    height: 32px;
-    flex-basis: 32px;
-  }
-
-  .utility-menu-account,
-  .network-control-label {
+  .app-shell { grid-template-columns: 200px minmax(0, 1fr); }
+  .sidebar { width: 200px; }
+  .utility-menu-account {
     display: none;
   }
 
@@ -889,8 +892,8 @@ main {
     display: none;
   }
 
-  .network-profile-select {
-    max-width: 138px;
+  .network-status-chip {
+    max-width: 176px;
   }
 
   .workspace-header,
@@ -901,12 +904,8 @@ main {
 }
 
 @media (max-width: 900px) {
-  .brand-network {
-    display: none;
-  }
-
   .header-connect-trigger,
-  .network-control {
+  .network-status-chip {
     width: 44px;
     min-width: 44px;
     height: 44px;
@@ -919,17 +918,8 @@ main {
     font-size: 0;
   }
 
-  .network-profile-select {
-    position: absolute;
-    inset: 0;
-    width: 44px;
-    max-width: none;
-    height: 44px;
-    min-height: 44px;
-    margin: 0;
-    padding: 0;
-    cursor: pointer;
-    opacity: 0;
+  .network-status-name {
+    display: none;
   }
 }
 
@@ -965,10 +955,6 @@ main {
     flex-basis: 38px;
   }
 
-  .brand-network {
-    max-width: 30vw;
-  }
-
   .header-rail {
     flex: 0 0 auto;
     width: auto;
@@ -977,7 +963,7 @@ main {
   }
 
   .header-connect-trigger,
-  .network-control,
+  .network-status-chip,
   .utility-menu-trigger {
     width: 44px;
     min-width: 44px;
@@ -991,7 +977,6 @@ main {
     font-size: 0;
   }
 
-  .network-control-label,
   .utility-menu-account,
   .utility-menu-trigger > svg:last-child {
     position: absolute;
@@ -1003,19 +988,6 @@ main {
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
-  }
-
-  .network-profile-select {
-    position: absolute;
-    inset: 0;
-    width: 44px;
-    max-width: none;
-    height: 44px;
-    min-height: 44px;
-    margin: 0;
-    padding: 0;
-    cursor: pointer;
-    opacity: 0;
   }
 
   .utility-menu-panel,
@@ -1086,7 +1058,7 @@ main {
 
 @media (prefers-reduced-motion: reduce) {
   .header-connect-trigger:hover:not(:disabled),
-  .network-control:hover,
+  .network-status-chip:hover,
   .utility-menu-trigger:hover,
   .mobile-nav-trigger:hover:not(:disabled),
   .sidebar-close:hover:not(:disabled) {
@@ -1112,3 +1084,10 @@ main {
 :root[dir="rtl"] .nav-link:focus-visible .nav-tooltip {
   transform: translateY(-50%) translateX(0);
 }
+
+.app-shell.is-onboarding { grid-template-columns: minmax(0, 1fr); }
+.is-onboarding .workspace { max-width: 1000px; width: 100%; margin-inline: auto; }
+.nav-group-items { display: grid; gap: 2px; }
+.nav-group-toggle { min-height: 44px; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: transparent; color: var(--color-text-muted); border: 0; box-shadow: none; text-align: start; font-size: .75rem; }
+.nav-group-toggle .app-icon { transition: transform var(--duration-fast) var(--ease-standard); }
+.nav-group-toggle .is-expanded { transform: rotate(90deg); }

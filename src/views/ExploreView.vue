@@ -138,7 +138,7 @@ const explorerUrl = computed(
     CHAIN_PRESETS.find(
       (preset) =>
         preset.connection.toriiUrl === session.connection.toriiUrl &&
-        preset.connection.chainId === session.connection.chainId &&
+        preset.connection.networkId === session.connection.networkId &&
         preset.connection.networkPrefix === session.connection.networkPrefix,
     )?.explorerUrl ?? "",
 );
@@ -232,7 +232,16 @@ const refresh = async () => {
   qrError.value = false;
   try {
     const [metricsResult, qrResult] = await Promise.allSettled([
-      Promise.resolve().then(() => getExplorerMetrics(toriiUrl)),
+      accountId
+        ? Promise.resolve().then(() =>
+            getExplorerMetrics({
+              toriiUrl,
+              networkId: session.connection.networkId,
+              networkPrefix: session.connection.networkPrefix,
+              accountId,
+            }),
+          )
+        : Promise.resolve(null),
       accountId
         ? Promise.resolve().then(() =>
             getExplorerAccountQr({
@@ -283,7 +292,12 @@ const copyQr = async () => {
 };
 
 watch(
-  () => [session.connection.toriiUrl, requestAccountId.value],
+  () => [
+    session.connection.toriiUrl,
+    session.connection.networkId,
+    session.connection.networkPrefix,
+    requestAccountId.value,
+  ],
   () => {
     refresh();
   },

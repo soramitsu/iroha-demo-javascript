@@ -82,9 +82,9 @@
           <span class="kv-label">{{ t("Session ID") }}</span>
           <span class="kv-value">{{ scannedConnectSession.sid }}</span>
         </div>
-        <div v-if="scannedConnectSession.chainId" class="kv monospace">
-          <span class="kv-label">{{ t("Chain ID") }}</span>
-          <span class="kv-value">{{ scannedConnectSession.chainId }}</span>
+        <div class="kv monospace">
+          <span class="kv-label">{{ t("Network ID") }}</span>
+          <span class="kv-value">{{ scannedConnectSession.networkId }}</span>
         </div>
         <div v-if="scannedConnectSession.node" class="kv monospace">
           <span class="kv-label">{{ t("Endpoint") }}</span>
@@ -287,7 +287,7 @@ const activeConnectAccountId = computed(
 const currentConnectContextKey = computed(() =>
   JSON.stringify([
     session.connection.toriiUrl,
-    session.connection.chainId,
+    session.connection.networkId,
     session.connection.networkPrefix,
     activeConnectAccountId.value,
   ]),
@@ -300,11 +300,14 @@ const requireMatchingConnectNetwork = async (
     parsed,
     session.connection,
     {
-      requireChainId: true,
+      requireNetworkId: true,
       requireNode: true,
     },
   );
-  const inspection = await inspectEndpoint(activeNetwork);
+  const inspection = await inspectEndpoint({
+    ...activeNetwork,
+    accountId: activeConnectAccountId.value,
+  });
   assertIrohaConnectEndpointCanPair(inspection);
   return activeNetwork;
 };
@@ -329,8 +332,8 @@ const pendingConnectionDetails = computed<IrohaConnectDetail[]>(() => {
     },
     { label: t("Session ID"), value: parsed.sid, monospace: true },
     {
-      label: t("Chain ID"),
-      value: displayOptional(parsed.chainId),
+      label: t("Network ID"),
+      value: displayOptional(parsed.networkId),
       monospace: true,
     },
     {
@@ -394,8 +397,8 @@ const buildSigningRequestDetails = (
       monospace: true,
     },
     {
-      label: t("Chain ID"),
-      value: parsed.chainId || session.connection.chainId,
+      label: t("Network ID"),
+      value: parsed.networkId,
       monospace: true,
     },
     {
@@ -581,7 +584,7 @@ const approveOpenConnectFrame = async (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
   appPublicKeyHex: string,
-  requestedChainId: string,
+  requestedNetworkId: string,
   permissions: ConnectPermissions | null,
 ) => {
   const network = requireCurrentScannedConnection(socket);
@@ -601,21 +604,22 @@ const approveOpenConnectFrame = async (
   if (!accountId) {
     throw new Error("Choose an active wallet before approving IrohaConnect.");
   }
-  validateIrohaConnectNetworkClaim({ chainId: requestedChainId }, network, {
+  validateIrohaConnectNetworkClaim({ networkId: requestedNetworkId }, network, {
     label: "The IrohaConnect relay request",
-    requireChainId: true,
+    requireNetworkId: true,
   });
   const prepared = await prepareIrohaConnectSession({
     context: {
       toriiUrl: network.toriiUrl,
       chainId: network.chainId,
+      networkId: network.networkId,
       networkPrefix: network.networkPrefix,
       accountId,
     },
     sid: parsed.sid,
     appPublicKeyHex,
     relayToken: parsed.relayToken,
-    requestedChainId,
+    requestedNetworkId,
     permissions,
   });
   requireCurrentScannedConnection(socket);
@@ -702,7 +706,7 @@ const handleScannedConnectMessage = async (
       socket,
       parsed,
       frame.control.appPublicKeyHex,
-      frame.control.constraints.chainId,
+      frame.control.constraints.networkId,
       frame.control.permissions,
     );
   } catch (error) {
@@ -743,9 +747,8 @@ const approveScannedConnectSession = async (parsed: ParsedIrohaConnectUri) => {
     scannedConnectContextKey = approvalContextKey;
     const validatedSession: ParsedIrohaConnectUri = {
       ...parsed,
-      chainId: network.chainId,
+      networkId: network.networkId,
       node: network.toriiUrl,
-      networkPrefix: network.networkPrefix,
     };
     const accountId =
       getPublicAccountId(session.activeAccount, network.networkPrefix) || "";
@@ -755,6 +758,7 @@ const approveScannedConnectSession = async (parsed: ParsedIrohaConnectUri) => {
     setIrohaConnectContext({
       toriiUrl: network.toriiUrl,
       chainId: network.chainId,
+      networkId: network.networkId,
       networkPrefix: network.networkPrefix,
       accountId,
     });

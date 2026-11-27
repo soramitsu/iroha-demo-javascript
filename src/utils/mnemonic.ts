@@ -40,8 +40,14 @@ export const mnemonicToPrivateKeyHex = (phrase: string) => {
     throw new Error("Invalid recovery phrase");
   }
   const seed = mnemonicToSeedSync(normalized);
-  const keyBytes = seed.slice(0, 32);
-  return bytesToHex(keyBytes);
+  try {
+    return bytesToHex(seed.subarray(0, 32));
+  } finally {
+    seed.fill(0);
+  }
 };
 
 export const normalizeMnemonicPhrase = (phrase: string) => cleanPhrase(phrase);
+
+export const isValidMnemonicPhrase = (phrase: string): boolean =>
+  validateMnemonic(cleanPhrase(phrase), wordlist);

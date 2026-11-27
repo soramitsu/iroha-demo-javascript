@@ -63,8 +63,7 @@ pre,
 .monospace,
 .meta-value,
 .kv-value,
-.utility-menu-account,
-.network-profile-select {
+.utility-menu-account {
   font-variant-numeric: tabular-nums;
   unicode-bidi: plaintext;
 }

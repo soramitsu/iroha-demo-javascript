@@ -12,25 +12,28 @@
     "paths": {
       "@/*": ["src/*"],
       "@iroha/iroha-js": [
-        "node_modules/.cache/iroha-sdk-compat/active/index.d.ts"
+        "../iroha/javascript/iroha_js/index.d.ts"
       ],
       "@iroha/iroha-js/address": [
-        "node_modules/.cache/iroha-sdk-compat/active/index.d.ts"
+        "../iroha/javascript/iroha_js/index.d.ts"
       ],
       "@iroha/iroha-js/connect-browser": [
-        "node_modules/.cache/iroha-sdk-compat/active/connect.browser.d.ts"
+        "../iroha/javascript/iroha_js/connect.browser.d.ts"
       ],
       "@iroha/iroha-js/canonical-request": [
-        "node_modules/.cache/iroha-sdk-compat/active/canonical-request.d.ts"
+        "../iroha/javascript/iroha_js/canonical-request.d.ts"
       ],
       "@iroha/iroha-js/smart-contract-deployment": [
-        "node_modules/.cache/iroha-sdk-compat/active/smart-contract-deployment.d.ts"
+        "../iroha/javascript/iroha_js/smart-contract-deployment.d.ts"
       ],
       "@iroha/iroha-js/crypto": [
-        "node_modules/.cache/iroha-sdk-compat/active/index.d.ts"
+        "../iroha/javascript/iroha_js/index.d.ts"
       ],
       "@iroha/iroha-js/sccp": [
-        "node_modules/.cache/iroha-sdk-compat/active/index.d.ts"
+        "../iroha/javascript/iroha_js/index.d.ts"
+      ],
+      "@iroha/connect-widget/sakura": [
+        "../iroha/javascript/iroha_connect_widget/sakura.d.ts"
       ]
     }
   }

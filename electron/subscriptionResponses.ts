@@ -187,6 +187,9 @@ const requireCanonicalNftId = (value: unknown, label: string): string => {
   return literal;
 };
 
+export const normalizeCanonicalSubscriptionId = (value: unknown): string =>
+  requireCanonicalNftId(value, "subscriptionId");
+
 const requireCanonicalAccountId = (value: unknown, label: string): string => {
   const literal = requireCanonicalText(value, label);
   try {

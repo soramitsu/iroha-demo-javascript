@@ -6,12 +6,14 @@ import { useSessionStore } from "@/stores/session";
 import { translate } from "@/i18n/messages";
 
 const getNetworkStatsMock = vi.fn();
-const getGovernanceCitizenCountMock = vi.fn();
+const ALICE_ACCOUNT_ID =
+  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const TAIRA_NETWORK_ID =
+  "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
 
-vi.mock("@/services/iroha", () => ({
+vi.mock("@/services/iroha", async () => ({
+  ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,
   getNetworkStats: (input: unknown) => getNetworkStatsMock(input),
-  getGovernanceCitizenCount: (toriiUrl: string) =>
-    getGovernanceCitizenCountMock(toriiUrl),
 }));
 
 const t = (key: string, params?: Record<string, string | number>) =>
@@ -117,12 +119,7 @@ const statsResponse = () => ({
 describe("StatsView", () => {
   beforeEach(() => {
     getNetworkStatsMock.mockReset();
-    getGovernanceCitizenCountMock.mockReset();
     getNetworkStatsMock.mockResolvedValue(statsResponse());
-    getGovernanceCitizenCountMock.mockResolvedValue({
-      total: 42,
-      endpointAvailable: true,
-    });
     setActivePinia(createPinia());
   });
 
@@ -134,9 +131,22 @@ describe("StatsView", () => {
       connection: {
         toriiUrl: "http://localhost:8080",
         chainId: "chain",
-        assetDefinitionId: "xor#wonderland",
+        networkId: TAIRA_NETWORK_ID,
+        assetDefinitionId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
         networkPrefix: 369,
       },
+      accounts: [
+        {
+          displayName: "Alice",
+          domain: "default",
+          accountId: ALICE_ACCOUNT_ID,
+          publicKeyHex: "",
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: true,
+          localOnly: false,
+        },
+      ],
+      activeAccountId: ALICE_ACCOUNT_ID,
     });
     return mount(StatsView, {
       global: {
@@ -153,13 +163,12 @@ describe("StatsView", () => {
     return metric;
   };
 
-  it("renders the successful summary and exact governance citizen count", async () => {
+  it("renders the successful live network summary", async () => {
     const wrapper = mountView();
     await flushPromises();
 
     expect(wrapper.get(".stats-supply-line").text()).toContain("1.3M");
     expect(wrapper.get(".stats-supply-line").text()).toContain("XOR");
-    expect(getOverviewMetric(wrapper, t("Citizens")).text()).toContain("42");
     expect(getOverviewMetric(wrapper, t("Holders")).text()).toContain("3");
 
     const alert = wrapper.get('[data-testid="stats-readiness-alert"]');
@@ -171,11 +180,11 @@ describe("StatsView", () => {
       ),
     );
 
-    expect(getGovernanceCitizenCountMock).toHaveBeenCalledWith(
-      "http://localhost:8080",
-    );
     expect(getNetworkStatsMock).toHaveBeenCalledWith({
       toriiUrl: "http://localhost:8080",
+      networkId: TAIRA_NETWORK_ID,
+      networkPrefix: 369,
+      accountId: ALICE_ACCOUNT_ID,
       assetDefinitionId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
     });
   });
@@ -238,19 +247,5 @@ describe("StatsView", () => {
     expect(disclosures[1]?.attributes("open")).toBeDefined();
     expect(disclosures[1]?.text()).toContain("24H");
     expect(disclosures[1]?.text()).toContain(t("30 day issuance pulse"));
-  });
-
-  it("uses the exact citizen count endpoint instead of a lower-bound display", async () => {
-    getGovernanceCitizenCountMock.mockResolvedValueOnce({
-      total: 1,
-      endpointAvailable: true,
-    });
-
-    const wrapper = mountView();
-    await flushPromises();
-
-    const citizenMetric = getOverviewMetric(wrapper, t("Citizens"));
-    expect(citizenMetric.text()).toContain("1");
-    expect(citizenMetric.text()).not.toContain("1+");
   });
 });

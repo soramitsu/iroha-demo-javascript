@@ -43,30 +43,24 @@ const trimString = (value: unknown): string => String(value ?? "").trim();
 const isKaigiSignalKind = (value: unknown): value is KaigiSignalKind =>
   value === "offer" || value === "answer";
 
-const looksLikeSdp = (value: string): boolean => {
-  const trimmed = trimString(value);
+const hasExactKeys = (
+  value: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): boolean => {
+  const keys = Object.keys(value);
+  const allowed = new Set([...required, ...optional]);
   return (
-    trimmed.startsWith("v=0") ||
-    (trimmed.includes("m=") && trimmed.includes("a=ice-ufrag:")) ||
-    (trimmed.includes("\\r\\n") && trimmed.includes("a=ice-ufrag:"))
+    required.every((key) => Object.prototype.hasOwnProperty.call(value, key)) &&
+    keys.every((key) => allowed.has(key))
   );
 };
 
-const parseJsonLikeValue = (raw: string): unknown => {
-  const trimmed = trimString(raw);
-  try {
-    return JSON.parse(trimmed);
-  } catch (_error) {
-    if (
-      trimmed.includes(":") &&
-      /^(?:"(?:schema|kind|type|description|roomId|participantId|participantName|walletIdentity|sdp)")/.test(
-        trimmed,
-      )
-    ) {
-      return JSON.parse(`{${trimmed}}`);
-    }
-    throw new Error("Kaigi packet is invalid.");
+const requireCanonicalString = (value: unknown, label: string): string => {
+  if (typeof value !== "string" || !value || value.trim() !== value) {
+    throw new Error(`${label} must be a non-empty canonical string.`);
   }
+  return value;
 };
 
 export const normalizeKaigiParticipantId = (raw: string): string => {
@@ -107,6 +101,7 @@ export const buildKaigiSignalEnvelope = (
   const walletIdentity = trimString(input.walletIdentity);
   const descriptionType = input.description.type;
   const descriptionSdp = String(input.description.sdp ?? "");
+  const createdAtMs = input.createdAtMs ?? Date.now();
 
   if (!roomId) {
     throw new Error("Kaigi room ID is required.");
@@ -126,6 +121,9 @@ export const buildKaigiSignalEnvelope = (
   if (!trimString(descriptionSdp)) {
     throw new Error("Kaigi session description is missing SDP.");
   }
+  if (!Number.isSafeInteger(createdAtMs) || createdAtMs <= 0) {
+    throw new Error("Kaigi packet creation time is invalid.");
+  }
 
   return {
     schema: "kaigi-manual-signal/v1",
@@ -138,7 +136,7 @@ export const buildKaigiSignalEnvelope = (
       type: descriptionType,
       sdp: descriptionSdp,
     },
-    createdAtMs: input.createdAtMs ?? Date.now(),
+    createdAtMs,
   };
 };
 
@@ -147,51 +145,86 @@ export const stringifyKaigiSignalEnvelope = (
 ): string => JSON.stringify(envelope, null, 2);
 
 export const parseKaigiSignalEnvelope = (raw: string): KaigiSignalEnvelope => {
-  let parsed: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(trimString(raw)) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch (_error) {
     throw new Error("Kaigi packet is invalid.");
   }
-  const kind = parsed.kind;
-  const description =
-    parsed.description && typeof parsed.description === "object"
-      ? (parsed.description as Record<string, unknown>)
-      : null;
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    !hasExactKeys(
+      parsed as Record<string, unknown>,
+      [
+        "schema",
+        "kind",
+        "roomId",
+        "participantId",
+        "participantName",
+        "description",
+        "createdAtMs",
+      ],
+      ["walletIdentity"],
+    )
+  ) {
+    throw new Error("Kaigi packet does not match the current schema.");
+  }
+  const record = parsed as Record<string, unknown>;
+  const kind = record.kind;
+  const description = record.description;
 
-  if (parsed.schema !== "kaigi-manual-signal/v1") {
+  if (record.schema !== "kaigi-manual-signal/v1") {
     throw new Error("Unsupported Kaigi packet schema.");
   }
   if (!isKaigiSignalKind(kind)) {
     throw new Error("Kaigi packet kind must be offer or answer.");
   }
-  if (!description || !isKaigiSignalKind(description.type)) {
+  if (
+    !description ||
+    typeof description !== "object" ||
+    Array.isArray(description) ||
+    !hasExactKeys(description as Record<string, unknown>, ["type", "sdp"])
+  ) {
     throw new Error("Kaigi packet description is invalid.");
   }
-  if (description.type !== kind) {
+  const descriptionRecord = description as Record<string, unknown>;
+  if (!isKaigiSignalKind(descriptionRecord.type)) {
+    throw new Error("Kaigi packet description is invalid.");
+  }
+  if (descriptionRecord.type !== kind) {
     throw new Error("Kaigi packet kind must match the session description.");
   }
 
-  const roomId = trimString(parsed.roomId);
-  const participantName = trimString(parsed.participantName);
-  const participantId = normalizeKaigiParticipantId(
-    trimString(parsed.participantId),
+  const roomId = requireCanonicalString(record.roomId, "Kaigi packet room ID");
+  const participantName = requireCanonicalString(
+    record.participantName,
+    "Kaigi packet participant name",
   );
-  const sdp = String(description.sdp ?? "");
-  const createdAtMs = Number(parsed.createdAtMs);
-  const walletIdentity = trimString(parsed.walletIdentity);
-
-  if (!roomId) {
-    throw new Error("Kaigi packet room ID is required.");
+  const participantId = requireCanonicalString(
+    record.participantId,
+    "Kaigi packet participant ID",
+  );
+  if (normalizeKaigiParticipantId(participantId) !== participantId) {
+    throw new Error("Kaigi packet participant ID is not canonical.");
   }
-  if (!participantName) {
-    throw new Error("Kaigi packet participant name is required.");
-  }
-  if (!trimString(sdp)) {
+  if (
+    typeof descriptionRecord.sdp !== "string" ||
+    !trimString(descriptionRecord.sdp)
+  ) {
     throw new Error("Kaigi packet SDP is required.");
   }
-  if (!Number.isFinite(createdAtMs) || createdAtMs <= 0) {
+  const createdAtMs = record.createdAtMs;
+  if (!Number.isSafeInteger(createdAtMs) || Number(createdAtMs) <= 0) {
     throw new Error("Kaigi packet creation time is invalid.");
+  }
+  let walletIdentity: string | undefined;
+  if (Object.prototype.hasOwnProperty.call(record, "walletIdentity")) {
+    walletIdentity = requireCanonicalString(
+      record.walletIdentity,
+      "Kaigi packet wallet identity",
+    );
   }
 
   return {
@@ -200,12 +233,12 @@ export const parseKaigiSignalEnvelope = (raw: string): KaigiSignalEnvelope => {
     roomId,
     participantId,
     participantName,
-    ...(walletIdentity ? { walletIdentity } : {}),
+    ...(walletIdentity === undefined ? {} : { walletIdentity }),
     description: {
-      type: description.type,
-      sdp,
+      type: descriptionRecord.type,
+      sdp: descriptionRecord.sdp,
     },
-    createdAtMs,
+    createdAtMs: Number(createdAtMs),
   };
 };
 
@@ -213,101 +246,21 @@ export const parseKaigiSignalInput = (
   raw: string,
   expectedKind?: KaigiSignalKind,
 ): ParsedKaigiSignalInput => {
-  const rawText = String(raw ?? "");
-  const trimmed = trimString(rawText);
-  if (!trimmed) {
-    throw new Error("Kaigi packet is invalid.");
-  }
-
-  let parsed: unknown;
-  const shouldTryJsonLike =
-    trimmed.startsWith("{") ||
-    trimmed.startsWith("[") ||
-    trimmed.startsWith('"');
-
-  if (shouldTryJsonLike) {
-    try {
-      parsed = parseJsonLikeValue(trimmed);
-    } catch (_error) {
-      if (!looksLikeSdp(trimmed)) {
-        throw new Error("Kaigi packet is invalid.");
-      }
-      parsed = rawText.replace(/^\s+/, "");
-    }
-  } else if (looksLikeSdp(trimmed)) {
-    parsed = rawText.replace(/^\s+/, "");
-  } else {
-    parsed = parseJsonLikeValue(trimmed);
-  }
-
-  if (typeof parsed === "string") {
-    if (!expectedKind || !looksLikeSdp(parsed)) {
-      throw new Error("Kaigi packet is invalid.");
-    }
-    return {
-      kind: expectedKind,
-      description: {
-        type: expectedKind,
-        sdp: parsed,
-      },
-    };
-  }
-
-  if (!parsed || typeof parsed !== "object") {
-    throw new Error("Kaigi packet is invalid.");
-  }
-
-  const record = parsed as Record<string, unknown>;
-  const descriptionRecord =
-    record.description && typeof record.description === "object"
-      ? (record.description as Record<string, unknown>)
-      : record;
-  const packetKind = trimString(record.kind);
-  const descriptionKind = trimString(descriptionRecord.type);
-  const roomId = trimString(record.roomId);
-  const participantId = trimString(record.participantId);
-  const participantName = trimString(record.participantName);
-  const walletIdentity = trimString(record.walletIdentity);
-  const sdp = String(
-    descriptionRecord.sdp ?? record.sdp ?? descriptionRecord.description ?? "",
-  );
-  const createdAtCandidate = Number(record.createdAtMs);
-  const createdAtMs =
-    Number.isFinite(createdAtCandidate) && createdAtCandidate > 0
-      ? createdAtCandidate
-      : undefined;
-
-  if (
-    isKaigiSignalKind(packetKind) &&
-    isKaigiSignalKind(descriptionKind) &&
-    packetKind !== descriptionKind
-  ) {
-    throw new Error("Kaigi packet kind must match the session description.");
-  }
-
-  const resolvedKind = isKaigiSignalKind(descriptionKind)
-    ? descriptionKind
-    : isKaigiSignalKind(packetKind)
-      ? packetKind
-      : expectedKind;
-
-  if (!resolvedKind || !trimString(sdp)) {
-    throw new Error("Kaigi packet is invalid.");
+  const envelope = parseKaigiSignalEnvelope(raw);
+  if (expectedKind && envelope.kind !== expectedKind) {
+    throw new Error("Kaigi packet kind does not match the requested action.");
   }
 
   return {
-    kind: resolvedKind,
-    ...(roomId ? { roomId } : {}),
-    ...(participantId
-      ? { participantId: normalizeKaigiParticipantId(participantId) }
+    kind: envelope.kind,
+    roomId: envelope.roomId,
+    participantId: envelope.participantId,
+    participantName: envelope.participantName,
+    ...(envelope.walletIdentity
+      ? { walletIdentity: envelope.walletIdentity }
       : {}),
-    ...(participantName ? { participantName } : {}),
-    ...(walletIdentity ? { walletIdentity } : {}),
-    ...(createdAtMs ? { createdAtMs } : {}),
-    description: {
-      type: resolvedKind,
-      sdp,
-    },
+    createdAtMs: envelope.createdAtMs,
+    description: envelope.description,
   };
 };
 

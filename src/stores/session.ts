@@ -1,21 +1,27 @@
 import { defineStore } from "pinia";
 import { CHAIN_PRESETS, DEFAULT_CHAIN_PRESET } from "@/constants/chains";
+import { deriveAccountAddress, normalizeAccountId } from "@/services/iroha";
 import {
   normalizeChainIdValue,
   normalizeNetworkPrefixValue,
 } from "@/utils/chainMetadata";
-import { normalizeAccountIdLiteralForNetwork } from "@/utils/accountId";
 import { normalizeEndpointUrl } from "@/utils/endpoint";
+import {
+  normalizeNetworkIdLiteral,
+  normalizeOptionalNetworkIdLiteral,
+} from "@/utils/networkId";
 import {
   DEFAULT_SIGNING_ALGORITHM,
   normalizeStoredSigningAlgorithm,
 } from "@/utils/signingAlgorithms";
 
-export const SESSION_STORAGE_KEY = "iroha-demo:session";
+export const SESSION_STORAGE_SCHEMA = "iroha-demo-session/v1" as const;
+export const SESSION_STORAGE_KEY = "iroha-demo:session:v1";
 
 export type ConnectionConfig = {
   toriiUrl: string;
   chainId: string;
+  networkId: string;
   assetDefinitionId: string;
   networkPrefix: number;
 };
@@ -24,11 +30,8 @@ export type UserProfile = {
   displayName: string;
   domain: string;
   accountId: string;
-  i105AccountId?: string;
-  i105DefaultAccountId?: string;
   publicKeyHex: string;
   signingAlgorithm: string;
-  privateKeyHex?: string;
   hasStoredSecret?: boolean;
   localOnly: boolean;
 };
@@ -36,12 +39,13 @@ export type UserProfile = {
 export type AuthorityProfile = {
   accountId: string;
   signingAlgorithm?: string;
-  privateKeyHex?: string;
   hasStoredSecret?: boolean;
 };
 
 export type SessionState = {
   hydrated: boolean;
+  secretsHydrated: boolean;
+  secretsSyncing: boolean;
   connection: ConnectionConfig;
   authority: AuthorityProfile;
   accounts: UserProfile[];
@@ -55,27 +59,24 @@ export type SavedChain = ConnectionConfig & {
 };
 
 const DEFAULT_DOMAIN_LABEL = "default";
-const LEGACY_EXAMPLE_DOMAIN_LABEL = "wonderland";
 const defaultUser = (): UserProfile => ({
   displayName: "",
   domain: DEFAULT_DOMAIN_LABEL,
   accountId: "",
-  i105AccountId: "",
-  i105DefaultAccountId: "",
   publicKeyHex: "",
   signingAlgorithm: DEFAULT_SIGNING_ALGORITHM,
-  privateKeyHex: "",
   hasStoredSecret: false,
   localOnly: false,
 });
 
 const defaultState = (): SessionState => ({
   hydrated: false,
+  secretsHydrated: false,
+  secretsSyncing: false,
   connection: { ...DEFAULT_CHAIN_PRESET.connection },
   authority: {
     accountId: "",
     signingAlgorithm: DEFAULT_SIGNING_ALGORITHM,
-    privateKeyHex: "",
     hasStoredSecret: false,
   },
   accounts: [],
@@ -85,123 +86,59 @@ const defaultState = (): SessionState => ({
 
 const trimString = (value: unknown): string => String(value ?? "").trim();
 
-const readLegacyProfileField = (
-  profile: Record<string, unknown>,
-  key: string,
-): string => trimString(profile[key]);
-
-const isLegacyAccountLiteral = (value: string): boolean =>
-  trimString(value).includes("@");
-
-const isCanonicalAccountCandidate = (value: string): boolean => {
+const isCanonicalAccountCandidate = (
+  value: string,
+  networkPrefix: number,
+): boolean => {
   const literal = trimString(value);
-  return literal.length >= 16 && !isLegacyAccountLiteral(literal);
+  if (!literal || literal !== value) return false;
+  try {
+    return (
+      normalizeAccountId({ accountId: literal, networkPrefix }) === literal
+    );
+  } catch {
+    return false;
+  }
 };
 
-const normalizeDomainLabel = (domain: string, accountId: string): string => {
-  const normalized = trimString(domain);
-  if (!normalized) {
-    return DEFAULT_DOMAIN_LABEL;
-  }
-  if (
-    normalized === LEGACY_EXAMPLE_DOMAIN_LABEL &&
-    (!accountId || !isLegacyAccountLiteral(accountId))
-  ) {
-    return DEFAULT_DOMAIN_LABEL;
-  }
-  return normalized;
-};
+const normalizeDomainLabel = (domain: string): string =>
+  trimString(domain) || DEFAULT_DOMAIN_LABEL;
 
 const deriveAccountAddressesFromProfile = (
   user: Partial<UserProfile> & Record<string, unknown>,
   networkPrefix: number,
 ): {
   accountId: string;
-  i105AccountId: string;
-  i105DefaultAccountId: string;
+  publicKeyHex: string;
+  signingAlgorithm: string;
 } | null => {
-  if (typeof window === "undefined" || !window.iroha) {
+  const publicKeyLiteral = trimString(user.publicKeyHex);
+  if (!publicKeyLiteral) {
     return null;
   }
-  const domain = trimString(user.domain);
-  const publicKeyHex = trimString(user.publicKeyHex);
-  if (!domain || !publicKeyHex) {
-    return null;
+  const identity = deriveAccountAddress({
+    publicKeyHex: publicKeyLiteral,
+    signingAlgorithm: normalizeStoredSigningAlgorithm(user.signingAlgorithm),
+    networkPrefix,
+  });
+  if (!isCanonicalAccountCandidate(identity.accountId, networkPrefix)) {
+    throw new Error("The account identity is not canonical for this network.");
   }
-  try {
-    const derived = window.iroha.deriveAccountAddress({
-      domain,
-      publicKeyHex,
-      signingAlgorithm: normalizeStoredSigningAlgorithm(user.signingAlgorithm),
-      networkPrefix,
-    });
-    const accountId = trimString(derived.accountId);
-    const i105AccountId = trimString(derived.i105AccountId);
-    if (!accountId || isLegacyAccountLiteral(accountId)) {
-      return null;
-    }
-    return {
-      accountId,
-      i105AccountId: i105AccountId || accountId,
-      i105DefaultAccountId: trimString(derived.i105DefaultAccountId),
-    };
-  } catch (_error) {
-    return null;
-  }
+  return identity;
 };
 
 const resolveAccountIdLiteral = (
   user: Partial<UserProfile> & Record<string, unknown>,
-  networkPrefix: number,
+  _networkPrefix: number,
   derivedAccountId?: string | null,
 ): string => {
-  const accountId = normalizeAccountIdLiteralForNetwork(
-    user.accountId,
-    networkPrefix,
-  );
-  if (derivedAccountId && accountId && !isLegacyAccountLiteral(accountId)) {
-    return derivedAccountId;
-  }
-  if (!isLegacyAccountLiteral(accountId)) {
-    return accountId;
-  }
+  const accountId = trimString(user.accountId);
   if (derivedAccountId) {
     return derivedAccountId;
   }
-  const migratedCandidate = [
-    readLegacyProfileField(user, "i105"),
-    readLegacyProfileField(user, "ih58"),
-    readLegacyProfileField(user, "compressed"),
-  ]
-    .map((value) => normalizeAccountIdLiteralForNetwork(value, networkPrefix))
-    .find(isCanonicalAccountCandidate);
-  return migratedCandidate ?? accountId;
-};
-
-const resolveVisibleI105AccountId = (
-  user: Partial<UserProfile> & Record<string, unknown>,
-  accountId: string,
-  networkPrefix: number,
-  derivedI105AccountId?: string | null,
-): string => {
-  if (derivedI105AccountId) {
-    return derivedI105AccountId;
-  }
-  const storedI105AccountId = normalizeAccountIdLiteralForNetwork(
-    user.i105AccountId,
-    networkPrefix,
-  );
-  if (isCanonicalAccountCandidate(storedI105AccountId)) {
-    return storedI105AccountId;
-  }
-  const storedDefaultI105AccountId = normalizeAccountIdLiteralForNetwork(
-    user.i105DefaultAccountId,
-    networkPrefix,
-  );
-  if (isCanonicalAccountCandidate(storedDefaultI105AccountId)) {
-    return storedDefaultI105AccountId;
-  }
-  return normalizeAccountIdLiteralForNetwork(accountId, networkPrefix);
+  return isCanonicalAccountCandidate(accountId, _networkPrefix)
+    ? accountId
+    : "";
 };
 
 const normalizeUser = (
@@ -220,24 +157,19 @@ const normalizeUser = (
     networkPrefix,
     derivedAccountAddresses?.accountId,
   );
+  if (!resolvedAccountId) {
+    throw new Error("A canonical account identity is required.");
+  }
   return {
     displayName: trimString(normalized.displayName),
-    domain: normalizeDomainLabel(normalized.domain, resolvedAccountId),
+    domain: normalizeDomainLabel(normalized.domain),
     accountId: resolvedAccountId,
-    i105AccountId: resolveVisibleI105AccountId(
-      normalized,
-      resolvedAccountId,
-      networkPrefix,
-      derivedAccountAddresses?.i105AccountId,
-    ),
-    i105DefaultAccountId:
-      derivedAccountAddresses?.i105DefaultAccountId ||
-      trimString(normalized.i105DefaultAccountId),
-    publicKeyHex: trimString(normalized.publicKeyHex),
-    signingAlgorithm: normalizeStoredSigningAlgorithm(
-      normalized.signingAlgorithm,
-    ),
-    privateKeyHex: trimString(normalized.privateKeyHex),
+    publicKeyHex:
+      derivedAccountAddresses?.publicKeyHex ??
+      trimString(normalized.publicKeyHex),
+    signingAlgorithm:
+      derivedAccountAddresses?.signingAlgorithm ??
+      normalizeStoredSigningAlgorithm(normalized.signingAlgorithm),
     hasStoredSecret: Boolean(normalized.hasStoredSecret),
     localOnly: Boolean(normalized.localOnly),
   };
@@ -245,16 +177,275 @@ const normalizeUser = (
 
 const normalizeAuthority = (
   authority: Partial<AuthorityProfile> & Record<string, unknown>,
-  options?: { networkPrefix?: number },
 ): AuthorityProfile => ({
-  accountId: normalizeAccountIdLiteralForNetwork(
-    authority.accountId,
-    options?.networkPrefix ?? DEFAULT_CHAIN_PRESET.connection.networkPrefix,
-  ),
+  accountId: trimString(authority.accountId),
   signingAlgorithm: normalizeStoredSigningAlgorithm(authority.signingAlgorithm),
-  privateKeyHex: trimString(authority.privateKeyHex),
   hasStoredSecret: Boolean(authority.hasStoredSecret),
 });
+
+const assertExactKeys = (
+  value: Record<string, unknown>,
+  expected: readonly string[],
+  label: string,
+) => {
+  const actual = Object.keys(value).sort();
+  const canonical = [...expected].sort();
+  if (
+    actual.length !== canonical.length ||
+    actual.some((key, index) => key !== canonical[index])
+  ) {
+    throw new Error(`${label} does not match the current session schema.`);
+  }
+};
+
+const requireRecord = (
+  value: unknown,
+  label: string,
+): Record<string, unknown> => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  return value as Record<string, unknown>;
+};
+
+const assertCurrentSessionPayload = (
+  payload: Record<string, unknown>,
+): void => {
+  assertExactKeys(
+    payload,
+    ["schema", "connection", "authority", "accounts", "activeAccountId"],
+    "Saved session",
+  );
+  assertExactKeys(
+    requireRecord(payload.connection, "Saved session connection"),
+    ["toriiUrl", "chainId", "networkId", "assetDefinitionId", "networkPrefix"],
+    "Saved session connection",
+  );
+  assertExactKeys(
+    requireRecord(payload.authority, "Saved session authority"),
+    ["accountId", "signingAlgorithm", "hasStoredSecret"],
+    "Saved session authority",
+  );
+  if (!Array.isArray(payload.accounts)) {
+    throw new Error("Saved session accounts must be an array.");
+  }
+  payload.accounts.forEach((account, index) => {
+    assertExactKeys(
+      requireRecord(account, `Saved session account ${index}`),
+      [
+        "displayName",
+        "domain",
+        "accountId",
+        "publicKeyHex",
+        "signingAlgorithm",
+        "hasStoredSecret",
+        "localOnly",
+      ],
+      `Saved session account ${index}`,
+    );
+  });
+  if (
+    payload.activeAccountId !== null &&
+    typeof payload.activeAccountId !== "string"
+  ) {
+    throw new Error("Saved session activeAccountId must be a string or null.");
+  }
+};
+
+const requireCanonicalStoredString = (
+  value: unknown,
+  label: string,
+  allowEmpty = false,
+): string => {
+  if (typeof value !== "string" || value.trim() !== value) {
+    throw new Error(`${label} must be a canonical string.`);
+  }
+  if (!allowEmpty && !value) {
+    throw new Error(`${label} must not be empty.`);
+  }
+  return value;
+};
+
+const requireStoredBoolean = (value: unknown, label: string): boolean => {
+  if (typeof value !== "boolean") {
+    throw new Error(`${label} must be a boolean.`);
+  }
+  return value;
+};
+
+const requireCanonicalStoredSigningAlgorithm = (
+  value: unknown,
+  label: string,
+): string => {
+  const literal = requireCanonicalStoredString(value, label);
+  if (normalizeStoredSigningAlgorithm(literal) !== literal) {
+    throw new Error(`${label} is not canonical.`);
+  }
+  return literal;
+};
+
+const parseStoredConnection = (value: unknown): ConnectionConfig => {
+  const record = requireRecord(value, "Saved session connection");
+  const toriiUrl = requireCanonicalStoredString(
+    record.toriiUrl,
+    "Saved connection Torii endpoint",
+  );
+  if (normalizeEndpointUrl(toriiUrl) !== toriiUrl) {
+    throw new Error("Saved connection Torii endpoint is not canonical.");
+  }
+  const chainId = requireCanonicalStoredString(
+    record.chainId,
+    "Saved connection chain ID",
+  );
+  const networkId = requireCanonicalStoredString(
+    record.networkId,
+    "Saved connection NetworkId",
+    true,
+  );
+  if (
+    networkId &&
+    normalizeNetworkIdLiteral(networkId, "Saved connection NetworkId") !==
+      networkId
+  ) {
+    throw new Error("Saved connection NetworkId is not canonical.");
+  }
+  if (
+    typeof record.networkPrefix !== "number" ||
+    normalizeNetworkPrefixValue(record.networkPrefix) !== record.networkPrefix
+  ) {
+    throw new Error("Saved connection network prefix is invalid.");
+  }
+  const assetDefinitionId = requireCanonicalStoredString(
+    record.assetDefinitionId,
+    "Saved connection asset definition ID",
+    true,
+  );
+  return {
+    toriiUrl,
+    chainId,
+    networkId,
+    assetDefinitionId,
+    networkPrefix: record.networkPrefix,
+  };
+};
+
+const parseStoredAuthority = (
+  value: unknown,
+  networkPrefix: number,
+): AuthorityProfile => {
+  const record = requireRecord(value, "Saved session authority");
+  const accountId = requireCanonicalStoredString(
+    record.accountId,
+    "Saved authority account ID",
+    true,
+  );
+  if (accountId && !isCanonicalAccountCandidate(accountId, networkPrefix)) {
+    throw new Error("Saved authority account ID is not canonical.");
+  }
+  const hasStoredSecret = requireStoredBoolean(
+    record.hasStoredSecret,
+    "Saved authority secret flag",
+  );
+  if (!accountId && hasStoredSecret) {
+    throw new Error("An empty saved authority cannot have a stored secret.");
+  }
+  return {
+    accountId,
+    signingAlgorithm: requireCanonicalStoredSigningAlgorithm(
+      record.signingAlgorithm,
+      "Saved authority signing algorithm",
+    ),
+    hasStoredSecret,
+  };
+};
+
+const parseStoredAccount = (
+  value: unknown,
+  networkPrefix: number,
+  index: number,
+): UserProfile => {
+  const label = `Saved session account ${index}`;
+  const record = requireRecord(value, label);
+  const displayName = requireCanonicalStoredString(
+    record.displayName,
+    `${label} display name`,
+    true,
+  );
+  const domain = requireCanonicalStoredString(record.domain, `${label} domain`);
+  const accountId = requireCanonicalStoredString(
+    record.accountId,
+    `${label} account ID`,
+  );
+  const publicKeyHex = requireCanonicalStoredString(
+    record.publicKeyHex,
+    `${label} public key`,
+  );
+  if (publicKeyHex.length % 2 !== 0 || !/^[0-9A-F]+$/u.test(publicKeyHex)) {
+    throw new Error(`${label} public key is not canonical uppercase hex.`);
+  }
+  const signingAlgorithm = requireCanonicalStoredSigningAlgorithm(
+    record.signingAlgorithm,
+    `${label} signing algorithm`,
+  );
+  const derived = deriveAccountAddressesFromProfile(
+    { publicKeyHex, signingAlgorithm },
+    networkPrefix,
+  );
+  if (
+    derived === null ||
+    derived.accountId !== accountId ||
+    derived.publicKeyHex !== publicKeyHex ||
+    derived.signingAlgorithm !== signingAlgorithm
+  ) {
+    throw new Error(`${label} identity does not match its public key.`);
+  }
+  return {
+    displayName,
+    domain,
+    accountId,
+    publicKeyHex,
+    signingAlgorithm,
+    hasStoredSecret: requireStoredBoolean(
+      record.hasStoredSecret,
+      `${label} secret flag`,
+    ),
+    localOnly: requireStoredBoolean(record.localOnly, `${label} local flag`),
+  };
+};
+
+const parseStoredAccounts = (
+  payload: Record<string, unknown>,
+  networkPrefix: number,
+): Pick<SessionState, "accounts" | "activeAccountId"> => {
+  if (!Array.isArray(payload.accounts)) {
+    throw new Error("Saved session accounts must be an array.");
+  }
+  const accounts = payload.accounts.map((account, index) =>
+    parseStoredAccount(account, networkPrefix, index),
+  );
+  if (
+    new Set(accounts.map((account) => account.accountId)).size !==
+    accounts.length
+  ) {
+    throw new Error("Saved session account IDs must be unique.");
+  }
+  const activeAccountId = payload.activeAccountId;
+  if (accounts.length === 0) {
+    if (activeAccountId !== null) {
+      throw new Error("An empty saved session cannot select an account.");
+    }
+    return { accounts, activeAccountId: null };
+  }
+  if (
+    typeof activeAccountId !== "string" ||
+    !accounts.some((account) => account.accountId === activeAccountId)
+  ) {
+    throw new Error(
+      "Saved session activeAccountId must select one exact account.",
+    );
+  }
+  return { accounts, activeAccountId };
+};
 
 const resolvePresetConnectionForEndpoint = (
   toriiUrl: unknown,
@@ -296,13 +487,17 @@ const normalizeConnection = (
   const endpointPresetConnection = endpointValid
     ? resolvePresetConnectionForEndpoint(toriiUrl)
     : null;
+  const networkId = normalizeOptionalNetworkIdLiteral(
+    partial?.networkId ?? endpointPresetConnection?.networkId,
+    "Saved connection networkId",
+  );
   const normalizedChainId = normalizeChainIdValue(partial?.chainId);
   const normalizedNetworkPrefix = normalizeNetworkPrefixValue(
     partial?.networkPrefix,
   );
-  const chainId = normalizedChainId ?? endpointPresetConnection?.chainId;
   const networkPrefix =
     normalizedNetworkPrefix ?? endpointPresetConnection?.networkPrefix;
+  const chainId = normalizedChainId ?? endpointPresetConnection?.chainId;
   if (!chainId || networkPrefix === undefined) {
     throw new Error(
       "Saved connection is missing its chain ID or network prefix.",
@@ -318,6 +513,7 @@ const normalizeConnection = (
   return {
     toriiUrl,
     chainId,
+    networkId,
     networkPrefix,
     assetDefinitionId,
   };
@@ -325,15 +521,11 @@ const normalizeConnection = (
 
 const serializeSessionState = (state: SessionState) =>
   JSON.stringify({
-    ...state,
-    authority: {
-      ...state.authority,
-      privateKeyHex: "",
-    },
-    accounts: state.accounts.map((account) => ({
-      ...account,
-      privateKeyHex: "",
-    })),
+    schema: SESSION_STORAGE_SCHEMA,
+    connection: state.connection,
+    authority: state.authority,
+    accounts: state.accounts,
+    activeAccountId: state.activeAccountId,
   });
 
 const normalizeSessionNetworkPrefix = (value: unknown): number | null => {
@@ -341,7 +533,7 @@ const normalizeSessionNetworkPrefix = (value: unknown): number | null => {
 };
 
 const normalizeAccounts = (
-  payload: Partial<SessionState> & { user?: UserProfile },
+  payload: Partial<SessionState>,
   options?: { networkPrefix?: number },
 ): Pick<SessionState, "accounts" | "activeAccountId"> & {
   accountIdMap: Map<string, string>;
@@ -403,15 +595,10 @@ const normalizeAccounts = (
     };
   }
 
-  if (payload.user?.accountId) {
-    return {
-      ...normalizeCollection([payload.user], payload.user.accountId),
-      accountIdMap,
-    };
-  }
-
   return { accounts: [], activeAccountId: null, accountIdMap };
 };
+
+const storedSecretSyncs = new WeakMap<object, Promise<void>>();
 
 export const useSessionStore = defineStore("session", {
   state: defaultState,
@@ -421,7 +608,10 @@ export const useSessionStore = defineStore("session", {
         state.accounts.find(
           (account) => account.accountId === state.activeAccountId,
         ) ?? null;
-      return Boolean(active?.accountId && active?.hasStoredSecret);
+      const secretStateIsTrusted = !state.hydrated || state.secretsHydrated;
+      return Boolean(
+        secretStateIsTrusted && active?.accountId && active?.hasStoredSecret,
+      );
     },
     activeAccount: (state) =>
       state.accounts.find(
@@ -436,43 +626,33 @@ export const useSessionStore = defineStore("session", {
       const raw = localStorage.getItem(SESSION_STORAGE_KEY);
       if (raw) {
         try {
-          const parsed = JSON.parse(raw);
-          const normalizedConnection = normalizeConnection(parsed.connection);
-          const normalizedAccounts = normalizeAccounts(parsed, {
-            networkPrefix: normalizedConnection.networkPrefix,
-          });
-          const base = defaultState();
-          const authority = normalizeAuthority(
-            {
-              ...base.authority,
-              ...(parsed.authority ?? {}),
-            },
-            {
-              networkPrefix: normalizedConnection.networkPrefix,
-            },
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (parsed.schema !== SESSION_STORAGE_SCHEMA) {
+            throw new Error("Saved session schema is unsupported.");
+          }
+          assertCurrentSessionPayload(parsed);
+          const normalizedConnection = parseStoredConnection(parsed.connection);
+          const normalizedAccounts = parseStoredAccounts(
+            parsed,
+            normalizedConnection.networkPrefix,
           );
-          const rawAuthorityAccountId = trimString(authority.accountId);
-          const migratedAuthorityAccountId = rawAuthorityAccountId
-            ? (normalizedAccounts.accountIdMap.get(rawAuthorityAccountId) ??
-              rawAuthorityAccountId)
-            : "";
+          const base = defaultState();
+          const authority = parseStoredAuthority(
+            parsed.authority,
+            normalizedConnection.networkPrefix,
+          );
           this.$patch({
             ...base,
             connection: normalizedConnection,
             authority: {
               ...base.authority,
               ...authority,
-              accountId: migratedAuthorityAccountId,
             },
             accounts: normalizedAccounts.accounts,
             activeAccountId: normalizedAccounts.activeAccountId,
             hydrated: true,
             customChains: [],
           });
-          if (!this.activeAccountId && this.accounts[0]) {
-            this.activeAccountId = this.accounts[0].accountId;
-          }
-          await this.syncStoredSecrets();
           return;
         } catch (error) {
           console.warn("Failed to parse saved session", error);
@@ -480,7 +660,6 @@ export const useSessionStore = defineStore("session", {
         }
       }
       this.hydrated = true;
-      await this.syncStoredSecrets();
     },
     persistState(snapshot?: SessionState) {
       const payload = serializeSessionState(snapshot ?? this.$state);
@@ -584,10 +763,7 @@ export const useSessionStore = defineStore("session", {
       return true;
     },
     updateAuthority(partial: Partial<AuthorityProfile>) {
-      this.authority = normalizeAuthority(
-        { ...this.authority, ...partial },
-        { networkPrefix: this.connection.networkPrefix },
-      );
+      this.authority = normalizeAuthority({ ...this.authority, ...partial });
     },
     addAccount(account: Partial<UserProfile> & Record<string, unknown>) {
       const normalized = normalizeUser(account, {
@@ -607,51 +783,69 @@ export const useSessionStore = defineStore("session", {
       this.activeAccountId = normalized.accountId;
     },
     async syncStoredSecrets() {
-      if (typeof window === "undefined" || !window.iroha) {
+      const activeSync = storedSecretSyncs.get(this);
+      if (activeSync) {
+        await activeSync;
         return;
       }
+      const sync = (async () => {
+        this.secretsSyncing = true;
+        const accounts = [...this.accounts];
+        const accountIds = [
+          ...new Set(
+            [
+              ...accounts.map((account) => account.accountId),
+              this.authority.accountId,
+            ].filter(Boolean),
+          ),
+        ];
+        if (accountIds.length === 0) {
+          this.$patch({ secretsHydrated: true, secretsSyncing: false });
+          return;
+        }
 
-      let vaultAvailable = false;
+        const bridge = typeof window === "undefined" ? undefined : window.iroha;
+        let vaultAvailable = false;
+        if (bridge) {
+          try {
+            vaultAvailable = await bridge.isSecureVaultAvailable();
+          } catch (_error) {
+            vaultAvailable = false;
+          }
+        }
+
+        const flags =
+          bridge && vaultAvailable
+            ? await bridge
+                .listAccountSecretFlags({ accountIds })
+                .catch(() => ({}) as Record<string, boolean>)
+            : {};
+
+        this.$patch({
+          authority: {
+            ...this.authority,
+            hasStoredSecret: this.authority.accountId
+              ? Boolean(flags[this.authority.accountId])
+              : false,
+          },
+          accounts: accounts.map((account) => ({
+            ...account,
+            hasStoredSecret: vaultAvailable
+              ? Boolean(flags[account.accountId])
+              : false,
+          })),
+          secretsHydrated: true,
+          secretsSyncing: false,
+        });
+        this.persistState();
+      })();
+      storedSecretSyncs.set(this, sync);
       try {
-        vaultAvailable = await window.iroha.isSecureVaultAvailable();
-      } catch (_error) {
-        vaultAvailable = false;
+        await sync;
+      } finally {
+        storedSecretSyncs.delete(this);
+        this.secretsSyncing = false;
       }
-
-      const accounts = [...this.accounts];
-      const flags = vaultAvailable
-        ? await window.iroha
-            .listAccountSecretFlags({
-              accountIds: accounts.map((account) => account.accountId),
-            })
-            .catch(() => ({}) as Record<string, boolean>)
-        : {};
-      const authorityFlags =
-        vaultAvailable && this.authority.accountId
-          ? await window.iroha
-              .listAccountSecretFlags({
-                accountIds: [this.authority.accountId],
-              })
-              .catch(() => ({}) as Record<string, boolean>)
-          : {};
-
-      this.$patch({
-        authority: {
-          ...this.authority,
-          privateKeyHex: "",
-          hasStoredSecret: this.authority.accountId
-            ? Boolean(authorityFlags[this.authority.accountId])
-            : false,
-        },
-        accounts: accounts.map((account) => ({
-          ...account,
-          privateKeyHex: "",
-          hasStoredSecret: vaultAvailable
-            ? Boolean(flags[account.accountId])
-            : false,
-        })),
-      });
-      this.persistState();
     },
     setActiveAccount(accountId: string) {
       const exists = this.accounts.some(

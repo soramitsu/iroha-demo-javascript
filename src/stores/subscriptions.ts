@@ -47,8 +47,9 @@ export type SubscriptionDataContext = {
   toriiUrl: string;
   accountId: string;
   chainId: string;
+  networkId: string;
   networkPrefix: number;
-  observedChainId: string;
+  observedNetworkId: string;
   observedNetworkPrefix: number | null;
   identityStatus: string;
 };
@@ -115,6 +116,10 @@ const normalizeSubscriptionContext = (
   if (!toriiUrl) {
     throw new Error("Torii endpoint is required for subscription data.");
   }
+  const networkId = input.networkId.trim();
+  if (!networkId) {
+    throw new Error("NetworkId is required for subscription data.");
+  }
   const chainId = input.chainId.trim();
   if (!chainId) {
     throw new Error("Chain id is required for subscription data.");
@@ -122,7 +127,7 @@ const normalizeSubscriptionContext = (
   if (
     !Number.isInteger(input.networkPrefix) ||
     input.networkPrefix < 0 ||
-    input.networkPrefix > 0x3fff
+    input.networkPrefix > 0xffff
   ) {
     throw new Error("Network prefix is invalid for subscription data.");
   }
@@ -130,7 +135,7 @@ const normalizeSubscriptionContext = (
     input.observedNetworkPrefix !== null &&
     (!Number.isInteger(input.observedNetworkPrefix) ||
       input.observedNetworkPrefix < 0 ||
-      input.observedNetworkPrefix > 0x3fff)
+      input.observedNetworkPrefix > 0xffff)
   ) {
     throw new Error(
       "Observed network prefix is invalid for subscription data.",
@@ -140,8 +145,9 @@ const normalizeSubscriptionContext = (
     toriiUrl,
     accountId: input.accountId.trim(),
     chainId,
+    networkId,
     networkPrefix: input.networkPrefix,
-    observedChainId: input.observedChainId.trim(),
+    observedNetworkId: input.observedNetworkId.trim(),
     observedNetworkPrefix: input.observedNetworkPrefix,
     identityStatus: input.identityStatus.trim(),
   };
@@ -154,8 +160,9 @@ const contextsMatch = (
   left?.toriiUrl === right?.toriiUrl &&
   left?.accountId === right?.accountId &&
   left?.chainId === right?.chainId &&
+  left?.networkId === right?.networkId &&
   left?.networkPrefix === right?.networkPrefix &&
-  left?.observedChainId === right?.observedChainId &&
+  left?.observedNetworkId === right?.observedNetworkId &&
   left?.observedNetworkPrefix === right?.observedNetworkPrefix &&
   left?.identityStatus === right?.identityStatus;
 
@@ -167,8 +174,9 @@ const subscriptionMutationKey = (
     context.toriiUrl,
     context.accountId,
     context.chainId,
+    context.networkId,
     context.networkPrefix,
-    context.observedChainId,
+    context.observedNetworkId,
     context.observedNetworkPrefix,
     context.identityStatus,
     subscriptionId,
@@ -651,6 +659,7 @@ export const useSubscriptionStore = defineStore("subscriptions", {
         const result = await reconcileSubscriptionMutation({
           toriiUrl: context.toriiUrl,
           chainId: context.chainId,
+          networkId: context.networkId,
           networkPrefix: context.networkPrefix,
           accountId: context.accountId,
           subscriptionId: current.subscriptionId,

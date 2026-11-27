@@ -17,27 +17,14 @@ export default async function afterPack(context) {
     "darwin",
     "SoraVpnController.app",
   );
-  const controllerBundleSource = join(
-    context.packager.projectDir,
-    "dist-native",
-    "vpn",
-    "darwin",
-    "SoraVpnController.bundle",
-  );
-  const controllerSource = existsSync(controllerAppSource)
-    ? controllerAppSource
-    : controllerBundleSource;
-  if (!existsSync(controllerSource)) {
+  if (!existsSync(controllerAppSource)) {
     throw new Error(
-      `Expected macOS VPN controller app at ${controllerAppSource} or legacy bundle at ${controllerBundleSource}. Run npm run build:vpn:macos-controller first.`,
+      `Expected macOS VPN controller app at ${controllerAppSource}. Run npm run build:vpn:macos-controller first.`,
     );
   }
 
   const helpersDir = join(appBundlePath, "Contents", "Helpers");
   mkdirSync(helpersDir, { recursive: true });
-  const controllerName = controllerSource.endsWith(".app")
-    ? "SoraVpnController.app"
-    : "SoraVpnController.bundle";
-  const controllerTarget = join(helpersDir, controllerName);
-  cpSync(controllerSource, controllerTarget, { recursive: true });
+  const controllerTarget = join(helpersDir, "SoraVpnController.app");
+  cpSync(controllerAppSource, controllerTarget, { recursive: true });
 }

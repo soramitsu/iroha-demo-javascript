@@ -26,6 +26,7 @@ export const IROHA_CONNECT_CONFIRMATION_CHANNEL =
 export type IrohaConnectWalletContext = {
   toriiUrl: string;
   chainId: string;
+  networkId: string;
   networkPrefix: number;
   accountId: string;
 };
@@ -37,6 +38,7 @@ export type IrohaConnectConfirmation =
       accountId: string;
       toriiUrl: string;
       chainId: string;
+      networkId: string;
       permissions: ConnectPermissions | null;
     }
   | {
@@ -45,6 +47,7 @@ export type IrohaConnectConfirmation =
       accountId: string;
       toriiUrl: string;
       chainId: string;
+      networkId: string;
       domainTag: string | null;
       byteLength: number;
       payloadPreviewHex: string;
@@ -139,17 +142,19 @@ const normalizeContext = (
     "",
   );
   const chainId = normalizeText(context.chainId, "chainId");
+  const networkId = normalizeText(context.networkId, "networkId");
   const accountId = normalizeText(context.accountId, "accountId");
   if (
     !Number.isInteger(context.networkPrefix) ||
     context.networkPrefix < 0 ||
-    context.networkPrefix > 16_383
+    context.networkPrefix > 65_535
   ) {
-    throw new Error("networkPrefix must be an integer between 0 and 16383.");
+    throw new Error("networkPrefix must be an integer between 0 and 65535.");
   }
   return {
     toriiUrl,
     chainId,
+    networkId,
     networkPrefix: context.networkPrefix,
     accountId,
   };
@@ -161,6 +166,7 @@ const contextKey = (context: IrohaConnectWalletContext) =>
       JSON.stringify([
         context.toriiUrl,
         context.chainId,
+        context.networkId,
         context.networkPrefix,
         context.accountId,
       ]),
@@ -219,7 +225,7 @@ export class IrohaConnectBoundary {
     sid: string;
     appPublicKeyHex: string;
     relayToken: string;
-    requestedChainId: string;
+    requestedNetworkId: string;
     permissions: ConnectPermissions | null;
   }): Promise<{ approvalToken: string }> {
     const requestedContext = normalizeContext(input.context);
@@ -232,8 +238,10 @@ export class IrohaConnectBoundary {
     this.#requireGeneration(generation);
     this.#requireCurrentContext(verifiedContext);
     this.#requireSessionSlotAvailable();
-    if (input.requestedChainId.trim() !== verifiedContext.chainId) {
-      throw new Error("The IrohaConnect Open frame is for a different chain.");
+    if (input.requestedNetworkId.trim() !== verifiedContext.networkId) {
+      throw new Error(
+        "The IrohaConnect Open frame is for a different network.",
+      );
     }
     const sid = normalizeText(input.sid, "sid");
     const relayToken = normalizeText(input.relayToken, "relayToken");
@@ -248,12 +256,13 @@ export class IrohaConnectBoundary {
       walletPrivateKeyHex: walletKeyPair.privateKeyHex,
     });
     const approvalPreimage = buildApprovePreimage({
+      networkId: verifiedContext.networkId,
       sid,
       appPublicKeyHex,
       walletPublicKeyHex: walletKeyPair.publicKeyHex,
       accountId: verifiedContext.accountId,
       relayToken,
-      permissions: null,
+      permissions: input.permissions,
       proof: null,
     });
     const approvalToken = this.#uniqueToken();
@@ -300,6 +309,7 @@ export class IrohaConnectBoundary {
         accountId: pending.context.accountId,
         toriiUrl: pending.context.toriiUrl,
         chainId: pending.context.chainId,
+        networkId: pending.context.networkId,
         permissions: copyConnectPermissions(pending.permissions),
       });
       if (!authorized) {
@@ -322,7 +332,7 @@ export class IrohaConnectBoundary {
       const frame = encodeApproveConnectFrame(pending.sid, 1, {
         walletPublicKeyHex: pending.walletPublicKeyHex,
         accountId: verifiedContext.accountId,
-        permissions: null,
+        permissions: pending.permissions,
         proof: null,
         signature,
       });
@@ -525,6 +535,7 @@ export class IrohaConnectBoundary {
         accountId: session.context.accountId,
         toriiUrl: session.context.toriiUrl,
         chainId: session.context.chainId,
+        networkId: session.context.networkId,
         domainTag: request.domainTag,
         byteLength: request.message.length,
         payloadPreviewHex: bytesToHex(request.message.slice(0, 96)),

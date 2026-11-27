@@ -1,252 +1,127 @@
+import { NetworkId } from "@iroha/iroha-js";
 import { describe, expect, it } from "vitest";
 import {
-  GOVERNANCE_REQUIRED_PROPOSAL_KINDS,
-  GOVERNANCE_REQUIRED_ROUTES,
+  GOVERNANCE_BODY_KEYS,
+  GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
+  GOVERNANCE_SUPPORTED_ROUTES,
   governanceCapabilitiesContractFingerprintV1,
   parseGovernanceCapabilitiesV1,
-  TAIRA_GOVERNANCE_CHAIN_ID,
-  TAIRA_GOVERNANCE_ESCROW_ACCOUNT,
-  TAIRA_GOVERNANCE_TARGET_BODY_SIZES,
-  TAIRA_GOVERNANCE_XOR_ASSET_ID,
 } from "../electron/governanceCapabilities";
 
-const ALTERNATE_TAIRA_BOND_ACCOUNT =
-  "testuﾛ1NrﾑﾛﾔﾎRﾓMNｹEﾔﾙﾗdｶrﾎuﾑﾚcﾔKfﾆyﾓｸjVﾌTﾙﾖｾﾋｷGK5P4K";
-const ALTERNATE_TAIRA_SLASH_ACCOUNT =
-  "testuﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX";
-
+const networkId = NetworkId.fromBytes(new Uint8Array(32).fill(11)).literal;
+const escrow = "testuﾛ1NrﾑﾛﾔﾎRﾓMNｹEﾔﾙﾗdｶrﾎuﾑﾚcﾔKfﾆyﾓｸjVﾌTﾙﾖｾﾋｷGK5P4K";
 const capabilities = () => ({
   schema: "iroha.governance.capabilities.v1",
   version: 1,
-  chain_id: TAIRA_GOVERNANCE_CHAIN_ID,
-  genesis_hash:
-    "884b61c61f56dcddceee7aa3dc1deb89fb8552576d02b01a1b7af9ae7fd5ff7a",
+  network_id: networkId,
   current_height: "42000",
   network_prefix: "369",
   abi_version: "1",
-  data_model_version: "3",
-  approval_mode: "PARLIAMENT_SORTITION_JIT",
-  plain_voting_enabled: true,
-  auto_finalize_plain: true,
-  auto_finalize_plain_scope: "GENERIC_NON_VALIDATION_FEE_ONLY",
-  validation_fee_plain_requires_explicit_finalization: true,
-  validation_fee_plain_electorate_rules: {
-    voting_asset_id: TAIRA_GOVERNANCE_XOR_ASSET_ID,
-    bond_escrow_account: TAIRA_GOVERNANCE_ESCROW_ACCOUNT,
-    slash_receiver_account: TAIRA_GOVERNANCE_ESCROW_ACCOUNT,
-    ballot_amount: "150",
-    ballot_duration_blocks: "3600",
-    citizenship_amount: "10000",
-    max_members: "256",
-    conviction_step_blocks: "100",
-    max_conviction: "6",
-    min_turnout: "1",
-    approval_threshold_numerator: "1",
-    approval_threshold_denominator: "2",
-    eligibility_rule: {
-      rule: "proposal_operator_at_or_before_gate_others_after_gate",
-      value: null,
-    },
-  },
-  citizenship_asset_id: TAIRA_GOVERNANCE_XOR_ASSET_ID,
+  data_model_version: "4",
+  proposal_backed_referendum_ballots_supported: false,
+  standalone_plain_ballots_supported: true,
+  standalone_zk_ballots_supported: false,
+  citizenship_asset_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
   citizenship_bond_amount: "10000",
-  citizenship_escrow_account: TAIRA_GOVERNANCE_ESCROW_ACCOUNT,
-  voting_asset_id: TAIRA_GOVERNANCE_XOR_ASSET_ID,
+  citizenship_escrow_account: escrow,
+  voting_asset_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
   min_bond_amount: "150",
-  bond_escrow_account: TAIRA_GOVERNANCE_ESCROW_ACCOUNT,
-  conviction_step_blocks: "100",
-  max_conviction: "6",
+  bond_escrow_account: escrow,
   min_enactment_delay: "600",
-  window_span: "3600",
-  min_turnout: "1",
-  approval_threshold_numerator: "1",
-  approval_threshold_denominator: "2",
-  parliament_quorum_bps: "6667",
+  invitation_phase_blocks: "10",
   target_body_sizes: Object.fromEntries(
-    Object.entries(TAIRA_GOVERNANCE_TARGET_BODY_SIZES).map(([body, size]) => [
-      body,
-      String(size),
-    ]),
+    GOVERNANCE_BODY_KEYS.map((body) => [body, "3"]),
   ),
-  supported_proposal_kinds: [...GOVERNANCE_REQUIRED_PROPOSAL_KINDS],
-  supported_routes: [...GOVERNANCE_REQUIRED_ROUTES],
+  supported_proposal_kinds: [...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS],
+  supported_routes: [...GOVERNANCE_SUPPORTED_ROUTES],
 });
 
-describe("Taira governance capabilities", () => {
-  it("accepts only the reviewed fc569, prefix 369, ABI 1 contract", () => {
+describe("first-release governance capabilities", () => {
+  it("accepts the current native governance projection", () => {
     expect(parseGovernanceCapabilitiesV1(capabilities())).toMatchObject({
-      chainId: TAIRA_GOVERNANCE_CHAIN_ID,
+      networkId,
       networkPrefix: 369,
       abiVersion: 1,
-      dataModelVersion: 3,
-      approvalMode: "PARLIAMENT_SORTITION_JIT",
-      plainVotingEnabled: true,
-      autoFinalizePlain: true,
-      windowSpan: 3_600,
-      minEnactmentDelay: 600,
-      targetBodySizes: TAIRA_GOVERNANCE_TARGET_BODY_SIZES,
+      dataModelVersion: 4,
+      proposalBackedReferendumBallotsSupported: false,
+      standaloneZkBallotsSupported: false,
     });
   });
 
-  it("rejects unknown fields and compatibility aliases", () => {
-    expect(() =>
-      parseGovernanceCapabilitiesV1({
-        ...capabilities(),
-        legacy_council_epoch: 7,
-      }),
-    ).toThrow(/missing or unknown fields/);
-    const aliased = capabilities() as Record<string, unknown>;
-    aliased.chainId = aliased.chain_id;
-    delete aliased.chain_id;
-    expect(() => parseGovernanceCapabilitiesV1(aliased)).toThrow(
-      /missing or unknown fields/,
-    );
-  });
-
-  it("fails closed on network, ABI, voting, route, kind, or body drift", () => {
+  it("rejects retired protocols, unsupported ballots, aliases and missing inventory", () => {
     const candidates = [
-      { ...capabilities(), chain_id: "minamoto" },
-      { ...capabilities(), genesis_hash: "12".repeat(32) },
-      { ...capabilities(), network_prefix: "753" },
-      { ...capabilities(), abi_version: "2" },
-      { ...capabilities(), data_model_version: "1" },
-      { ...capabilities(), auto_finalize_plain: false },
+      { ...capabilities(), chain_id: "retired" },
+      { ...capabilities(), approval_mode: "PARLIAMENT_SORTITION_JIT" },
+      { ...capabilities(), approval_mode: "PARLIAMENT_ATTEMPT_TIMED_OVN_V1" },
       {
         ...capabilities(),
-        approval_mode: "LEGACY_COUNCIL_EPOCH",
+        private_ballot_protocol: "TIMED_OVN_TLE_THRESHOLD_BLS_V1",
+      },
+      { ...capabilities(), mandatory_private_ballots: true },
+      { ...capabilities(), registration_phase_blocks: "10" },
+      { ...capabilities(), standalone_zk_ballots_supported: true },
+      { ...capabilities(), network_id: "not-a-network-id" },
+      {
+        ...capabilities(),
+        supported_routes: GOVERNANCE_SUPPORTED_ROUTES.slice(1),
       },
       {
         ...capabilities(),
-        supported_proposal_kinds: ["VALIDATION_FEE_POLICY"],
-      },
-      {
-        ...capabilities(),
-        supported_routes: GOVERNANCE_REQUIRED_ROUTES.slice(1),
+        supported_proposal_kinds: GOVERNANCE_SUPPORTED_PROPOSAL_KINDS.slice(1),
       },
       {
         ...capabilities(),
         supported_routes: [
-          ...GOVERNANCE_REQUIRED_ROUTES,
-          "/v1/gov/legacy-compatible-route",
+          ...GOVERNANCE_SUPPORTED_ROUTES,
+          GOVERNANCE_SUPPORTED_ROUTES[0],
         ],
       },
-      {
-        ...capabilities(),
-        target_body_sizes: {
-          ...capabilities().target_body_sizes,
-          fma_committee: "4",
-        },
-      },
-      { ...capabilities(), current_height: "42000blocks" },
-      { ...capabilities(), current_height: "042000" },
-      { ...capabilities(), current_height: 42_000 },
-      { ...capabilities(), min_turnout: "2" },
+      { ...capabilities(), current_height: 42000 },
     ];
-
     for (const candidate of candidates) {
       expect(() => parseGovernanceCapabilitiesV1(candidate)).toThrow();
     }
   });
 
-  it("matches the exact fourteen-route Taira contract with no generic enact path", () => {
-    expect(GOVERNANCE_REQUIRED_ROUTES).toEqual([
-      "/v1/gov/capabilities",
-      "/v1/gov/citizens",
-      "/v1/gov/citizens/{account_id}",
-      "/v1/gov/citizens/draft",
-      "/v1/validation-fee/proposals",
-      "/v1/validation-fee/proposals/{proposal_id}",
-      "/v1/validation-fee/proposals/{proposal_id}/enactment-proof",
-      "/v1/validation-fee/proposals/draft",
-      "/v1/validation-fee/proposals/{proposal_id}/plain-electorate/draft",
-      "/v1/validation-fee/proposals/{proposal_id}/plain-ballot/draft",
-      "/v1/validation-fee/proposals/{proposal_id}/finalization/draft",
-      "/v1/validation-fee/proposals/{proposal_id}/payout-lifecycle-enactment/draft",
-      "/v1/gov/parliament/ballots",
-      "/v1/gov/ballots/plain",
+  it("accepts routes and proposal kinds added by a network upgrade", () => {
+    const upgraded = parseGovernanceCapabilitiesV1({
+      ...capabilities(),
+      supported_proposal_kinds: [
+        ...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
+        "FUTURE_PROPOSAL_KIND",
+      ],
+      supported_routes: [
+        ...GOVERNANCE_SUPPORTED_ROUTES,
+        "/v1/gov/sorafs/authority/proposals/{id}",
+        "/v1/gov/sorafs/authority/heads/{id}",
+        "/v1/gov/sorafs/authority/leases/{id}",
+      ],
+    });
+    expect(upgraded.supportedProposalKinds).toEqual([
+      ...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
+      "FUTURE_PROPOSAL_KIND",
     ]);
+    expect(upgraded.supportedRoutes).toEqual([
+      ...GOVERNANCE_SUPPORTED_ROUTES,
+      "/v1/gov/sorafs/authority/proposals/{id}",
+      "/v1/gov/sorafs/authority/heads/{id}",
+      "/v1/gov/sorafs/authority/leases/{id}",
+    ]);
+    expect(governanceCapabilitiesContractFingerprintV1(upgraded)).toBe(
+      governanceCapabilitiesContractFingerprintV1(
+        parseGovernanceCapabilitiesV1(capabilities()),
+      ),
+    );
   });
 
-  it("requires the exact Taira bond, lock, escrow, and electorate rules", () => {
-    for (const drift of [
-      { citizenship_bond_amount: "9999" },
-      { min_bond_amount: "149" },
-      { conviction_step_blocks: "101" },
-      {
-        bond_escrow_account: ALTERNATE_TAIRA_BOND_ACCOUNT,
-        validation_fee_plain_electorate_rules: {
-          ...capabilities().validation_fee_plain_electorate_rules,
-          bond_escrow_account: ALTERNATE_TAIRA_BOND_ACCOUNT,
-        },
-      },
-      {
-        validation_fee_plain_electorate_rules: {
-          ...capabilities().validation_fee_plain_electorate_rules,
-          ballot_duration_blocks: "3599",
-        },
-      },
-      {
-        validation_fee_plain_electorate_rules: {
-          ...capabilities().validation_fee_plain_electorate_rules,
-          bond_escrow_account: ALTERNATE_TAIRA_BOND_ACCOUNT,
-        },
-      },
-      {
-        validation_fee_plain_electorate_rules: {
-          ...capabilities().validation_fee_plain_electorate_rules,
-          slash_receiver_account: ALTERNATE_TAIRA_SLASH_ACCOUNT,
-        },
-      },
-    ]) {
-      expect(() =>
-        parseGovernanceCapabilitiesV1({
-          ...capabilities(),
-          ...drift,
-        }),
-      ).toThrow();
-    }
-  });
-
-  it("fingerprints the immutable parsed contract without binding a moving height", () => {
-    const reviewed = parseGovernanceCapabilitiesV1(capabilities());
-    const nextHeight = parseGovernanceCapabilitiesV1({
+  it("fingerprints the contract independently of moving height", () => {
+    const first = parseGovernanceCapabilitiesV1(capabilities());
+    const next = parseGovernanceCapabilitiesV1({
       ...capabilities(),
       current_height: "42001",
     });
-    const reorderedSets = parseGovernanceCapabilitiesV1({
-      ...capabilities(),
-      supported_proposal_kinds: [
-        ...GOVERNANCE_REQUIRED_PROPOSAL_KINDS,
-      ].reverse(),
-      supported_routes: [...GOVERNANCE_REQUIRED_ROUTES].reverse(),
-    });
-    const driftedContract = {
-      ...reviewed,
-      genesisHash:
-        "65003c37b640ad0c993c03131052b24029c933ec501c9e68b16dcb91a2ec9dc8",
-    };
-    const driftedCustody = {
-      ...reviewed,
-      validationFeePlainElectorateRules: {
-        ...reviewed.validationFeePlainElectorateRules,
-        slashReceiverAccount:
-          "testuﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-      },
-    };
-
-    const fingerprint = governanceCapabilitiesContractFingerprintV1(reviewed);
-    expect(fingerprint).toMatch(/^[0-9a-f]{64}$/u);
-    expect(governanceCapabilitiesContractFingerprintV1(nextHeight)).toBe(
-      fingerprint,
+    expect(governanceCapabilitiesContractFingerprintV1(first)).toBe(
+      governanceCapabilitiesContractFingerprintV1(next),
     );
-    expect(governanceCapabilitiesContractFingerprintV1(reorderedSets)).toBe(
-      fingerprint,
-    );
-    expect(
-      governanceCapabilitiesContractFingerprintV1(driftedContract),
-    ).not.toBe(fingerprint);
-    expect(
-      governanceCapabilitiesContractFingerprintV1(driftedCustody),
-    ).not.toBe(fingerprint);
   });
 });

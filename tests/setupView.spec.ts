@@ -6,67 +6,57 @@ import { translate } from "@/i18n/messages";
 import { useSessionStore } from "@/stores/session";
 import type { ConnectionConfig } from "@/stores/session";
 import { TAIRA_CHAIN_PRESET } from "@/constants/chains";
-import { formatAssetDefinitionLabel } from "@/utils/assetId";
+import { accountAddressBridge } from "./helpers/accountAddressBridge";
 
 const deriveAccountAddressMock = vi.fn();
-const derivePublicKeyMock = vi.fn();
-const generateKeyPairMock = vi.fn();
-const getSigningAlgorithmsMock = vi.fn();
-const isSecureVaultAvailableMock = vi.fn();
+const getWalletSigningAlgorithmsMock = vi.fn();
+const listAccountSecretFlagsMock = vi.fn();
 const pingToriiMock = vi.fn();
 const registerAccountMock = vi.fn();
-const storeAccountSecretMock = vi.fn();
 const REGISTER_TRANSACTION_HASH = "a".repeat(64);
+const PUBLIC_KEY_HEX =
+  "8A88E3DD7409F195FD52DB2D3CBA5D72CA6709BF1D94121BF3748801B40F6F5C";
+const ACCOUNT_ID = accountAddressBridge.deriveAccountAddress({
+  publicKeyHex: PUBLIC_KEY_HEX,
+  networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+  signingAlgorithm: "ed25519",
+}).accountId;
 
 const t = (key: string, params?: Record<string, string | number>) =>
   translate("en-US", key, params);
 
-vi.mock("@/services/iroha", () => ({
+vi.mock("@/services/iroha", async () => ({
+  ...(await import("./helpers/accountAddressBridge")).accountAddressBridge,
   deriveAccountAddress: (input: unknown) => deriveAccountAddressMock(input),
-  derivePublicKey: (privateKeyHex: string) =>
-    derivePublicKeyMock(privateKeyHex),
-  generateKeyPair: (input: unknown) => generateKeyPairMock(input),
-  getSigningAlgorithms: (toriiUrl?: string) =>
-    getSigningAlgorithmsMock(toriiUrl),
-  isSecureVaultAvailable: () => isSecureVaultAvailableMock(),
+  getWalletSigningAlgorithms: (input: unknown) =>
+    getWalletSigningAlgorithmsMock(input),
+  listAccountSecretFlags: (input: unknown) => listAccountSecretFlagsMock(input),
   pingTorii: (toriiUrl: string) => pingToriiMock(toriiUrl),
   registerAccount: (input: unknown) => registerAccountMock(input),
-  storeAccountSecret: (input: unknown) => storeAccountSecretMock(input),
 }));
 
 describe("SetupView", () => {
   beforeEach(() => {
     deriveAccountAddressMock.mockReset();
-    derivePublicKeyMock.mockReset();
-    generateKeyPairMock.mockReset();
-    getSigningAlgorithmsMock.mockReset();
-    isSecureVaultAvailableMock.mockReset();
+    getWalletSigningAlgorithmsMock.mockReset();
+    listAccountSecretFlagsMock.mockReset();
     pingToriiMock.mockReset();
     registerAccountMock.mockReset();
-    storeAccountSecretMock.mockReset();
 
     deriveAccountAddressMock.mockReturnValue({
-      accountId:
-        "testuロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-      i105AccountId:
-        "testuロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-      i105DefaultAccountId:
-        "sorauロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-      publicKeyHex: "ab".repeat(32),
-      accountIdWarning: "",
-    });
-    derivePublicKeyMock.mockReturnValue({
-      publicKeyHex: "ab".repeat(32),
-    });
-    generateKeyPairMock.mockResolvedValue({
-      privateKeyHex: "11".repeat(32),
-      publicKeyHex: "ab".repeat(32),
+      accountId: ACCOUNT_ID,
+      publicKeyHex: PUBLIC_KEY_HEX,
       signingAlgorithm: "ed25519",
     });
-    getSigningAlgorithmsMock.mockResolvedValue([
+    getWalletSigningAlgorithmsMock.mockResolvedValue([
       { id: "ed25519", label: "Ed25519", isDefault: true },
     ]);
-    isSecureVaultAvailableMock.mockResolvedValue(true);
+    listAccountSecretFlagsMock.mockImplementation(
+      ({ accountIds }: { accountIds: string[] }) =>
+        Promise.resolve(
+          Object.fromEntries(accountIds.map((accountId) => [accountId, true])),
+        ),
+    );
     pingToriiMock.mockResolvedValue({ status: "ok" });
     registerAccountMock.mockResolvedValue({
       hash: REGISTER_TRANSACTION_HASH,
@@ -78,7 +68,6 @@ describe("SetupView", () => {
         finalizedBlockHeight: 19,
       },
     });
-    storeAccountSecretMock.mockResolvedValue(undefined);
 
     setActivePinia(createPinia());
   });
@@ -106,7 +95,6 @@ describe("SetupView", () => {
       session.$patch({
         authority: {
           accountId: "",
-          privateKeyHex: "",
           hasStoredSecret: false,
           ...options.authority,
         },
@@ -119,14 +107,8 @@ describe("SetupView", () => {
             ...options.activeAccount,
             displayName: "Alice",
             domain: "default",
-            accountId:
-              "testuロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-            i105AccountId:
-              "testuロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-            i105DefaultAccountId:
-              "sorauロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-            publicKeyHex: "ab".repeat(32),
-            privateKeyHex: "",
+            accountId: ACCOUNT_ID,
+            publicKeyHex: PUBLIC_KEY_HEX,
             hasStoredSecret: true,
             localOnly: true,
           },
@@ -140,6 +122,27 @@ describe("SetupView", () => {
       },
     });
   };
+
+  it("preserves a saved key's algorithm when endpoint discovery is unavailable", async () => {
+    getWalletSigningAlgorithmsMock.mockResolvedValueOnce([]);
+    const wrapper = mountView({
+      activeAccount: { accountId: ACCOUNT_ID, signingAlgorithm: "ed25519" },
+    });
+    await flushPromises();
+    expect(wrapper.text()).toContain(
+      "No supported wallet signing algorithm is available.",
+    );
+    expect(
+      deriveAccountAddressMock.mock.calls.every(
+        ([input]) => input.signingAlgorithm === "ed25519",
+      ),
+    ).toBe(true);
+    const account = wrapper
+      .findAll("label")
+      .find((label) => label.text().includes(t("Canonical I105 Account ID")));
+    expect(account?.find("input").element.value).toBe(ACCOUNT_ID);
+    wrapper.unmount();
+  });
 
   const getButtonByText = (
     wrapper: ReturnType<typeof mount>,
@@ -179,161 +182,85 @@ describe("SetupView", () => {
     expect(wrapper.text()).not.toContain(t("Create on-chain account"));
   });
 
-  it("shows a humanized asset label without echoing the raw literal", async () => {
-    const rawAssetDefinitionId = "norito:abcdefghijklmnopqrstuvwxyz012345";
-    const wrapper = mountView({ assetDefinitionId: rawAssetDefinitionId });
-
-    const inputs = wrapper.findAll("input");
-    expect(
-      inputs.some(
-        (node) =>
-          (node.element as HTMLInputElement).value ===
-          formatAssetDefinitionLabel(rawAssetDefinitionId),
-      ),
-    ).toBe(true);
-    expect(
-      inputs.some(
-        (node) =>
-          (node.element as HTMLInputElement).value === rawAssetDefinitionId,
-      ),
-    ).toBe(false);
-
-    await wrapper.get(".setup-asset-literal summary").trigger("click");
-    await flushPromises();
-
-    const rawInput = wrapper.get('input[data-testid="raw-asset-id-input"]');
-    expect((rawInput.element as HTMLInputElement).value).toBe("");
-  });
-
-  it("stores generated identities in secure storage without persisting the private key", async () => {
-    const wrapper = mountView();
-    const session = useSessionStore();
-
-    await getButtonByText(wrapper, t("Generate pair")).trigger("click");
-    await flushPromises();
-
-    expect(storeAccountSecretMock).toHaveBeenCalledWith({
-      accountId:
-        "testuロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-      privateKeyHex: "11".repeat(32),
-      signingAlgorithm: "ed25519",
-    });
-    expect(session.activeAccount?.hasStoredSecret).toBe(true);
-    expect(session.activeAccount?.privateKeyHex).toBe("");
-  });
-
-  it("saves generated identities with the same network prefix used for derivation", async () => {
-    deriveAccountAddressMock.mockImplementation(
-      (input: { networkPrefix?: number }) => {
-        const prefix = input.networkPrefix === 369 ? "testu" : "n42u";
-        return {
-          accountId: `${prefix}SetupStableAccount1234567890`,
-          i105AccountId: `${prefix}SetupStableAccount1234567890`,
-          i105DefaultAccountId: "sorauSetupStableAccount1234567890",
-          publicKeyHex: "ab".repeat(32),
-          accountIdWarning: "",
-        };
-      },
-    );
+  it("renders only public wallet identity fields", async () => {
     const wrapper = mountView({
-      connection: {
-        ...TAIRA_CHAIN_PRESET.connection,
-        networkPrefix: 42,
+      activeAccount: {
+        accountId: ACCOUNT_ID,
+        publicKeyHex: PUBLIC_KEY_HEX,
+        hasStoredSecret: true,
       },
     });
-    const session = useSessionStore();
-
-    await getButtonByText(wrapper, t("Generate pair")).trigger("click");
     await flushPromises();
 
-    expect(storeAccountSecretMock).toHaveBeenCalledWith({
-      accountId: "n42uSetupStableAccount1234567890",
-      privateKeyHex: "11".repeat(32),
-      signingAlgorithm: "ed25519",
-    });
-    expect(session.connection.networkPrefix).toBe(42);
-    expect(session.activeAccountId).toBe("n42uSetupStableAccount1234567890");
-    expect(session.activeAccount?.i105AccountId).toBe(
-      "n42uSetupStableAccount1234567890",
-    );
+    expect(wrapper.text()).toContain(t("Wallet identity"));
+    expect(wrapper.text()).toContain(t("Public Key"));
+    expect(wrapper.text()).not.toContain("Private Key");
+    expect(wrapper.text()).not.toContain("Generate pair");
+    expect(wrapper.text()).not.toContain("Derive from private key");
+    expect(wrapper.findAll("textarea")).toHaveLength(1);
   });
 
-  it("does not mutate the saved session when secure storage rejects an adversarial form-prefix change", async () => {
-    storeAccountSecretMock.mockRejectedValueOnce(
-      new Error("DPAPI protect denied"),
-    );
-    deriveAccountAddressMock.mockImplementation(
-      (input: { networkPrefix?: number }) => {
-        const prefix = input.networkPrefix === 369 ? "testu" : "n42u";
-        return {
-          accountId: `${prefix}DeniedSetupAccount1234567890`,
-          i105AccountId: `${prefix}DeniedSetupAccount1234567890`,
-          i105DefaultAccountId: "sorauDeniedSetupAccount1234567890",
-          publicKeyHex: "ab".repeat(32),
-          accountIdWarning: "",
-        };
+  it("saves public identity metadata only after confirming its vault entry", async () => {
+    const wrapper = mountView({
+      activeAccount: {
+        accountId: ACCOUNT_ID,
+        publicKeyHex: PUBLIC_KEY_HEX,
+        hasStoredSecret: true,
       },
-    );
-    const wrapper = mountView();
+    });
     const session = useSessionStore();
     await wrapper.find('input[type="number"]').setValue(42);
 
-    await getButtonByText(wrapper, t("Generate pair")).trigger("click");
+    await getButtonByText(wrapper, t("Save identity")).trigger("click");
     await flushPromises();
 
-    expect(storeAccountSecretMock).toHaveBeenCalledWith({
-      accountId: "n42uDeniedSetupAccount1234567890",
-      privateKeyHex: "11".repeat(32),
-      signingAlgorithm: "ed25519",
+    expect(listAccountSecretFlagsMock).toHaveBeenCalledWith({
+      accountIds: [ACCOUNT_ID],
     });
+    expect(session.activeAccount?.hasStoredSecret).toBe(true);
+    expect(session.activeAccount).not.toHaveProperty("privateKeyHex");
     expect(session.connection.networkPrefix).toBe(
       TAIRA_CHAIN_PRESET.connection.networkPrefix,
     );
-    expect(session.activeAccount).toBeNull();
-    expect(wrapper.text()).toContain("DPAPI protect denied");
   });
 
-  it("does not persist authority state when secure storage rejects the authority key", async () => {
-    storeAccountSecretMock.mockRejectedValueOnce(
-      new Error("authority DPAPI denied"),
-    );
+  it("does not persist an authority without an existing vault entry", async () => {
+    listAccountSecretFlagsMock.mockResolvedValueOnce({});
     const wrapper = mountView();
     const session = useSessionStore();
 
     await getButtonByText(wrapper, t("Advanced")).trigger("click");
     await flushPromises();
-    const authorityAccountInput = wrapper.findAll("input").at(-1);
-    const authorityPrivateKeyInput = wrapper.findAll("textarea").at(2);
-    if (!authorityAccountInput || !authorityPrivateKeyInput) {
-      throw new Error("Authority fields were not rendered");
+    const authorityAccountLabel = wrapper
+      .findAll("label")
+      .find((label) => label.text().includes(t("Authority Account ID")));
+    if (!authorityAccountLabel) {
+      throw new Error("Authority account field was not rendered");
     }
-    await authorityAccountInput.setValue("testuAuthority");
-    await authorityPrivateKeyInput.setValue("22".repeat(32));
+    await authorityAccountLabel.get("input").setValue("testuAuthority");
 
     await getButtonByText(wrapper, t("Save authority")).trigger("click");
     await flushPromises();
 
-    expect(storeAccountSecretMock).toHaveBeenCalledWith({
-      accountId: "testuAuthority",
-      privateKeyHex: "22".repeat(32),
-      signingAlgorithm: "ed25519",
+    expect(listAccountSecretFlagsMock).toHaveBeenCalledWith({
+      accountIds: ["testuAuthority"],
     });
     expect(session.authority.accountId).toBe("");
     expect(session.authority.hasStoredSecret).toBe(false);
-    expect(wrapper.text()).toContain("authority DPAPI denied");
+    expect(wrapper.text()).toContain(
+      t("Secure OS-backed key storage is unavailable on this device."),
+    );
   });
 
   it("uses a saved authority secret when registering an on-chain account", async () => {
     const wrapper = mountView({
       authority: {
         accountId: "testuAuthority",
-        privateKeyHex: "",
         hasStoredSecret: true,
       },
       activeAccount: {
-        accountId:
-          "testuロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-        publicKeyHex: "ab".repeat(32),
+        accountId: ACCOUNT_ID,
+        publicKeyHex: PUBLIC_KEY_HEX,
         hasStoredSecret: true,
       },
     });
@@ -348,8 +275,13 @@ describe("SetupView", () => {
     expect(registerAccountMock).toHaveBeenCalledWith(
       expect.objectContaining({
         authorityAccountId: "testuAuthority",
-        authorityPrivateKeyHex: undefined,
       }),
+    );
+    expect(registerAccountMock.mock.calls[0]?.[0]).not.toHaveProperty(
+      "authorityPrivateKeyHex",
+    );
+    expect(registerAccountMock.mock.calls[0]?.[0]).not.toHaveProperty(
+      "authoritySigningAlgorithm",
     );
   });
 
@@ -358,13 +290,11 @@ describe("SetupView", () => {
     const wrapper = mountView({
       authority: {
         accountId: "testuAuthority",
-        privateKeyHex: "",
         hasStoredSecret: true,
       },
       activeAccount: {
-        accountId:
-          "testuロ1PノウヌmEエWオebHム6ヤルイヰiwuCWErJ7uスoPGアヤnjムKヒTCW2PV",
-        publicKeyHex: "ab".repeat(32),
+        accountId: ACCOUNT_ID,
+        publicKeyHex: PUBLIC_KEY_HEX,
         hasStoredSecret: true,
       },
     });

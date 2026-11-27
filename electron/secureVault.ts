@@ -1,12 +1,15 @@
 import { safeStorage } from "electron";
+import { AccountAddress } from "@iroha/iroha-js";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 
 const SECURE_VAULT_FILENAME = "secure-vault.json";
-const SECURE_VAULT_VERSION = 1;
-const ACCOUNT_SECRET_SCHEMA_V2 = "iroha-demo-account-secret/v2";
+const SECURE_VAULT_SCHEMA = "iroha-demo-secure-vault/v1";
+const ACCOUNT_SECRET_SCHEMA = "iroha-demo-account-secret/v1";
+const KAIGI_HOST_SESSION_SECRET_SCHEMA =
+  "iroha-demo-kaigi-host-session-secret/v1";
 const DEFAULT_SIGNING_ALGORITHM = "ed25519";
 const WINDOWS_DPAPI_ENVELOPE = "win-dpapi:";
 const WSL_KERNEL_MARKER_RE = /microsoft|wsl/i;
@@ -38,14 +41,6 @@ $plainBytes = [Security.Cryptography.ProtectedData]::Unprotect($protectedBytes, 
 `;
 
 const trimString = (value: unknown): string => String(value ?? "").trim();
-
-const normalizeAccountIdKey = (accountId: string): string =>
-  trimString(accountId);
-
-const SORA_I105_PREFIX = "sorau";
-const SORA_I105_FULLWIDTH_PREFIX = "\uff53\uff4f\uff52\uff41u";
-const TAIRA_I105_PREFIX = "testu";
-const GENERIC_I105_PREFIX_RE = /^n\d{1,4}u/;
 
 const unique = (values: string[]): string[] => {
   const seen = new Set<string>();
@@ -95,61 +90,66 @@ const hasWindowsPowerShellCommand = (): boolean =>
     (candidate) => candidate !== "powershell.exe" && existsSync(candidate),
   );
 
-const parseI105AccountKeySuffix = (accountId: string): string | null => {
-  const normalized = normalizeAccountIdKey(accountId);
-  if (normalized.startsWith(SORA_I105_PREFIX)) {
-    return normalized.slice(SORA_I105_PREFIX.length);
+const normalizeAccountSecretStorageKey = (accountId: string): string => {
+  const literal = trimString(accountId);
+  if (!literal) {
+    throw new Error("accountId is required.");
   }
-  if (normalized.startsWith(SORA_I105_FULLWIDTH_PREFIX)) {
-    return normalized.slice(SORA_I105_FULLWIDTH_PREFIX.length);
-  }
-  if (normalized.startsWith(TAIRA_I105_PREFIX)) {
-    return normalized.slice(TAIRA_I105_PREFIX.length);
-  }
-  const genericMatch = normalized.match(GENERIC_I105_PREFIX_RE);
-  if (genericMatch) {
-    return normalized.slice(genericMatch[0].length);
-  }
-  return null;
+  const canonicalHex =
+    AccountAddress.parseEncoded(literal).address.canonicalHex();
+  return `account:${canonicalHex}`;
 };
 
-const accountSecretLookupKeys = (accountId: string): string[] => {
-  const normalized = normalizeAccountIdKey(accountId);
-  const suffix = parseI105AccountKeySuffix(normalized);
-  if (!suffix) {
-    return normalized ? [normalized] : [];
+const normalizeKaigiHostSessionSecretId = (value: unknown): string => {
+  if (typeof value !== "string" || !/^[0-9a-f]{32}$/.test(value)) {
+    throw new Error(
+      "secretId must be an exact 128-bit lowercase hexadecimal identifier.",
+    );
   }
-  return unique([
-    `i105:${suffix}`,
-    normalized,
-    `${SORA_I105_PREFIX}${suffix}`,
-    `${SORA_I105_FULLWIDTH_PREFIX}${suffix}`,
-    `${TAIRA_I105_PREFIX}${suffix}`,
-  ]);
+  return value;
 };
 
-const normalizeAccountSecretStorageKey = (accountId: string): string =>
-  accountSecretLookupKeys(accountId)[0] ?? normalizeAccountIdKey(accountId);
-
-const findAccountSecret = (
-  accountSecrets: Record<string, string>,
-  accountId: string,
-): string | undefined => {
-  const directMatch = accountSecretLookupKeys(accountId)
-    .map((key) => accountSecrets[key])
-    .find(Boolean);
-  if (directMatch) {
-    return directMatch;
+const requireCanonicalBase64Url = (
+  value: unknown,
+  label: string,
+  byteLength: number,
+): string => {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) {
+    throw new Error(`${label} must be canonical unpadded base64url.`);
   }
-
-  const suffix = parseI105AccountKeySuffix(accountId);
-  if (!suffix) {
-    return undefined;
+  const decoded = Buffer.from(value, "base64url");
+  if (
+    decoded.length !== byteLength ||
+    decoded.toString("base64url") !== value
+  ) {
+    throw new Error(
+      `${label} must encode exactly ${byteLength} bytes as canonical unpadded base64url.`,
+    );
   }
-  return Object.entries(accountSecrets).find(
-    ([key]) => parseI105AccountKeySuffix(key) === suffix,
-  )?.[1];
+  return value;
 };
+
+const normalizeKaigiHostSessionSecretMaterial = (
+  input: KaigiHostSessionSecretMaterial,
+): KaigiHostSessionSecretMaterial => ({
+  inviteSecretBase64Url: requireCanonicalBase64Url(
+    input.inviteSecretBase64Url,
+    "inviteSecretBase64Url",
+    24,
+  ),
+  hostKaigiKeys: {
+    publicKeyBase64Url: requireCanonicalBase64Url(
+      input.hostKaigiKeys?.publicKeyBase64Url,
+      "hostKaigiKeys.publicKeyBase64Url",
+      32,
+    ),
+    privateKeyBase64Url: requireCanonicalBase64Url(
+      input.hostKaigiKeys?.privateKeyBase64Url,
+      "hostKaigiKeys.privateKeyBase64Url",
+      32,
+    ),
+  },
+});
 
 const normalizeHex = (value: string, label: string): string => {
   const normalized = trimString(value).replace(/^0x/i, "");
@@ -178,79 +178,130 @@ const normalizeSigningAlgorithm = (value: unknown): string => {
 
 const encodeAccountSecretMaterial = (input: AccountSecretMaterial): string =>
   JSON.stringify({
-    schema: ACCOUNT_SECRET_SCHEMA_V2,
+    schema: ACCOUNT_SECRET_SCHEMA,
     privateKeyHex: normalizeHex(input.privateKeyHex, "privateKeyHex"),
     signingAlgorithm: normalizeSigningAlgorithm(input.signingAlgorithm),
   });
 
 const decodeAccountSecretMaterial = (raw: string): AccountSecretMaterial => {
-  const trimmed = trimString(raw);
-  if (trimmed.startsWith("{")) {
-    let parsed: Record<string, unknown> | null = null;
-    try {
-      parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      // Fall through to legacy hex parsing so a malformed wrapper gets a
-      // deterministic privateKeyHex validation error.
-    }
-    if (parsed?.schema === ACCOUNT_SECRET_SCHEMA_V2) {
-      return {
-        privateKeyHex: normalizeHex(
-          String(parsed.privateKeyHex ?? ""),
-          "privateKeyHex",
-        ),
-        signingAlgorithm: normalizeSigningAlgorithm(parsed.signingAlgorithm),
-      };
-    }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Stored account secret is not valid JSON.");
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    !hasExactKeys(parsed as Record<string, unknown>, [
+      "schema",
+      "privateKeyHex",
+      "signingAlgorithm",
+    ])
+  ) {
+    throw new Error("Stored account secret shape is invalid.");
+  }
+  const record = parsed as Record<string, unknown>;
+  if (record.schema !== ACCOUNT_SECRET_SCHEMA) {
+    throw new Error("Stored account secret schema is unsupported.");
+  }
+  if (
+    typeof record.privateKeyHex !== "string" ||
+    typeof record.signingAlgorithm !== "string" ||
+    !record.signingAlgorithm.trim()
+  ) {
+    throw new Error("Stored account secret material is invalid.");
+  }
+  const privateKeyHex = normalizeHex(record.privateKeyHex, "privateKeyHex");
+  const signingAlgorithm = normalizeSigningAlgorithm(record.signingAlgorithm);
+  if (
+    privateKeyHex !== record.privateKeyHex ||
+    signingAlgorithm !== record.signingAlgorithm
+  ) {
+    throw new Error("Stored account secret material is not canonical.");
   }
   return {
-    privateKeyHex: normalizeHex(trimmed, "privateKeyHex"),
-    signingAlgorithm: DEFAULT_SIGNING_ALGORITHM,
+    privateKeyHex,
+    signingAlgorithm,
   };
 };
 
-const normalizeReceiveKeyId = (value: string): string => {
-  const normalized = trimString(value);
-  if (!/^[A-Za-z0-9_-]{8,128}$/.test(normalized)) {
-    throw new Error("receiveKeyId must be a compact URL-safe identifier.");
-  }
-  return normalized;
+const encodeKaigiHostSessionSecretMaterial = (
+  input: KaigiHostSessionSecretMaterial,
+): string => {
+  const normalized = normalizeKaigiHostSessionSecretMaterial(input);
+  return JSON.stringify({
+    schema: KAIGI_HOST_SESSION_SECRET_SCHEMA,
+    inviteSecretBase64Url: normalized.inviteSecretBase64Url,
+    hostKaigiKeys: normalized.hostKaigiKeys,
+  });
 };
 
-const normalizeBase64Url = (value: string, label: string): string => {
-  const normalized = trimString(value);
-  if (!/^[A-Za-z0-9_-]+$/.test(normalized)) {
-    throw new Error(`${label} must be base64url.`);
-  }
-  return normalized;
+const hasExactKeys = (
+  value: Record<string, unknown>,
+  expected: readonly string[],
+): boolean => {
+  const actual = Object.keys(value).sort();
+  const canonicalExpected = [...expected].sort();
+  return (
+    actual.length === canonicalExpected.length &&
+    actual.every((key, index) => key === canonicalExpected[index])
+  );
 };
 
-const normalizeHex32 = (value: string, label: string): string => {
-  const normalized = normalizeHex(value, label);
-  if (normalized.length !== 64) {
-    throw new Error(`${label} must be a 32-byte hex string.`);
+const decodeKaigiHostSessionSecretMaterial = (
+  raw: string,
+): KaigiHostSessionSecretMaterial => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Stored Kaigi host-session secret is not valid JSON.");
   }
-  return normalized;
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    !hasExactKeys(parsed as Record<string, unknown>, [
+      "schema",
+      "inviteSecretBase64Url",
+      "hostKaigiKeys",
+    ])
+  ) {
+    throw new Error("Stored Kaigi host-session secret shape is invalid.");
+  }
+  const record = parsed as Record<string, unknown>;
+  const hostKaigiKeys = record.hostKaigiKeys;
+  if (
+    record.schema !== KAIGI_HOST_SESSION_SECRET_SCHEMA ||
+    !hostKaigiKeys ||
+    typeof hostKaigiKeys !== "object" ||
+    Array.isArray(hostKaigiKeys) ||
+    !hasExactKeys(hostKaigiKeys as Record<string, unknown>, [
+      "publicKeyBase64Url",
+      "privateKeyBase64Url",
+    ])
+  ) {
+    throw new Error("Stored Kaigi host-session secret schema is unsupported.");
+  }
+  const keys = hostKaigiKeys as Record<string, unknown>;
+  return normalizeKaigiHostSessionSecretMaterial({
+    inviteSecretBase64Url: record.inviteSecretBase64Url as string,
+    hostKaigiKeys: {
+      publicKeyBase64Url: keys.publicKeyBase64Url as string,
+      privateKeyBase64Url: keys.privateKeyBase64Url as string,
+    },
+  });
 };
 
 export const SECURE_VAULT_UNAVAILABLE_MESSAGE =
   "Secure OS-backed key storage is unavailable on this device.";
 
-type StoredReceiveKeyRecord = {
-  keyId: string;
-  accountId: string;
-  ownerTagHex: string;
-  diversifierHex: string;
-  publicKeyBase64Url?: string;
-  encryptedPublicKeyBase64?: string;
-  encryptedPrivateKeyBase64: string;
-  createdAtMs: number;
-};
-
 type SecureVaultFile = {
-  version: number;
+  schema: typeof SECURE_VAULT_SCHEMA;
   accountSecrets: Record<string, string>;
-  receiveKeys: Record<string, StoredReceiveKeyRecord>;
+  kaigiHostSessionSecrets: Record<string, string>;
 };
 
 export type AccountSecretMaterial = {
@@ -258,14 +309,12 @@ export type AccountSecretMaterial = {
   signingAlgorithm: string;
 };
 
-export type ConfidentialReceiveKeyRecord = {
-  keyId: string;
-  accountId: string;
-  ownerTagHex: string;
-  diversifierHex: string;
-  publicKeyBase64Url: string;
-  privateKeyBase64Url: string;
-  createdAtMs: number;
+export type KaigiHostSessionSecretMaterial = {
+  inviteSecretBase64Url: string;
+  hostKaigiKeys: {
+    publicKeyBase64Url: string;
+    privateKeyBase64Url: string;
+  };
 };
 
 type WindowsDpapi = {
@@ -376,9 +425,9 @@ const defaultWindowsDpapi: WindowsDpapi = {
 };
 
 const emptyVault = (): SecureVaultFile => ({
-  version: SECURE_VAULT_VERSION,
+  schema: SECURE_VAULT_SCHEMA,
   accountSecrets: {},
-  receiveKeys: {},
+  kaigiHostSessionSecrets: {},
 });
 
 export class SecureVault {
@@ -425,17 +474,13 @@ export class SecureVault {
     await this.persist(vault);
   }
 
-  async getAccountSecret(accountId: string): Promise<string | null> {
-    const material = await this.getAccountSecretMaterial(accountId);
-    return material?.privateKeyHex ?? null;
-  }
-
   async getAccountSecretMaterial(
     accountId: string,
   ): Promise<AccountSecretMaterial | null> {
     this.ensureAvailable();
     const vault = await this.load();
-    const encrypted = findAccountSecret(vault.accountSecrets, accountId);
+    const encrypted =
+      vault.accountSecrets[normalizeAccountSecretStorageKey(accountId)];
     if (!encrypted) {
       return null;
     }
@@ -449,98 +494,52 @@ export class SecureVault {
     return Object.fromEntries(
       accountIds.map((accountId) => [
         accountId,
-        Boolean(findAccountSecret(vault.accountSecrets, accountId)),
+        Boolean(
+          vault.accountSecrets[normalizeAccountSecretStorageKey(accountId)],
+        ),
       ]),
     );
   }
 
-  async storeReceiveKey(
-    input: ConfidentialReceiveKeyRecord,
-  ): Promise<ConfidentialReceiveKeyRecord> {
+  async storeKaigiHostSessionSecret(input: {
+    secretId: string;
+    material: KaigiHostSessionSecretMaterial;
+  }): Promise<void> {
     this.ensureAvailable();
+    const secretId = normalizeKaigiHostSessionSecretId(input.secretId);
+    const encoded = encodeKaigiHostSessionSecretMaterial(input.material);
     const vault = await this.load();
-    const keyId = normalizeReceiveKeyId(input.keyId);
-    const record: StoredReceiveKeyRecord = {
-      keyId,
-      accountId: normalizeAccountIdKey(input.accountId),
-      ownerTagHex: normalizeHex32(input.ownerTagHex, "ownerTagHex"),
-      diversifierHex: normalizeHex32(input.diversifierHex, "diversifierHex"),
-      encryptedPublicKeyBase64: await this.encrypt(
-        normalizeBase64Url(input.publicKeyBase64Url, "publicKeyBase64Url"),
-      ),
-      encryptedPrivateKeyBase64: await this.encrypt(
-        normalizeBase64Url(input.privateKeyBase64Url, "privateKeyBase64Url"),
-      ),
-      createdAtMs:
-        Number.isFinite(input.createdAtMs) && input.createdAtMs >= 0
-          ? Math.trunc(input.createdAtMs)
-          : Date.now(),
-    };
-    vault.receiveKeys[keyId] = record;
+    vault.kaigiHostSessionSecrets[secretId] = await this.encrypt(encoded);
     await this.persist(vault);
-    return {
-      keyId: record.keyId,
-      accountId: record.accountId,
-      ownerTagHex: record.ownerTagHex,
-      diversifierHex: record.diversifierHex,
-      publicKeyBase64Url: normalizeBase64Url(
-        input.publicKeyBase64Url,
-        "publicKeyBase64Url",
-      ),
-      privateKeyBase64Url: normalizeBase64Url(
-        input.privateKeyBase64Url,
-        "privateKeyBase64Url",
-      ),
-      createdAtMs: record.createdAtMs,
-    };
   }
 
-  async getReceiveKey(
-    keyId: string,
-  ): Promise<ConfidentialReceiveKeyRecord | null> {
+  async getKaigiHostSessionSecret(
+    secretId: string,
+  ): Promise<KaigiHostSessionSecretMaterial | null> {
     this.ensureAvailable();
+    const normalizedSecretId = normalizeKaigiHostSessionSecretId(secretId);
     const vault = await this.load();
-    const record = vault.receiveKeys[normalizeReceiveKeyId(keyId)];
-    if (!record) {
+    const encrypted = vault.kaigiHostSessionSecrets[normalizedSecretId];
+    if (!encrypted) {
       return null;
     }
-    return {
-      keyId: record.keyId,
-      accountId: record.accountId,
-      ownerTagHex: record.ownerTagHex,
-      diversifierHex: record.diversifierHex,
-      publicKeyBase64Url: await this.readReceiveKeyPublicKey(record),
-      privateKeyBase64Url: normalizeBase64Url(
-        await this.decrypt(record.encryptedPrivateKeyBase64),
-        "privateKeyBase64Url",
-      ),
-      createdAtMs: record.createdAtMs,
-    };
+    return decodeKaigiHostSessionSecretMaterial(await this.decrypt(encrypted));
   }
 
-  async listReceiveKeysForAccount(
-    accountId: string,
-  ): Promise<ConfidentialReceiveKeyRecord[]> {
+  async deleteKaigiHostSessionSecret(secretId: string): Promise<void> {
     this.ensureAvailable();
+    const normalizedSecretId = normalizeKaigiHostSessionSecretId(secretId);
     const vault = await this.load();
-    const targetAccountId = normalizeAccountIdKey(accountId);
-    const records = await Promise.all(
-      Object.values(vault.receiveKeys)
-        .filter((record) => record.accountId === targetAccountId)
-        .map(async (record) => ({
-          keyId: record.keyId,
-          accountId: record.accountId,
-          ownerTagHex: record.ownerTagHex,
-          diversifierHex: record.diversifierHex,
-          publicKeyBase64Url: await this.readReceiveKeyPublicKey(record),
-          privateKeyBase64Url: normalizeBase64Url(
-            await this.decrypt(record.encryptedPrivateKeyBase64),
-            "privateKeyBase64Url",
-          ),
-          createdAtMs: record.createdAtMs,
-        })),
-    );
-    return records.sort((left, right) => left.createdAtMs - right.createdAtMs);
+    if (
+      !Object.prototype.hasOwnProperty.call(
+        vault.kaigiHostSessionSecrets,
+        normalizedSecretId,
+      )
+    ) {
+      return;
+    }
+    delete vault.kaigiHostSessionSecrets[normalizedSecretId];
+    await this.persist(vault);
   }
 
   private ensureAvailable(): void {
@@ -592,21 +591,6 @@ export class SecureVault {
     throw new Error(SECURE_VAULT_UNAVAILABLE_MESSAGE);
   }
 
-  private async readReceiveKeyPublicKey(
-    record: StoredReceiveKeyRecord,
-  ): Promise<string> {
-    if (record.encryptedPublicKeyBase64) {
-      return normalizeBase64Url(
-        await this.decrypt(record.encryptedPublicKeyBase64),
-        "publicKeyBase64Url",
-      );
-    }
-    return normalizeBase64Url(
-      record.publicKeyBase64Url ?? "",
-      "publicKeyBase64Url",
-    );
-  }
-
   private async load(): Promise<SecureVaultFile> {
     if (this.cache) {
       return this.cache;
@@ -616,23 +600,37 @@ export class SecureVault {
         try {
           const raw = await readFile(this.filePath, "utf8");
           const parsed = JSON.parse(raw) as Partial<SecureVaultFile>;
+          if (
+            !hasExactKeys(parsed as Record<string, unknown>, [
+              "schema",
+              "accountSecrets",
+              "kaigiHostSessionSecrets",
+            ]) ||
+            parsed.schema !== SECURE_VAULT_SCHEMA ||
+            !parsed.accountSecrets ||
+            typeof parsed.accountSecrets !== "object" ||
+            Array.isArray(parsed.accountSecrets) ||
+            Object.entries(parsed.accountSecrets).some(
+              ([key, value]) =>
+                !/^account:0x[0-9a-f]+$/u.test(key) ||
+                typeof value !== "string",
+            ) ||
+            !parsed.kaigiHostSessionSecrets ||
+            typeof parsed.kaigiHostSessionSecrets !== "object" ||
+            Array.isArray(parsed.kaigiHostSessionSecrets) ||
+            Object.entries(parsed.kaigiHostSessionSecrets).some(
+              ([key, value]) =>
+                !/^[0-9a-f]{32}$/u.test(key) || typeof value !== "string",
+            )
+          ) {
+            throw new Error("Secure vault schema is unsupported.");
+          }
           const vault: SecureVaultFile = {
-            version:
-              parsed.version === SECURE_VAULT_VERSION
-                ? SECURE_VAULT_VERSION
-                : SECURE_VAULT_VERSION,
-            accountSecrets:
-              parsed.accountSecrets &&
-              typeof parsed.accountSecrets === "object" &&
-              !Array.isArray(parsed.accountSecrets)
-                ? { ...parsed.accountSecrets }
-                : {},
-            receiveKeys:
-              parsed.receiveKeys &&
-              typeof parsed.receiveKeys === "object" &&
-              !Array.isArray(parsed.receiveKeys)
-                ? { ...parsed.receiveKeys }
-                : {},
+            schema: SECURE_VAULT_SCHEMA,
+            accountSecrets: { ...parsed.accountSecrets },
+            kaigiHostSessionSecrets: {
+              ...parsed.kaigiHostSessionSecrets,
+            },
           };
           this.cache = vault;
           return vault;

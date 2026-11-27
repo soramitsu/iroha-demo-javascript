@@ -6,54 +6,38 @@ import type {
   NetworkGovernanceStats,
   NetworkRuntimeStats,
 } from "../src/types/iroha";
-
-const toRecord = (value: unknown): Record<string, unknown> | null =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-
-const toNonNegativeNumber = (value: unknown): number | null => {
-  if (value === null || value === undefined || value === "") {
-    return null;
-  }
-  const parsed =
-    typeof value === "string" && value.trim().length
-      ? Number(value)
-      : Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    return null;
-  }
-  return parsed;
-};
-
-const toNonNegativeInteger = (value: unknown): number | null => {
-  if (
-    typeof value !== "number" &&
-    (typeof value !== "string" || !/^(?:0|[1-9]\d*)$/u.test(value))
-  ) {
-    return null;
-  }
-  const parsed = typeof value === "number" ? value : Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
-};
-
-const toStringOrNull = (value: unknown): string | null => {
-  const normalized = String(value ?? "").trim();
-  return normalized ? normalized : null;
-};
+import {
+  NumericV1,
+  decodeI105AccountAddress,
+  normalizeAssetDefinitionId,
+} from "@iroha/iroha-js/browser";
 
 const requireString = (value: unknown, label: string): string => {
-  const normalized = toStringOrNull(value);
-  if (!normalized) {
+  if (typeof value !== "string" || !value || value !== value.trim()) {
     throw new Error(`${label} must be a non-empty string.`);
+  }
+  return value;
+};
+
+const requireNumber = (value: unknown, label: string): number => {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative JSON number.`);
+  }
+  return value;
+};
+
+const requireSafeInteger = (value: unknown, label: string): number => {
+  const normalized = requireNumber(value, label);
+  if (!Number.isSafeInteger(normalized)) {
+    throw new Error(`${label} must be a non-negative safe integer.`);
   }
   return normalized;
 };
 
-const requireNumber = (value: unknown, label: string): number => {
-  const normalized = toNonNegativeNumber(value);
-  if (normalized === null) {
-    throw new Error(`${label} must be a non-negative number.`);
+const requireUnitIntervalNumber = (value: unknown, label: string): number => {
+  const normalized = requireNumber(value, label);
+  if (normalized > 1) {
+    throw new Error(`${label} must be between 0 and 1.`);
   }
   return normalized;
 };
@@ -69,19 +53,126 @@ const requireRecord = (
   value: unknown,
   label: string,
 ): Record<string, unknown> => {
-  const record = toRecord(value);
-  if (!record) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} must be an object.`);
   }
-  return record;
+  return value as Record<string, unknown>;
+};
+
+const assertExactObjectKeys = (
+  record: Record<string, unknown>,
+  expectedKeys: readonly string[],
+  label: string,
+): void => {
+  const actual = Object.keys(record).sort();
+  const expected = [...expectedKeys].sort();
+  if (
+    actual.length !== expected.length ||
+    actual.some((key, index) => key !== expected[index])
+  ) {
+    throw new Error(`${label} must contain exactly ${expected.join(", ")}.`);
+  }
+};
+
+const requireCanonicalQuantity = (value: unknown, label: string): string => {
+  const literal = requireString(value, label);
+  try {
+    if (NumericV1.decodeQuantityJson(literal).toString() !== literal) {
+      throw new Error("non-canonical quantity");
+    }
+  } catch {
+    throw new Error(`${label} must be an exact canonical Quantity.`);
+  }
+  return literal;
+};
+
+const requireNullableCanonicalQuantity = (
+  value: unknown,
+  label: string,
+): string | null =>
+  value === null ? null : requireCanonicalQuantity(value, label);
+
+const requireCanonicalSignedNumeric = (
+  value: unknown,
+  label: string,
+): string => {
+  const literal = requireString(value, label);
+  try {
+    if (NumericV1.decodeDecimalJson(literal).toString() !== literal) {
+      throw new Error("non-canonical numeric");
+    }
+  } catch {
+    throw new Error(`${label} must be an exact canonical signed Numeric.`);
+  }
+  return literal;
+};
+
+const requireCanonicalAssetDefinitionId = (
+  value: unknown,
+  label: string,
+): string => {
+  const literal = requireString(value, label);
+  try {
+    if (normalizeAssetDefinitionId(literal, label) !== literal) {
+      throw new Error("non-canonical asset definition ID");
+    }
+  } catch {
+    throw new Error(
+      `${label} must be an exact canonical Base58 asset definition ID.`,
+    );
+  }
+  return literal;
+};
+
+const requireCanonicalI105Account = (value: unknown, label: string): string => {
+  const literal = requireString(value, label);
+  try {
+    decodeI105AccountAddress(literal);
+  } catch {
+    throw new Error(`${label} must be an exact canonical I105 account.`);
+  }
+  return literal;
 };
 
 export const normalizeExplorerAssetDefinitionSnapshotPayload = (
   payload: unknown,
 ): ExplorerAssetDefinitionSnapshotResponse => {
   const record = requireRecord(payload, "Explorer asset definition snapshot");
+  assertExactObjectKeys(
+    record,
+    [
+      "definition_id",
+      "computed_at_ms",
+      "holders_total",
+      "total_supply",
+      "top_holders",
+      "distribution",
+    ],
+    "Explorer asset definition snapshot",
+  );
   const distributionRecord = requireRecord(
     record.distribution,
+    "Explorer asset definition distribution",
+  );
+  assertExactObjectKeys(
+    distributionRecord,
+    [
+      "gini",
+      "hhi",
+      "theil",
+      "entropy",
+      "entropy_normalized",
+      "nakamoto_33",
+      "nakamoto_51",
+      "nakamoto_67",
+      "top1",
+      "top5",
+      "top10",
+      "median",
+      "p90",
+      "p99",
+      "lorenz",
+    ],
     "Explorer asset definition distribution",
   );
   const topHolderItems = requireArray(
@@ -90,55 +181,104 @@ export const normalizeExplorerAssetDefinitionSnapshotPayload = (
   );
 
   return {
-    definitionId: requireString(record.definition_id, "definition_id"),
-    computedAtMs: requireNumber(record.computed_at_ms, "computed_at_ms"),
-    holdersTotal: requireNumber(record.holders_total, "holders_total"),
-    totalSupply: requireString(record.total_supply, "total_supply"),
+    definitionId: requireCanonicalAssetDefinitionId(
+      record.definition_id,
+      "definition_id",
+    ),
+    computedAtMs: requireSafeInteger(record.computed_at_ms, "computed_at_ms"),
+    holdersTotal: requireSafeInteger(record.holders_total, "holders_total"),
+    totalSupply: requireCanonicalQuantity(record.total_supply, "total_supply"),
     topHolders: topHolderItems.map((item, index) => {
       const holderRecord = requireRecord(item, `top_holders[${index}]`);
+      assertExactObjectKeys(
+        holderRecord,
+        ["account_id", "balance"],
+        `top_holders[${index}]`,
+      );
       return {
-        accountId: requireString(holderRecord.account_id, "account_id"),
-        balance: requireString(holderRecord.balance, "balance"),
+        accountId: requireCanonicalI105Account(
+          holderRecord.account_id,
+          `top_holders[${index}].account_id`,
+        ),
+        balance: requireCanonicalQuantity(
+          holderRecord.balance,
+          `top_holders[${index}].balance`,
+        ),
       };
     }),
     distribution: {
-      gini: requireNumber(distributionRecord.gini, "distribution.gini"),
-      hhi: requireNumber(distributionRecord.hhi, "distribution.hhi"),
+      gini: requireUnitIntervalNumber(
+        distributionRecord.gini,
+        "distribution.gini",
+      ),
+      hhi: requireUnitIntervalNumber(
+        distributionRecord.hhi,
+        "distribution.hhi",
+      ),
       theil: requireNumber(distributionRecord.theil, "distribution.theil"),
       entropy: requireNumber(
         distributionRecord.entropy,
         "distribution.entropy",
       ),
-      entropyNormalized: requireNumber(
+      entropyNormalized: requireUnitIntervalNumber(
         distributionRecord.entropy_normalized,
         "distribution.entropy_normalized",
       ),
-      nakamoto33: requireNumber(
+      nakamoto33: requireSafeInteger(
         distributionRecord.nakamoto_33,
         "distribution.nakamoto_33",
       ),
-      nakamoto51: requireNumber(
+      nakamoto51: requireSafeInteger(
         distributionRecord.nakamoto_51,
         "distribution.nakamoto_51",
       ),
-      nakamoto67: requireNumber(
+      nakamoto67: requireSafeInteger(
         distributionRecord.nakamoto_67,
         "distribution.nakamoto_67",
       ),
-      top1: requireNumber(distributionRecord.top1, "distribution.top1"),
-      top5: requireNumber(distributionRecord.top5, "distribution.top5"),
-      top10: requireNumber(distributionRecord.top10, "distribution.top10"),
-      median: toStringOrNull(distributionRecord.median),
-      p90: toStringOrNull(distributionRecord.p90),
-      p99: toStringOrNull(distributionRecord.p99),
+      top1: requireUnitIntervalNumber(
+        distributionRecord.top1,
+        "distribution.top1",
+      ),
+      top5: requireUnitIntervalNumber(
+        distributionRecord.top5,
+        "distribution.top5",
+      ),
+      top10: requireUnitIntervalNumber(
+        distributionRecord.top10,
+        "distribution.top10",
+      ),
+      median: requireNullableCanonicalQuantity(
+        distributionRecord.median,
+        "distribution.median",
+      ),
+      p90: requireNullableCanonicalQuantity(
+        distributionRecord.p90,
+        "distribution.p90",
+      ),
+      p99: requireNullableCanonicalQuantity(
+        distributionRecord.p99,
+        "distribution.p99",
+      ),
       lorenz: requireArray(
         distributionRecord.lorenz,
         "distribution.lorenz",
       ).map((item, index) => {
         const point = requireRecord(item, `distribution.lorenz[${index}]`);
+        assertExactObjectKeys(
+          point,
+          ["population", "share"],
+          `distribution.lorenz[${index}]`,
+        );
         return {
-          population: requireNumber(point.population, "population"),
-          share: requireNumber(point.share, "share"),
+          population: requireUnitIntervalNumber(
+            point.population,
+            `distribution.lorenz[${index}].population`,
+          ),
+          share: requireUnitIntervalNumber(
+            point.share,
+            `distribution.lorenz[${index}].share`,
+          ),
         };
       }),
     },
@@ -152,29 +292,68 @@ export const normalizeExplorerAssetDefinitionEconometricsPayload = (
     payload,
     "Explorer asset definition econometrics",
   );
+  assertExactObjectKeys(
+    record,
+    [
+      "definition_id",
+      "computed_at_ms",
+      "velocity_windows",
+      "issuance_windows",
+      "issuance_series",
+    ],
+    "Explorer asset definition econometrics",
+  );
 
   return {
-    definitionId: requireString(record.definition_id, "definition_id"),
-    computedAtMs: requireNumber(record.computed_at_ms, "computed_at_ms"),
+    definitionId: requireCanonicalAssetDefinitionId(
+      record.definition_id,
+      "definition_id",
+    ),
+    computedAtMs: requireSafeInteger(record.computed_at_ms, "computed_at_ms"),
     velocityWindows: requireArray(
       record.velocity_windows,
       "velocity_windows",
     ).map((item, index) => {
       const windowRecord = requireRecord(item, `velocity_windows[${index}]`);
-      return {
-        key: requireString(windowRecord.key, "key"),
-        startMs: requireNumber(windowRecord.start_ms, "start_ms"),
-        endMs: requireNumber(windowRecord.end_ms, "end_ms"),
-        transfers: requireNumber(windowRecord.transfers, "transfers"),
-        uniqueSenders: requireNumber(
-          windowRecord.unique_senders,
+      assertExactObjectKeys(
+        windowRecord,
+        [
+          "key",
+          "start_ms",
+          "end_ms",
+          "transfers",
           "unique_senders",
-        ),
-        uniqueReceivers: requireNumber(
-          windowRecord.unique_receivers,
           "unique_receivers",
+          "amount",
+        ],
+        `velocity_windows[${index}]`,
+      );
+      return {
+        key: requireString(windowRecord.key, `velocity_windows[${index}].key`),
+        startMs: requireSafeInteger(
+          windowRecord.start_ms,
+          `velocity_windows[${index}].start_ms`,
         ),
-        amount: requireString(windowRecord.amount, "amount"),
+        endMs: requireSafeInteger(
+          windowRecord.end_ms,
+          `velocity_windows[${index}].end_ms`,
+        ),
+        transfers: requireSafeInteger(
+          windowRecord.transfers,
+          `velocity_windows[${index}].transfers`,
+        ),
+        uniqueSenders: requireSafeInteger(
+          windowRecord.unique_senders,
+          `velocity_windows[${index}].unique_senders`,
+        ),
+        uniqueReceivers: requireSafeInteger(
+          windowRecord.unique_receivers,
+          `velocity_windows[${index}].unique_receivers`,
+        ),
+        amount: requireCanonicalQuantity(
+          windowRecord.amount,
+          `velocity_windows[${index}].amount`,
+        ),
       };
     }),
     issuanceWindows: requireArray(
@@ -182,210 +361,101 @@ export const normalizeExplorerAssetDefinitionEconometricsPayload = (
       "issuance_windows",
     ).map((item, index) => {
       const windowRecord = requireRecord(item, `issuance_windows[${index}]`);
+      assertExactObjectKeys(
+        windowRecord,
+        [
+          "key",
+          "start_ms",
+          "end_ms",
+          "mint_count",
+          "burn_count",
+          "minted",
+          "burned",
+          "net",
+        ],
+        `issuance_windows[${index}]`,
+      );
       return {
-        key: requireString(windowRecord.key, "key"),
-        startMs: requireNumber(windowRecord.start_ms, "start_ms"),
-        endMs: requireNumber(windowRecord.end_ms, "end_ms"),
-        mintCount: requireNumber(windowRecord.mint_count, "mint_count"),
-        burnCount: requireNumber(windowRecord.burn_count, "burn_count"),
-        minted: requireString(windowRecord.minted, "minted"),
-        burned: requireString(windowRecord.burned, "burned"),
-        net: requireString(windowRecord.net, "net"),
+        key: requireString(windowRecord.key, `issuance_windows[${index}].key`),
+        startMs: requireSafeInteger(
+          windowRecord.start_ms,
+          `issuance_windows[${index}].start_ms`,
+        ),
+        endMs: requireSafeInteger(
+          windowRecord.end_ms,
+          `issuance_windows[${index}].end_ms`,
+        ),
+        mintCount: requireSafeInteger(
+          windowRecord.mint_count,
+          `issuance_windows[${index}].mint_count`,
+        ),
+        burnCount: requireSafeInteger(
+          windowRecord.burn_count,
+          `issuance_windows[${index}].burn_count`,
+        ),
+        minted: requireCanonicalQuantity(
+          windowRecord.minted,
+          `issuance_windows[${index}].minted`,
+        ),
+        burned: requireCanonicalQuantity(
+          windowRecord.burned,
+          `issuance_windows[${index}].burned`,
+        ),
+        net: requireCanonicalSignedNumeric(
+          windowRecord.net,
+          `issuance_windows[${index}].net`,
+        ),
       };
     }),
     issuanceSeries: requireArray(record.issuance_series, "issuance_series").map(
       (item, index) => {
         const pointRecord = requireRecord(item, `issuance_series[${index}]`);
+        assertExactObjectKeys(
+          pointRecord,
+          ["bucket_start_ms", "minted", "burned", "net"],
+          `issuance_series[${index}]`,
+        );
         return {
-          bucketStartMs: requireNumber(
+          bucketStartMs: requireSafeInteger(
             pointRecord.bucket_start_ms,
-            "bucket_start_ms",
+            `issuance_series[${index}].bucket_start_ms`,
           ),
-          minted: requireString(pointRecord.minted, "minted"),
-          burned: requireString(pointRecord.burned, "burned"),
-          net: requireString(pointRecord.net, "net"),
+          minted: requireCanonicalQuantity(
+            pointRecord.minted,
+            `issuance_series[${index}].minted`,
+          ),
+          burned: requireCanonicalQuantity(
+            pointRecord.burned,
+            `issuance_series[${index}].burned`,
+          ),
+          net: requireCanonicalSignedNumeric(
+            pointRecord.net,
+            `issuance_series[${index}].net`,
+          ),
         };
       },
     ),
   };
 };
 
-export interface CurrentSumeragiTelemetry {
-  height: number | null;
-  lastCommittedHeight: number | null;
-  lastCommitQcHeight: number | null;
-  lastCommitQcView: number | null;
-  validatorCount: number | null;
-  ingressQueueDepth: number | null;
-  ingressQueueCapacity: number | null;
-}
-
-const emptyCurrentSumeragiTelemetry = (): CurrentSumeragiTelemetry => ({
-  height: null,
-  lastCommittedHeight: null,
-  lastCommitQcHeight: null,
-  lastCommitQcView: null,
-  validatorCount: null,
-  ingressQueueDepth: null,
-  ingressQueueCapacity: null,
-});
-
-const readOptionalCurrentInteger = (
-  record: Record<string, unknown>,
-  field: string,
-  label: string,
-): number | null => {
-  const value = record[field];
-  if (value === undefined || value === null) {
-    return null;
-  }
-  const normalized = toNonNegativeInteger(value);
-  if (normalized === null) {
-    throw new Error(`${label} must be a non-negative safe integer.`);
-  }
-  return normalized;
-};
-
-export const normalizeCurrentSumeragiTelemetry = (
-  payload: unknown,
-): CurrentSumeragiTelemetry => {
-  if (payload === null || payload === undefined) {
-    return emptyCurrentSumeragiTelemetry();
-  }
-  const status = requireRecord(payload, "Sumeragi status");
-  if (status.protocol_version !== 3) {
-    throw new Error("Sumeragi status protocol_version must equal 3.");
-  }
-  const heightContext = requireRecord(
-    status.height_context,
-    "Sumeragi status height_context",
-  );
-  const liveness = requireRecord(status.liveness, "Sumeragi status liveness");
-  const queues = requireArray(
-    liveness.queues,
-    "Sumeragi status liveness.queues",
-  );
-  let ingressQueue: Record<string, unknown> | null = null;
-  queues.forEach((value, index) => {
-    const queue = requireRecord(
-      value,
-      `Sumeragi status liveness.queues[${index}]`,
-    );
-    const queueKind = requireRecord(
-      queue.queue,
-      `Sumeragi status liveness.queues[${index}].queue`,
-    );
-    const kind = requireString(
-      queueKind.queue,
-      `Sumeragi status liveness.queues[${index}].queue.queue`,
-    );
-    if (kind === "ingress") {
-      if (ingressQueue) {
-        throw new Error(
-          "Sumeragi status liveness.queues must contain at most one ingress queue.",
-        );
-      }
-      ingressQueue = queue;
-    }
-  });
-
-  let round: Record<string, unknown> | null = null;
-  if (status.last_commit_qc !== undefined && status.last_commit_qc !== null) {
-    const lastCommitQc = requireRecord(
-      status.last_commit_qc,
-      "Sumeragi status last_commit_qc",
-    );
-    const certificate = requireRecord(
-      lastCommitQc.certificate,
-      "Sumeragi status last_commit_qc.certificate",
-    );
-    round = requireRecord(
-      certificate.round,
-      "Sumeragi status last_commit_qc.certificate.round",
-    );
-  }
-
-  return {
-    height: readOptionalCurrentInteger(
-      status,
-      "height",
-      "Sumeragi status height",
-    ),
-    lastCommittedHeight: readOptionalCurrentInteger(
-      status,
-      "last_committed_height",
-      "Sumeragi status last_committed_height",
-    ),
-    lastCommitQcHeight: round
-      ? readOptionalCurrentInteger(
-          round,
-          "height",
-          "Sumeragi status last_commit_qc.certificate.round.height",
-        )
-      : null,
-    lastCommitQcView: round
-      ? readOptionalCurrentInteger(
-          round,
-          "view",
-          "Sumeragi status last_commit_qc.certificate.round.view",
-        )
-      : null,
-    validatorCount: readOptionalCurrentInteger(
-      heightContext,
-      "validator_count",
-      "Sumeragi status height_context.validator_count",
-    ),
-    ingressQueueDepth: ingressQueue
-      ? readOptionalCurrentInteger(
-          ingressQueue,
-          "depth",
-          "Sumeragi status ingress queue depth",
-        )
-      : null,
-    ingressQueueCapacity: ingressQueue
-      ? readOptionalCurrentInteger(
-          ingressQueue,
-          "capacity",
-          "Sumeragi status ingress queue capacity",
-        )
-      : null,
-  };
-};
-
-export const extractRuntimeStatsFromStatusSnapshot = (
-  snapshot: unknown,
+export const extractRuntimeStatsFromExplorerMetrics = (
   explorerMetrics: ExplorerMetricsResponse | null,
-  sumeragiStatus?: unknown,
 ): NetworkRuntimeStats => {
-  const snapshotRecord = toRecord(snapshot);
-  const statusRecord =
-    toRecord(snapshotRecord?.status) ??
-    snapshotRecord ??
-    ({} as Record<string, unknown>);
-  const sumeragi = normalizeCurrentSumeragiTelemetry(sumeragiStatus);
-  const currentBlockHeight =
-    sumeragi.height ?? explorerMetrics?.blockHeight ?? null;
-  const finalizedBlockHeight =
-    sumeragi.lastCommittedHeight ??
-    explorerMetrics?.finalizedBlockHeight ??
-    null;
-  const queueCapacity = sumeragi.ingressQueueCapacity;
-  const queueSize = sumeragi.ingressQueueDepth;
+  const currentBlockHeight = explorerMetrics?.blockHeight ?? null;
+  const finalizedBlockHeight = explorerMetrics?.finalizedBlockHeight ?? null;
+  const queueCapacity = null;
+  const queueSize = null;
 
   return {
     queueSize,
     queueCapacity,
-    commitTimeMs:
-      explorerMetrics?.averageCommitTimeMs ??
-      toNonNegativeNumber(statusRecord.commit_time_ms),
-    effectiveBlockTimeMs:
-      explorerMetrics?.averageBlockTimeMs ??
-      toNonNegativeNumber(statusRecord.effective_block_time_ms),
+    commitTimeMs: explorerMetrics?.averageCommitTimeMs ?? null,
+    effectiveBlockTimeMs: explorerMetrics?.averageBlockTimeMs ?? null,
     txQueueSaturated:
       queueSize !== null && queueCapacity !== null && queueCapacity > 0
         ? queueSize >= queueCapacity
         : null,
-    highestQcHeight: sumeragi.lastCommitQcHeight,
+    highestQcHeight: null,
     lockedQcHeight: null,
     currentBlockHeight,
     finalizedBlockHeight,
@@ -397,10 +467,8 @@ export const extractRuntimeStatsFromStatusSnapshot = (
 };
 
 export const extractGovernanceStats = (
-  status: unknown,
   lifecycle: NexusLifecycleView | null = null,
 ): NetworkGovernanceStats => {
-  const telemetry = normalizeCurrentSumeragiTelemetry(status);
   const laneIds = lifecycle
     ? new Set(lifecycle.lanes.map((lane) => lane.id))
     : null;
@@ -411,6 +479,6 @@ export const extractGovernanceStats = (
   return {
     laneCount: laneIds?.size ?? null,
     dataspaceCount: dataspaceIds?.size ?? null,
-    validatorCount: telemetry.validatorCount,
+    validatorCount: null,
   };
 };

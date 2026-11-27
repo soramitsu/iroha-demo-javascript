@@ -14,7 +14,6 @@ export type DataspaceLaneOption = {
 
 export type DataspaceOption = {
   dataspaceId: string;
-  label: string;
   lanes: DataspaceLaneOption[];
   totalValidators: number;
 };
@@ -59,7 +58,6 @@ export const collectDataspaceOptions = (
       ).size;
       return {
         dataspaceId,
-        label: `Dataspace ${dataspaceId}`,
         lanes: orderedLanes,
         totalValidators,
       };
@@ -108,15 +106,6 @@ export const pickDefaultValidator = (
     (validator) => validator.status.type === "Active",
   );
   return firstActive?.validator ?? validators[0]?.validator ?? "";
-};
-
-export const computeUnbondReleaseAtMs = (
-  unbondingDelayMs: number,
-  nowMs: number = Date.now(),
-): number => {
-  const safeDelay = Math.max(0, Math.floor(unbondingDelayMs));
-  const safeNow = Math.max(0, Math.floor(nowMs));
-  return safeNow + safeDelay;
 };
 
 const normalizeDecimalString = (value: string, label: string) => {
@@ -278,20 +267,14 @@ export const extractValidatorCommissionBps = (
   if (!metadata) {
     return null;
   }
-  const rawBps = metadata.commission_bps ?? metadata.commissionBps;
-  if (rawBps !== undefined && rawBps !== null && rawBps !== "") {
-    const parsed = Number(rawBps);
-    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 10_000) {
-      return parsed;
-    }
-  }
-
-  const rawPercent = metadata.commission_percent ?? metadata.commissionPercent;
-  if (rawPercent !== undefined && rawPercent !== null && rawPercent !== "") {
-    const parsed = Number(rawPercent);
-    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100) {
-      return Math.round(parsed * 100);
-    }
+  const commissionBps = metadata.commission_bps;
+  if (
+    typeof commissionBps === "number" &&
+    Number.isInteger(commissionBps) &&
+    commissionBps >= 0 &&
+    commissionBps <= 10_000
+  ) {
+    return commissionBps;
   }
   return null;
 };
@@ -302,41 +285,13 @@ export const readValidatorEndpoint = (
   if (!metadata) {
     return "";
   }
-  for (const key of [
-    "endpoint",
-    "rpc_url",
-    "rpcUrl",
-    "p2p_endpoint",
-    "p2pEndpoint",
-  ]) {
-    const value = String(metadata[key] ?? "").trim();
-    if (value) {
-      return value;
-    }
+  const endpoint = metadata.endpoint;
+  if (
+    typeof endpoint === "string" &&
+    endpoint.length > 0 &&
+    endpoint.trim() === endpoint
+  ) {
+    return endpoint;
   }
   return "";
-};
-
-const toHex = (bytes: Uint8Array) =>
-  Array.from(bytes)
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-
-export const createUnbondRequestId = (entropy?: Uint8Array): string => {
-  if (entropy && entropy.length > 0) {
-    return toHex(entropy);
-  }
-
-  const bytes = new Uint8Array(16);
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.getRandomValues === "function"
-  ) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
-  return toHex(bytes);
 };

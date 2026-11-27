@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useVpnStore, VPN_STORAGE_KEY } from "@/stores/vpn";
 
+const ACCOUNT_ID = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const OPERATOR_ACCOUNT_ID =
+  "sorauﾛ1NﾛKﾅYRｺYﾇq8MﾇﾜﾏヰSPisヱ81EﾅｾVtﾀuHAtﾄｺ2cWqMLUMDW";
+const VPN_SESSION_ID = "12".repeat(16);
+
 describe("vpn store", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -44,8 +49,8 @@ describe("vpn store", () => {
     });
     store.setReceipts([
       {
-        sessionId: "sess_1",
-        accountId: "alice@wonderland",
+        sessionId: VPN_SESSION_ID,
+        accountId: ACCOUNT_ID,
         exitClass: "high-security",
         relayEndpoint: "/dns/torii.exit.example/udp/9443/quic",
         meterFamily: "soranet.vpn.standard",
@@ -56,6 +61,19 @@ describe("vpn store", () => {
         bytesOut: 0,
         status: "disconnected",
         receiptSource: "torii",
+        quoteId: "11".repeat(32),
+        paymentTxHash: "cd".repeat(32),
+        feeAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+        escrowAccountId: ACCOUNT_ID,
+        operatorAccountId: OPERATOR_ACCOUNT_ID,
+        leaseFee: "10",
+        earnedFee: "7",
+        refundedFee: "3",
+        leaseIdHex: "34".repeat(32),
+        settleLeaseInstruction: {
+          wireId: "SettleVpnLease",
+          payloadHex: "abcd",
+        },
       },
     ]);
     store.setHelperHealth({
@@ -85,7 +103,7 @@ describe("vpn store", () => {
     expect(store.lastProfile?.relayEndpoint).toBe(
       "/dns/torii.exit.example/udp/9443/quic",
     );
-    expect(store.receipts[0]?.sessionId).toBe("sess_1");
+    expect(store.receipts[0]?.sessionId).toBe(VPN_SESSION_ID);
     expect(store.helperHealth?.helperReady).toBe(true);
     expect(localStorage.getItem(VPN_STORAGE_KEY)).toBeNull();
   });

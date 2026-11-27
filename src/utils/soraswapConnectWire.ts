@@ -3,6 +3,7 @@ import { x25519 } from "@noble/curves/ed25519";
 import { blake2b } from "@noble/hashes/blake2b";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
+import { NetworkId } from "@iroha/iroha-js/browser";
 
 export type ConnectDirection = "app_to_wallet" | "wallet_to_app";
 
@@ -121,7 +122,7 @@ export type ConnectControlPayload =
       type: "open";
       appPublicKeyHex: string;
       constraints: {
-        chainId: string;
+        networkId: string;
       };
       appMeta: {
         name: string;
@@ -446,8 +447,8 @@ const encodeAppMetaPayload = (
     encodeOption(iconHash, encodeString),
   ]);
 
-const encodeConstraintsPayload = (chainId: string) =>
-  encodeStruct([encodeString(chainId)]);
+const encodeConstraintsPayload = (networkId: string) =>
+  encodeStruct([NetworkId.parse(networkId).toBytes()]);
 
 const encodeWalletSignaturePayload = (payload: {
   algorithmCode: number;
@@ -476,7 +477,7 @@ const encodeControlPayload = (payload: ConnectControlPayload) => {
         encodeOption(payload.appMeta, (appMeta) =>
           encodeAppMetaPayload(appMeta.name, appMeta.url, appMeta.iconHash),
         ),
-        encodeConstraintsPayload(payload.constraints.chainId),
+        encodeConstraintsPayload(payload.constraints.networkId),
         encodeOption(payload.permissions, encodePermissionsPayload),
       ]);
       return concatBytes(encodeU32(0), encodeU64(body.length), body);
@@ -580,7 +581,7 @@ export const encodeControlConnectFrame = (input: {
 export const encodeOpenConnectFrame = (
   preview: ConnectPreview,
   input: {
-    chainId: string;
+    networkId: string;
     appName: string;
     appUrl: string | null;
     permissions: ConnectPermissions;
@@ -594,7 +595,7 @@ export const encodeOpenConnectFrame = (
       type: "open",
       appPublicKeyHex: preview.publicKeyHex,
       constraints: {
-        chainId: input.chainId,
+        networkId: input.networkId,
       },
       appMeta: {
         name: input.appName,
@@ -926,10 +927,13 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   );
   const constraintsPayload = readField(cursor, "open.constraints");
   const constraintsCursor = createCursor(constraintsPayload);
-  const chainId = decodeStringPayload(
-    readField(constraintsCursor, "open.constraints.chain_id"),
-    "open.constraints.chain_id",
-  );
+  const networkId = NetworkId.fromBytes(
+    requireByteLength(
+      readField(constraintsCursor, "open.constraints.network_id"),
+      32,
+      "open.constraints.network_id",
+    ),
+  ).literal;
   ensureExact(constraintsCursor, "open.constraints");
   const permissions = decodeOptionPayload(
     readField(cursor, "open.permissions"),
@@ -940,7 +944,7 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   return {
     type: "open",
     appPublicKeyHex: bytesToHex(appPublicKey),
-    constraints: { chainId },
+    constraints: { networkId },
     appMeta,
     permissions,
   };
@@ -1547,6 +1551,7 @@ export const hashConnectSignInProof = (proof: ConnectSignInProof) =>
   blake2b(encodeSignInProofPayload(proof), { dkLen: 32 });
 
 export const buildApprovePreimage = (input: {
+  networkId: string;
   sid: string;
   appPublicKeyHex: string;
   walletPublicKeyHex: string;
@@ -1555,11 +1560,6 @@ export const buildApprovePreimage = (input: {
   permissions?: ConnectPermissions | null;
   proof?: ConnectSignInProof | null;
 }) => {
-  if (input.permissions || input.proof) {
-    throw new Error(
-      "IrohaConnect v1 approval does not support permissions or sign-in proof payloads",
-    );
-  }
   const taggedField = (tag: string, value: Uint8Array) => {
     const tagBytes = encoder.encode(tag);
     return concatBytes(
@@ -1578,8 +1578,14 @@ export const buildApprovePreimage = (input: {
   if (!relayToken) {
     throw new Error("IrohaConnect approval requires the relay token");
   }
+  const networkIdBytes = NetworkId.parse(input.networkId).toBytes();
   const fields = [
     taggedField("domain", APPROVE_DOMAIN),
+    taggedField("network_id", networkIdBytes),
+    taggedField(
+      "constraints",
+      blake2b(encodeStruct([networkIdBytes]), { dkLen: 32 }),
+    ),
     taggedField("sid", sidBytes),
     taggedField(
       "app_pk",
@@ -1599,6 +1605,22 @@ export const buildApprovePreimage = (input: {
     ),
     taggedField("account_id", encoder.encode(input.accountId)),
   ];
+  if (input.permissions) {
+    fields.push(
+      taggedField(
+        "permissions",
+        blake2b(encodePermissionsPayload(input.permissions), { dkLen: 32 }),
+      ),
+    );
+  }
+  if (input.proof) {
+    fields.push(
+      taggedField(
+        "proof",
+        blake2b(encodeSignInProofPayload(input.proof), { dkLen: 32 }),
+      ),
+    );
+  }
   fields.push(
     taggedField(
       "relay_auth",

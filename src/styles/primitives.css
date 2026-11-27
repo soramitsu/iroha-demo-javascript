@@ -725,7 +725,6 @@ button.card:active:not(:disabled),
 
 .ui-segmented,
 .payment-mode-toggle,
-.kaigi-mode-toggle,
 .sccp-direction-tabs,
 .sccp-route-toggle {
   width: fit-content;
@@ -742,7 +741,6 @@ button.card:active:not(:disabled),
 
 .ui-segmented-option,
 .payment-mode-toggle button,
-.kaigi-mode-toggle button,
 .sccp-direction-tabs button,
 .sccp-route-toggle button {
   min-height: 44px;
@@ -756,7 +754,6 @@ button.card:active:not(:disabled),
 
 .ui-segmented-option:hover:not(:disabled),
 .payment-mode-toggle button:hover:not(:disabled),
-.kaigi-mode-toggle button:hover:not(:disabled),
 .sccp-direction-tabs button:hover:not(:disabled),
 .sccp-route-toggle button:hover:not(:disabled) {
   color: var(--color-text);
@@ -767,10 +764,9 @@ button.card:active:not(:disabled),
 
 .ui-segmented-option.active,
 .payment-mode-toggle button.active,
-.kaigi-mode-toggle button.active,
 .sccp-direction-tabs button.active,
 .sccp-route-toggle button.active {
-  color: var(--color-accent);
+  color: var(--color-accent-strong);
   background: color-mix(
     in srgb,
     var(--color-accent-soft) 44%,
@@ -1148,7 +1144,6 @@ button.card:active:not(:disabled),
 
   .ui-segmented,
   .payment-mode-toggle,
-  .kaigi-mode-toggle,
   .sccp-direction-tabs,
   .sccp-route-toggle {
     width: 100%;
@@ -1195,7 +1190,6 @@ button.card:active:not(:disabled),
   .card[role="button"]:hover,
   .ui-segmented-option:hover:not(:disabled),
   .payment-mode-toggle button:hover:not(:disabled),
-  .kaigi-mode-toggle button:hover:not(:disabled),
   .sccp-direction-tabs button:hover:not(:disabled),
   .sccp-route-toggle button:hover:not(:disabled) {
     transform: none;

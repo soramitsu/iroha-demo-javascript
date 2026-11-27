@@ -1,5 +1,14 @@
 export const DEFAULT_SIGNING_ALGORITHM = "ed25519";
 
+// The wallet's canonical account reads and transfer signing currently support
+// Ed25519. Generic native key generation alone does not make an algorithm usable
+// by the wallet. This list is the wallet's preference order; it does not claim
+// endpoint admission.
+export const walletSigningAlgorithms = (runtimeAlgorithms: readonly string[]) =>
+  [DEFAULT_SIGNING_ALGORITHM].filter((algorithm) =>
+    runtimeAlgorithms.includes(algorithm),
+  );
+
 export type SigningAlgorithm = string;
 
 const SIGNING_ALGORITHM_LABELS: Record<string, string> = {

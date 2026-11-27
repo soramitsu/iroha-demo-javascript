@@ -2,70 +2,86 @@
   <section class="receive-shell">
     <div class="receive-layout">
       <div class="receive-qr-workspace">
-        <div class="qr-panel" :class="{ ready: Boolean(qrMarkup) }">
-          <!-- eslint-disable-next-line vue/no-v-html -->
-          <div v-if="qrMarkup" class="qr" v-html="qrMarkup"></div>
-          <p v-if="qrMarkup && qrMessage" class="helper receive-qr-status">
-            {{ qrMessage }}
-          </p>
-          <p v-else class="helper receive-empty-state">
-            {{ qrMessage }}
-          </p>
+        <div class="qr-panel" :aria-busy="loading || undefined">
+          <img
+            v-if="qrImageSrc"
+            class="qr"
+            data-testid="receive-qr-image"
+            :src="qrImageSrc"
+            :alt="t('Wallet address QR code')"
+          />
+          <p v-else class="helper">{{ message }}</p>
         </div>
-        <div class="actions-row receive-actions">
-          <button
-            class="icon-cta secondary"
-            :disabled="!privateAddressText"
+        <div class="receive-actions">
+          <AppButton
+            variant="secondary"
+            :disabled="!receiveLiteral"
             @click="copyAddress"
           >
-            <img :src="receiveIcon" alt="" />
-            <span>{{ t("Copy address") }}</span>
-          </button>
-          <button class="icon-cta" :disabled="!qrDataUrl" @click="shareQr">
-            <img :src="receiveIcon" alt="" />
-            <span>{{ t("Share QR") }}</span>
-          </button>
+            {{ t("Copy address") }}
+          </AppButton>
+          <AppButton :disabled="!qrSnapshot?.svg" @click="saveQr">
+            {{ t("Save QR") }}
+          </AppButton>
+          <AppButton
+            v-if="canShareQr"
+            variant="secondary"
+            :disabled="!qrSnapshot?.svg"
+            @click="shareQr"
+          >
+            {{ t("Share QR") }}
+          </AppButton>
         </div>
+        <p
+          v-if="message && qrImageSrc"
+          class="helper receive-message"
+          role="status"
+        >
+          {{ message }}
+        </p>
       </div>
 
       <aside class="receive-context">
-        <header class="receive-intro">
-          <p class="receive-kicker">{{ t("Private address") }}</p>
-          <p class="receive-lead">
+        <header>
+          <p class="section-label">{{ t("Receive") }}</p>
+          <h2>{{ t("Receive funds") }}</h2>
+          <p>
+            {{ activeAccount?.displayName || t("Wallet") }} ·
+            {{ networkLabel }}
+          </p>
+          <p class="mono receive-address">{{ receiveLiteral }}</p>
+          <p class="helper">
             {{
               t(
-                "This QR creates a private payment address for the next sender.",
+                "Share this address with the sender. Make sure they use the same network.",
               )
             }}
           </p>
-          <p class="helper receive-account-copy">
-            {{ t("Show a fresh QR for this wallet.") }}
-          </p>
         </header>
-        <TechnicalDisclosure
-          class="receive-address-details"
-          :summary="t('Private address')"
-        >
-          <label class="private-address-field">
-            <span>{{ t("Private address") }}</span>
-            <textarea
-              readonly
-              rows="4"
-              :value="privateAddressText"
-              @focus="selectAddressText"
-            ></textarea>
-          </label>
-        </TechnicalDisclosure>
-        <TechnicalDisclosure
-          class="receive-wallet-details"
-          :summary="t('Wallet details')"
-        >
-          <div class="receive-account-card">
-            <span class="kv-label">{{ t("I105 Account ID") }}</span>
-            <span class="kv-value">{{
-              shareAccountId || t("Configure account first")
-            }}</span>
-          </div>
+
+        <TechnicalDisclosure :summary="t('Technical details')">
+          <dl class="receive-details">
+            <div>
+              <dt>{{ t("I105 Account ID") }}</dt>
+              <dd class="mono">{{ receiveLiteral || t("—") }}</dd>
+            </div>
+            <div>
+              <dt>{{ t("Network ID") }}</dt>
+              <dd class="mono">{{ session.connection.networkId }}</dd>
+            </div>
+            <div>
+              <dt>{{ t("Network prefix") }}</dt>
+              <dd>
+                {{
+                  qrSnapshot?.networkPrefix ?? session.connection.networkPrefix
+                }}
+              </dd>
+            </div>
+            <div>
+              <dt>{{ t("QR version") }}</dt>
+              <dd>{{ qrSnapshot?.qrVersion ?? t("—") }}</dd>
+            </div>
+          </dl>
         </TechnicalDisclosure>
       </aside>
     </div>
@@ -73,346 +89,228 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import QRCode from "qrcode";
-import { TechnicalDisclosure } from "@/components/ui";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { AppButton, TechnicalDisclosure } from "@/components/ui";
 import { useAppI18n } from "@/composables/useAppI18n";
-import { createConfidentialPaymentAddress } from "@/services/iroha";
+import { CHAIN_PRESETS } from "@/constants/chains";
+import { getExplorerAccountQr } from "@/services/iroha";
 import { useSessionStore } from "@/stores/session";
+import type { ExplorerAccountQrResponse } from "@/types/iroha";
 import { getPublicAccountId } from "@/utils/accountId";
-import { encodeConfidentialPaymentAddress } from "@/utils/confidentialPaymentAddress";
-import ReceiveIcon from "@/assets/receive.svg";
+import { toUserFacingErrorMessage } from "@/utils/errorMessage";
 
 const session = useSessionStore();
 const { t } = useAppI18n();
+const networkLabel = computed(() => {
+  const preset = CHAIN_PRESETS.find(
+    (item) =>
+      item.connection.networkId === session.connection.networkId &&
+      item.connection.toriiUrl === session.connection.toriiUrl,
+  );
+  return preset ? t(preset.label) : t("Custom network");
+});
 const activeAccount = computed(() => session.activeAccount);
-const shareAccountId = computed(() =>
+const accountId = computed(() =>
   getPublicAccountId(activeAccount.value, session.connection.networkPrefix),
 );
-const qrMarkup = ref("");
-const qrDataUrl = ref("");
-const qrPayloadText = ref("");
-const privateAddressText = ref("");
-const qrMessage = ref(t("Generating QR..."));
-const qrGeneration = ref(0);
-const receiveIcon = ReceiveIcon;
-const QR_DARK_COLOR = "#14202b";
-const QR_LIGHT_COLOR = "#ffffff";
+const qrSnapshot = ref<ExplorerAccountQrResponse | null>(null);
+const qrImageSrc = ref("");
+const loading = ref(false);
+const message = ref("");
+let requestGeneration = 0;
 
-const generateQr = async () => {
-  const accountId = shareAccountId.value;
-  const currentGeneration = qrGeneration.value + 1;
-  qrGeneration.value = currentGeneration;
+const receiveLiteral = computed(
+  () => qrSnapshot.value?.literal || accountId.value || "",
+);
 
-  if (!accountId) {
-    qrMarkup.value = "";
-    qrDataUrl.value = "";
-    qrPayloadText.value = "";
-    privateAddressText.value = "";
-    qrMessage.value = t("Configure an account before generating QR codes.");
+const refresh = async () => {
+  const toriiUrl = session.connection.toriiUrl.trim();
+  const requestedAccountId = accountId.value.trim();
+  const generation = ++requestGeneration;
+  qrSnapshot.value = null;
+  qrImageSrc.value = "";
+  message.value = "";
+  if (!toriiUrl || !requestedAccountId) {
+    message.value = t("Configure an account before generating QR codes.");
     return;
   }
-  qrMessage.value = t("Generating QR...");
+  loading.value = true;
   try {
-    const payload = await createConfidentialPaymentAddress({
-      accountId,
-      privateKeyHex: activeAccount.value?.privateKeyHex,
+    const snapshot = await getExplorerAccountQr({
+      toriiUrl,
+      accountId: requestedAccountId,
     });
-    const payloadText = JSON.stringify(payload);
-    const addressText = encodeConfidentialPaymentAddress(payload);
-    const qrOptions = {
-      width: 240,
-      color: {
-        dark: QR_DARK_COLOR,
-        light: QR_LIGHT_COLOR,
-      },
-    };
-    const [nextQrMarkup, nextQrDataUrl] = await Promise.all([
-      QRCode.toString(payloadText, {
-        ...qrOptions,
-        type: "svg",
-      }),
-      QRCode.toDataURL(payloadText, {
-        ...qrOptions,
-        type: "image/png",
-      }),
-    ]);
-    if (
-      currentGeneration !== qrGeneration.value ||
-      shareAccountId.value !== accountId
-    ) {
-      return;
-    }
-    qrMarkup.value = nextQrMarkup;
-    qrDataUrl.value = nextQrDataUrl;
-    qrPayloadText.value = payloadText;
-    privateAddressText.value = addressText;
-    qrMessage.value = t("QR ready.");
-  } catch (error) {
-    if (currentGeneration !== qrGeneration.value) {
-      return;
-    }
-    qrMarkup.value = "";
-    qrDataUrl.value = "";
-    qrPayloadText.value = "";
-    privateAddressText.value = "";
-    qrMessage.value = t("Failed to render QR.");
-    console.warn("Failed to render QR", error);
+    if (generation !== requestGeneration) return;
+    qrSnapshot.value = snapshot;
+    qrImageSrc.value = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+      snapshot.svg,
+    )}`;
+    message.value = t("QR ready.");
+  } catch (cause) {
+    if (generation !== requestGeneration) return;
+    message.value = t(
+      toUserFacingErrorMessage(cause, t("Failed to render QR.")),
+    );
+  } finally {
+    if (generation === requestGeneration) loading.value = false;
   }
 };
 
 const copyAddress = async () => {
-  if (!privateAddressText.value) {
-    qrMessage.value = t("Generating QR...");
-    await generateQr();
-  }
-  if (!privateAddressText.value) {
-    return;
-  }
+  if (!receiveLiteral.value) return;
   try {
-    await navigator.clipboard.writeText(privateAddressText.value);
-    qrMessage.value = t("Private address copied.");
-  } catch (error) {
-    qrMessage.value = t("Private address copy failed.");
-    console.warn("Failed to copy private address", error);
+    await navigator.clipboard.writeText(receiveLiteral.value);
+    message.value = t("Address copied.");
+  } catch (cause) {
+    message.value = t(
+      toUserFacingErrorMessage(cause, t("Address copy failed.")),
+    );
   }
 };
 
-const shareQr = async () => {
-  if (!qrDataUrl.value || !privateAddressText.value) {
-    qrMessage.value = t("Generating QR...");
-    await generateQr();
-  }
-  if (!qrDataUrl.value || !privateAddressText.value) {
-    return;
-  }
+const qrFile = computed(() =>
+  qrSnapshot.value?.svg && typeof File === "function"
+    ? new File([qrSnapshot.value.svg], "sora-wallet-address.svg", {
+        type: "image/svg+xml",
+      })
+    : null,
+);
+const canShareQr = computed(() => {
   try {
-    const response = await fetch(qrDataUrl.value);
-    const blob = await response.blob();
-    const file = new File([blob], "iroha-receive-qr.png", {
-      type: blob.type || "image/png",
+    return Boolean(
+      qrFile.value &&
+        typeof navigator.share === "function" &&
+        navigator.canShare?.({ files: [qrFile.value] }),
+    );
+  } catch {
+    return false;
+  }
+});
+const saveQr = async () => {
+  if (!qrSnapshot.value?.svg) return;
+  const generation = requestGeneration;
+  try {
+    const result = await window.iroha.saveAccountQr({
+      svg: qrSnapshot.value.svg,
     });
-    if (navigator.canShare?.({ files: [file] })) {
-      await navigator.share({
-        title: t("Receive"),
-        files: [file],
-      });
-      qrMessage.value = t("QR shared.");
-      return;
-    }
-    if (navigator.share) {
-      await navigator.share({
-        title: t("Receive"),
-        text: privateAddressText.value,
-      });
-      qrMessage.value = t("QR shared.");
-      return;
-    }
-    await navigator.clipboard.writeText(privateAddressText.value);
-    qrMessage.value = t("Private address copied.");
-  } catch (error) {
-    qrMessage.value = t("QR share failed.");
-    console.warn("Failed to share QR", error);
+    if (generation === requestGeneration && result.status === "saved")
+      message.value = t("QR saved.");
+  } catch (cause) {
+    if (generation === requestGeneration)
+      message.value = t(toUserFacingErrorMessage(cause, t("QR save failed.")));
   }
 };
-
-const selectAddressText = (event: FocusEvent) => {
-  const target = event.target;
-  if (target instanceof HTMLTextAreaElement) {
-    target.select();
+const shareQr = async () => {
+  if (!qrFile.value || !canShareQr.value) return;
+  const generation = requestGeneration;
+  try {
+    await navigator.share({ title: t("Receive"), files: [qrFile.value] });
+    if (generation === requestGeneration) message.value = t("QR shared.");
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === "AbortError") return;
+    if (generation === requestGeneration)
+      message.value = t(toUserFacingErrorMessage(cause, t("QR share failed.")));
   }
 };
+onBeforeUnmount(() => {
+  requestGeneration += 1;
+});
 
 watch(
-  () => shareAccountId.value,
-  () => {
-    void generateQr();
-  },
+  () =>
+    JSON.stringify([
+      session.connection.toriiUrl,
+      session.connection.networkId,
+      session.connection.networkPrefix,
+      accountId.value,
+    ]),
+  () => void refresh(),
   { immediate: true },
 );
 </script>
 
 <style scoped>
 .receive-shell {
-  min-width: 0;
-}
-
-.receive-actions {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.receive-actions .icon-cta {
-  width: 100%;
-  min-height: 46px;
-  justify-content: center;
-}
-
-.receive-account-copy {
-  margin-top: 10px;
+  max-width: 1040px;
+  margin-inline: auto;
 }
 
 .receive-layout {
   display: grid;
-  grid-template-columns: minmax(360px, 1.25fr) minmax(260px, 0.75fr);
-  gap: clamp(28px, 6vw, 80px);
+  grid-template-columns: minmax(320px, 1fr) minmax(280px, 0.8fr);
+  gap: clamp(var(--space-5), 6vw, var(--space-7));
   align-items: center;
 }
 
 .receive-qr-workspace,
 .receive-context {
   display: grid;
-  gap: 16px;
-  align-content: start;
+  gap: var(--space-4);
   min-width: 0;
-}
-
-.receive-account-card {
-  display: grid;
-  gap: 6px;
-  padding-top: 2px;
-}
-
-.receive-account-card .kv-value {
-  overflow-wrap: anywhere;
-  unicode-bidi: plaintext;
-}
-
-.receive-intro {
-  padding-bottom: 20px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.receive-kicker {
-  margin: 0 0 10px;
-  color: var(--color-accent);
-  font-size: 0.72rem;
-  font-weight: 750;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.receive-lead {
-  max-width: 28ch;
-  margin: 0;
-  font-size: clamp(1.35rem, 3vw, 2rem);
-  font-weight: 620;
-  letter-spacing: -0.035em;
-  line-height: 1.18;
-}
-
-.receive-address-details,
-.receive-wallet-details {
-  margin-top: 0;
-  background: transparent;
-}
-
-.private-address-field {
-  display: grid;
-  gap: 8px;
-  min-width: 0;
-}
-
-.private-address-field span {
-  color: var(--color-text-muted);
-  font-size: 0.84rem;
-}
-
-.private-address-field textarea {
-  min-width: 0;
-  width: 100%;
-  resize: vertical;
-  font-family: var(--mono-font);
-  font-size: 0.78rem;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  unicode-bidi: plaintext;
 }
 
 .qr-panel {
-  min-height: clamp(380px, 52vw, 520px);
+  display: grid;
+  place-items: center;
+  min-height: 380px;
+  padding: var(--space-5);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-panel);
   background: var(--frost-panel-raised);
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 18px;
-  padding: clamp(24px, 5vw, 52px);
-  box-shadow: var(--shadow-raised);
-  -webkit-backdrop-filter: var(--frost-filter-panel);
-  backdrop-filter: var(--frost-filter-panel);
 }
 
-.qr-panel.ready {
-  border-color: color-mix(
-    in srgb,
-    var(--color-accent) 24%,
-    var(--color-border)
-  );
-}
-
-.qr {
-  width: min(340px, 100%);
-  display: grid;
-  place-items: center;
-  padding: clamp(18px, 3vw, 28px);
-  border-radius: var(--radius-panel);
-  border: 1px solid var(--color-border);
-  background: var(--color-qr-surface);
-  box-shadow: var(--shadow-control);
-}
-
-.qr :deep(svg) {
-  width: 100%;
+.qr-panel .qr {
+  width: min(100%, 320px);
   height: auto;
-  display: block;
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  background: #fff;
 }
 
-.receive-empty-state {
-  max-width: 320px;
-  text-align: center;
+.receive-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: var(--space-2);
 }
 
-.receive-qr-status {
+.receive-address {
+  overflow-wrap: anywhere;
+}
+
+.receive-context h2,
+.receive-context p,
+.receive-message {
   margin: 0;
-  min-height: 1.4em;
-  text-align: center;
 }
 
-@media (max-width: 960px) {
-  .receive-layout {
-    grid-template-columns: 1fr;
-    align-items: start;
-  }
+.receive-context header .helper {
+  margin-top: var(--space-2);
+}
 
-  .receive-context {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.receive-details {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+}
 
-  .receive-intro {
-    grid-column: 1 / -1;
-  }
+.receive-details div {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.receive-details dt {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+}
+
+.receive-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
 }
 
 @media (max-width: 760px) {
-  .receive-context {
-    grid-template-columns: 1fr;
-    gap: 14px;
-  }
-
-  .qr-panel {
-    min-height: 320px;
-    padding: 24px;
-    border-radius: 20px;
-  }
-
-  .receive-empty-state {
-    max-width: none;
-  }
-
-  .receive-actions {
+  .receive-layout {
     grid-template-columns: 1fr;
   }
 }

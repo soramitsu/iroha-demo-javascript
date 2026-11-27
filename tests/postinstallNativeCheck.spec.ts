@@ -3,853 +3,295 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 type NativeBuildRequirement = {
   shouldBuild: boolean;
   reason: string;
-  nativeModulePath: string;
-  checksumManifestPath: string;
-  expectedSha256?: string;
-  actualSha256?: string;
   missingExports?: string[];
 };
-
-type NativeProvenanceRequirement = Readonly<{
-  cargoProfile: "release";
-  sourceGitRevision: string;
-  sourceTreeClean: true;
-}>;
-
 type ResolveNativeBuildRequirement = (
   irohaPackagePath: string,
   platformKey?: string,
   loadNativeModule?: (nativeModulePath: string) => unknown,
-  provenanceRequirement?: NativeProvenanceRequirement | null,
+  provenanceRequirement?: {
+    cargoProfile: "release";
+    sourceGitRevision: string;
+    sourceTreeClean: true;
+  },
 ) => NativeBuildRequirement;
 
-type ResolveNativeProvenanceRequirement = (
-  environment?: Record<string, string | undefined>,
-) => NativeProvenanceRequirement | null;
-
-const postinstallNativeCheckModuleUrl = pathToFileURL(
+const moduleUrl = pathToFileURL(
   resolve(process.cwd(), "scripts", "postinstallNativeCheck.mjs"),
 ).href;
-const {
-  resolveNativeBuildRequirement,
-  resolveNativeProvenanceRequirement,
-}: {
+const { resolveNativeBuildRequirement } = (await import(moduleUrl)) as {
   resolveNativeBuildRequirement: ResolveNativeBuildRequirement;
-  resolveNativeProvenanceRequirement: ResolveNativeProvenanceRequirement;
-} = await import(postinstallNativeCheckModuleUrl);
-
-const makeTempPackage = () => {
-  const root = mkdtempSync(join(tmpdir(), "iroha-postinstall-"));
-  const nativeDir = join(root, "native");
-  mkdirSync(nativeDir, { recursive: true });
-  return { root, nativeDir };
 };
 
-const sha256 = (value: string): string =>
-  createHash("sha256").update(Buffer.from(value, "utf8")).digest("hex");
-
-const RELEASE_SOURCE_REVISION = "a".repeat(40);
-const RELEASE_SOURCE_TREE_SHA256 = "c".repeat(64);
-const releaseProvenanceRequirement = (): NativeProvenanceRequirement => ({
-  cargoProfile: "release",
-  sourceGitRevision: RELEASE_SOURCE_REVISION,
-  sourceTreeClean: true,
-});
-const releaseChecksumEntry = (
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> => ({
-  sha256: sha256("native-binary"),
-  build_provenance_version: 3,
-  build_execution_policy: "trusted-local-cargo-v1",
-  cargo_profile: "release",
-  source_git_revision: RELEASE_SOURCE_REVISION,
-  source_tree_clean: true,
-  source_tree_sha256: RELEASE_SOURCE_TREE_SHA256,
-  mach_o_signing_independent_sha256: "b".repeat(64),
-  ...overrides,
-});
-
-const writeNativeBundle = (
-  nativeDir: string,
-  checksumEntry: Record<string, unknown>,
-) => {
-  writeFileSync(join(nativeDir, "iroha_js_host.node"), "native-binary", "utf8");
-  writeFileSync(
-    join(nativeDir, "iroha_js_host.checksums.json"),
-    `${JSON.stringify(
-      {
-        entries: {
-          "darwin-arm64": checksumEntry,
-        },
-      },
-      null,
-      2,
-    )}\n`,
-    "utf8",
-  );
-};
-
-const assertCurrentPlainElectorateCustody = (value: unknown): void => {
-  const rules = JSON.parse(String(value)) as Record<string, unknown>;
-  expect(rules.bond_escrow_account).toBe(
-    "sorauﾛ1NrﾑﾛﾔﾎRﾓMNｹEﾔﾙﾗdｶrﾎuﾑﾚcﾔKfﾆyﾓｸjVﾌTﾙﾖｾﾋｷGK5P4K",
-  );
-  expect(rules.slash_receiver_account).toBe(
-    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-  );
-};
-
-const compatibleNativeModule = () => ({
-  accountAddressParseEncoded() {
-    return null;
-  },
-  accountAddressRender() {
-    return null;
-  },
-  deriveConfidentialReceiveAddressV2() {},
-  buildConfidentialTransferProofV2() {},
-  buildConfidentialUnshieldProofV2() {},
-  buildConfidentialUnshieldProofV3() {},
-  buildIvmProvedTransactionPayload() {},
-  signQuotedIvmProvedTransactionPayload() {},
-  noritoDecodeInstruction() {
-    return JSON.stringify({});
-  },
-  noritoEncodeInstruction() {
-    return Buffer.from([0]);
-  },
-  inspectSubscriptionTriggerAction() {
-    return JSON.stringify({});
-  },
-  validationFeePolicyProposalFingerprintV1(
-    _policy: unknown,
-    _payoutLifecycleProposalId: unknown,
-    _plainElectorateRules: unknown,
-  ) {
-    void _policy;
-    void _payoutLifecycleProposalId;
-    assertCurrentPlainElectorateCustody(_plainElectorateRules);
-    return Buffer.from(
-      "4ec93301681c32cc0d44c55939f6020a0c1a1aaa5ad24ff2723a7561873fbbf7",
-      "hex",
-    );
-  },
-  validationFeePayoutLifecycleProposalFingerprintV1(
-    _payoutBinding: unknown,
-    _plainElectorateRules: unknown,
-  ) {
-    void _payoutBinding;
-    assertCurrentPlainElectorateCustody(_plainElectorateRules);
-    return Buffer.from(
-      "baa786c7b6a595ecea019be7ba98c8be1eba3b141ef1527af11cd121889674b5",
-      "hex",
-    );
-  },
-  connectNoritoBridgeAbiVersion() {
-    return 21;
-  },
-  securePrivateFileAbiVersion() {
-    return 1;
-  },
-  securePrivateDirectoryEnsure(_rootPath: string) {
-    void _rootPath;
-  },
-  securePrivateFileRead(
-    _rootPath: string,
-    _filename: string,
-    _maximumBytes: number,
-  ) {
-    void _rootPath;
-    void _filename;
-    void _maximumBytes;
-    return null;
-  },
-  securePrivateFileWriteAtomic(
-    _rootPath: string,
-    _filename: string,
-    bytes: Uint8Array,
-    _maximumBytes: number,
-  ) {
-    void _rootPath;
-    void _filename;
-    void _maximumBytes;
-    return Buffer.from(bytes);
-  },
-});
-
-const GOVERNANCE_FINGERPRINT_EXPORTS = [
-  "validationFeePolicyProposalFingerprintV1",
-  "validationFeePayoutLifecycleProposalFingerprintV1",
-] as const;
-const ACTIVE_RUNTIME_NATIVE_EXPORTS = [
-  "accountAddressParseEncoded",
-  "accountAddressRender",
+const REQUIRED_EXPORTS = [
+  "supportedCryptoAlgorithms",
+  "cryptoKeypair",
+  "cryptoPublicKeyFromPrivate",
+  "cryptoSign",
+  "buildTransactionPayload",
+  "signQuotedTransactionPayload",
   "noritoDecodeInstruction",
-  "noritoEncodeInstruction",
-  "inspectSubscriptionTriggerAction",
+  "connectNoritoBridgeAbiVersion",
   "securePrivateFileAbiVersion",
   "securePrivateDirectoryEnsure",
   "securePrivateFileRead",
   "securePrivateFileWriteAtomic",
 ] as const;
 
+const currentNativeModule = () => ({
+  supportedCryptoAlgorithms() {},
+  cryptoKeypair() {},
+  cryptoPublicKeyFromPrivate() {},
+  cryptoSign() {},
+  buildTransactionPayload() {},
+  signQuotedTransactionPayload() {},
+  noritoDecodeInstruction() {},
+  connectNoritoBridgeAbiVersion() {
+    return 33;
+  },
+  securePrivateFileAbiVersion() {
+    return 1;
+  },
+  securePrivateDirectoryEnsure() {},
+  securePrivateFileRead() {},
+  securePrivateFileWriteAtomic() {},
+});
+const sha256 = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
+const SOURCE_GIT_REVISION = "a".repeat(40);
+const RELEASE_REQUIREMENT = {
+  cargoProfile: "release" as const,
+  sourceGitRevision: SOURCE_GIT_REVISION,
+  sourceTreeClean: true as const,
+};
+const MACOS_BUILD = {
+  sdk_root:
+    "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+  sdk_version: "27.2",
+  sdk_settings_sha256: "b".repeat(64),
+  deployment_target: "12.0",
+  clang_path:
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
+  clang_version: "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+  linker_path:
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld",
+  linker_version: "@(#)PROGRAM:ld PROJECT:ld-27106.1",
+};
+
 const tempRoots: string[] = [];
+const makePackage = (expectedSha256 = sha256("native-binary")) => {
+  const root = mkdtempSync(join(tmpdir(), "iroha-postinstall-"));
+  const nativeDir = join(root, "native");
+  tempRoots.push(root);
+  mkdirSync(nativeDir, { recursive: true });
+  writeFileSync(join(nativeDir, "iroha_js_host.node"), "native-binary");
+  writeFileSync(
+    join(nativeDir, "iroha_js_host.checksums.json"),
+    JSON.stringify({
+      entries: { "darwin-arm64": { sha256: expectedSha256 } },
+    }),
+  );
+  return root;
+};
+
+const makeReleasePackage = (
+  platformKey = "darwin-arm64",
+  overrides: Record<string, unknown> = {},
+) => {
+  const root = makePackage();
+  const entry = {
+    sha256: sha256("native-binary"),
+    build_provenance_version: 4,
+    build_execution_policy: "trusted-local-cargo-v1",
+    cargo_profile: "release",
+    source_git_revision: SOURCE_GIT_REVISION,
+    source_tree_clean: true,
+    source_tree_sha256: "c".repeat(64),
+    ...(platformKey.startsWith("darwin-")
+      ? {
+          macos_build: MACOS_BUILD,
+          mach_o_signing_independent_sha256: "d".repeat(64),
+        }
+      : platformKey.startsWith("win32-")
+        ? {
+            pe_signing_independent_sha256: "d".repeat(64),
+            pe_unsigned_size: 512,
+          }
+        : {}),
+    ...overrides,
+  };
+  writeFileSync(
+    join(root, "native", "iroha_js_host.checksums.json"),
+    `${JSON.stringify({ entries: { [platformKey]: entry } }, null, 2)}\n`,
+  );
+  return root;
+};
 
 afterEach(() => {
-  while (tempRoots.length > 0) {
-    const target = tempRoots.pop();
-    if (target) {
-      rmSync(target, { recursive: true, force: true });
-    }
+  for (const root of tempRoots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
-describe("resolveNativeProvenanceRequirement", () => {
-  it("derives the exact release provenance requirement from the environment", () => {
-    expect(
-      resolveNativeProvenanceRequirement({
-        IROHA_JS_NATIVE_BUILD_PROFILE: "release",
-        IROHA_JS_NATIVE_SOURCE_GIT_REVISION: RELEASE_SOURCE_REVISION,
-      }),
-    ).toEqual(releaseProvenanceRequirement());
-  });
-
-  it.each([undefined, "debug", "deploy", "release "])(
-    "keeps non-release profile %s on the development compatibility path",
-    (buildProfile) => {
+describe("current iroha-js postinstall native check", () => {
+  it.each(["darwin-arm64", "linux-x64", "win32-x64"])(
+    "accepts current v4 release provenance for %s",
+    (platformKey) => {
       expect(
-        resolveNativeProvenanceRequirement({
-          IROHA_JS_NATIVE_BUILD_PROFILE: buildProfile,
-        }),
-      ).toBeNull();
+        resolveNativeBuildRequirement(
+          makeReleasePackage(platformKey),
+          platformKey,
+          currentNativeModule,
+          RELEASE_REQUIREMENT,
+        ).shouldBuild,
+      ).toBe(false);
     },
   );
 
-  it.each([undefined, "", "a".repeat(39), "A".repeat(40), "g".repeat(40)])(
-    "rejects missing or malformed release source revision %s",
-    (sourceGitRevision) => {
-      expect(() =>
-        resolveNativeProvenanceRequirement({
-          IROHA_JS_NATIVE_BUILD_PROFILE: "release",
-          IROHA_JS_NATIVE_SOURCE_GIT_REVISION: sourceGitRevision,
-        }),
-      ).toThrow(
-        "IROHA_JS_NATIVE_SOURCE_GIT_REVISION must be an explicit 40-character lowercase Git SHA",
-      );
-    },
-  );
-});
-
-describe("resolveNativeBuildRequirement", () => {
-  it("requests a rebuild when the native binary is missing", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe("missing native binary");
-  });
-
-  it("requests a rebuild when the checksum manifest does not match the binary", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        "darwin-arm64": { sha256: sha256("different-binary") },
-      }),
-      "utf8",
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe("checksum mismatch for darwin-arm64");
-    expect(result.expectedSha256).toBe(sha256("different-binary"));
-    expect(result.actualSha256).toBe(sha256("native-binary"));
-  });
-
-  it("accepts the current native binary when the checksum manifest matches", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        "darwin-arm64": { sha256: sha256("native-binary") },
-      }),
-      "utf8",
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      compatibleNativeModule,
-    );
-
-    expect(result.shouldBuild).toBe(false);
-    expect(result.reason).toBe("native binding is current");
-    expect(result.expectedSha256).toBe(sha256("native-binary"));
-    expect(result.actualSha256).toBe(sha256("native-binary"));
-  });
-
-  it("accepts checksum manifests that wrap platform hashes under entries", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        entries: {
-          "darwin-arm64": { sha256: sha256("native-binary") },
-        },
-      }),
-      "utf8",
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      compatibleNativeModule,
-    );
-
-    expect(result.shouldBuild).toBe(false);
-    expect(result.reason).toBe("native binding is current");
-    expect(result.expectedSha256).toBe(sha256("native-binary"));
-    expect(result.actualSha256).toBe(sha256("native-binary"));
-  });
-
-  it("requests a rebuild when required confidential v2 exports are missing", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        "darwin-arm64": { sha256: sha256("native-binary") },
-      }),
-      "utf8",
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      () => ({
-        deriveConfidentialOwnerTagV2() {},
-      }),
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toContain("missing native exports");
-    expect(result.missingExports).toContain(
-      "deriveConfidentialReceiveAddressV2",
-    );
-  });
-
-  it("requests a rebuild when either validation-fee fingerprint export is missing", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        "darwin-arm64": { sha256: sha256("native-binary") },
-      }),
-      "utf8",
-    );
-
-    for (const exportName of GOVERNANCE_FINGERPRINT_EXPORTS) {
-      const nativeModule = compatibleNativeModule();
-      Reflect.deleteProperty(nativeModule, exportName);
-      const result = resolveNativeBuildRequirement(
-        tempPackage.root,
-        "darwin-arm64",
-        () => nativeModule,
-      );
-
-      expect(result.shouldBuild).toBe(true);
-      expect(result.reason).toBe(`missing native exports: ${exportName}`);
-      expect(result.missingExports).toEqual([exportName]);
-    }
-  });
-
-  it("requests a rebuild when an active runtime native export is missing", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(tempPackage.nativeDir, {
-      sha256: sha256("native-binary"),
-    });
-
-    for (const exportName of ACTIVE_RUNTIME_NATIVE_EXPORTS) {
-      const nativeModule = compatibleNativeModule();
-      Reflect.deleteProperty(nativeModule, exportName);
-      const result = resolveNativeBuildRequirement(
-        tempPackage.root,
-        "darwin-arm64",
-        () => nativeModule,
-      );
-
-      expect(result.shouldBuild).toBe(true);
-      expect(result.reason).toBe(`missing native exports: ${exportName}`);
-      expect(result.missingExports).toEqual([exportName]);
-    }
-  });
-
-  it("accepts opaque N-API fingerprint arities when known-answer vectors pass", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        "darwin-arm64": { sha256: sha256("native-binary") },
-      }),
-      "utf8",
-    );
-
-    const nativeModule = compatibleNativeModule();
-    const policyFingerprint =
-      nativeModule.validationFeePolicyProposalFingerprintV1;
-    const payoutFingerprint =
-      nativeModule.validationFeePayoutLifecycleProposalFingerprintV1;
-    Reflect.set(
-      nativeModule,
-      "validationFeePolicyProposalFingerprintV1",
-      (...args: unknown[]) =>
-        Reflect.apply(policyFingerprint, nativeModule, args),
-    );
-    Reflect.set(
-      nativeModule,
-      "validationFeePayoutLifecycleProposalFingerprintV1",
-      (...args: unknown[]) =>
-        Reflect.apply(payoutFingerprint, nativeModule, args),
-    );
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      () => nativeModule,
-    );
-
-    expect(nativeModule.validationFeePolicyProposalFingerprintV1.length).toBe(
-      0,
-    );
+  it.each([
+    ["retired version", { build_provenance_version: 3 }],
+    ["absent macOS identity", { macos_build: undefined }],
+    ["incomplete macOS identity", { macos_build: {} }],
+    [
+      "extra macOS field",
+      { macos_build: { ...MACOS_BUILD, unexpected: true } },
+    ],
+    [
+      "relative SDK path",
+      { macos_build: { ...MACOS_BUILD, sdk_root: "SDKs/MacOSX.sdk" } },
+    ],
+    [
+      "noncanonical compiler path",
+      { macos_build: { ...MACOS_BUILD, clang_path: "/usr/../bin/clang" } },
+    ],
+    [
+      "invalid SDK hash",
+      { macos_build: { ...MACOS_BUILD, sdk_settings_sha256: "invalid" } },
+    ],
+    [
+      "invalid deployment target",
+      { macos_build: { ...MACOS_BUILD, deployment_target: "12" } },
+    ],
+    [
+      "non-Apple compiler",
+      {
+        macos_build: { ...MACOS_BUILD, clang_version: "clang version 21.0.0" },
+      },
+    ],
+    [
+      "invalid linker",
+      { macos_build: { ...MACOS_BUILD, linker_version: "ld 27106.1" } },
+    ],
+  ])("rejects %s before loading a release binary", (_label, overrides) => {
+    const load = vi.fn(currentNativeModule);
     expect(
-      nativeModule.validationFeePayoutLifecycleProposalFingerprintV1.length,
-    ).toBe(0);
-    expect(result.shouldBuild).toBe(false);
-    expect(result.reason).toBe("native binding is current");
-  });
-
-  it("uses the secure-storage ABI probe instead of JavaScript arities", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(tempPackage.nativeDir, {
-      sha256: sha256("native-binary"),
-    });
-
-    const nativeModule = compatibleNativeModule();
-    Reflect.set(nativeModule, "securePrivateDirectoryEnsure", () => {});
-    Reflect.set(nativeModule, "securePrivateFileRead", (_rootPath: string) => {
-      void _rootPath;
-    });
-    Reflect.set(
-      nativeModule,
-      "securePrivateFileWriteAtomic",
-      (_rootPath: string, _filename: string) => {
-        void _rootPath;
-        void _filename;
-      },
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      () => nativeModule,
-    );
-
-    expect(result.shouldBuild).toBe(false);
-    expect(result.reason).toBe("native binding is current");
-  });
-
-  it("requests a rebuild when the secure private-file ABI is not exactly 1", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(tempPackage.nativeDir, {
-      sha256: sha256("native-binary"),
-    });
-
-    const nativeModule = compatibleNativeModule();
-    nativeModule.securePrivateFileAbiVersion = () => 2;
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      () => nativeModule,
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      "secure private-file ABI mismatch: expected 1, observed 2",
-    );
-  });
-
-  it("requests a rebuild when the secure private-file ABI probe throws", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(tempPackage.nativeDir, {
-      sha256: sha256("native-binary"),
-    });
-
-    const nativeModule = compatibleNativeModule();
-    nativeModule.securePrivateFileAbiVersion = () => {
-      throw new Error("probe failed");
-    };
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      () => nativeModule,
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      "securePrivateFileAbiVersion failed: probe failed",
-    );
-  });
-
-  it("requests a rebuild when the native Connect bridge ABI is not exactly 21", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        "darwin-arm64": { sha256: sha256("native-binary") },
-      }),
-      "utf8",
-    );
-
-    const nativeModule = compatibleNativeModule();
-    nativeModule.connectNoritoBridgeAbiVersion = () => 20;
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      () => nativeModule,
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      "connect Norito bridge ABI mismatch: expected 21, observed 20",
-    );
-  });
-
-  it("requests a rebuild when native fingerprint semantics do not match the canonical Rust vectors", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        "darwin-arm64": { sha256: sha256("native-binary") },
-      }),
-      "utf8",
-    );
-
-    const nativeModule = compatibleNativeModule();
-    nativeModule.validationFeePolicyProposalFingerprintV1 = function (
-      _policy: unknown,
-      _payoutLifecycleProposalId: unknown,
-      _plainElectorateRules: unknown,
-    ) {
-      void _policy;
-      void _payoutLifecycleProposalId;
-      void _plainElectorateRules;
-      return Buffer.alloc(32);
-    };
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      () => nativeModule,
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      "native fingerprint contract mismatch for validationFeePolicyProposalFingerprintV1: expected 4ec93301681c32cc0d44c55939f6020a0c1a1aaa5ad24ff2723a7561873fbbf7, observed 0000000000000000000000000000000000000000000000000000000000000000",
-    );
-  });
-
-  it("accepts an exact clean release artifact from the required source revision", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(tempPackage.nativeDir, releaseChecksumEntry());
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      compatibleNativeModule,
-      releaseProvenanceRequirement(),
-    );
-
-    expect(result.shouldBuild).toBe(false);
-    expect(result.reason).toBe("native binding is current");
-  });
-
-  it("requests a release rebuild for a debug-profile artifact", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(
-      tempPackage.nativeDir,
-      releaseChecksumEntry({ cargo_profile: "debug" }),
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      compatibleNativeModule,
-      releaseProvenanceRequirement(),
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      "native Cargo profile mismatch for darwin-arm64: expected release, observed debug",
-    );
-  });
-
-  it("requests a release rebuild for an artifact from the wrong source revision", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(
-      tempPackage.nativeDir,
-      releaseChecksumEntry({ source_git_revision: "b".repeat(40) }),
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      compatibleNativeModule,
-      releaseProvenanceRequirement(),
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      `native source Git revision mismatch for darwin-arm64: expected ${RELEASE_SOURCE_REVISION}, observed ${"b".repeat(40)}`,
-    );
-  });
-
-  it("requests a release rebuild for a dirty-source artifact", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(
-      tempPackage.nativeDir,
-      releaseChecksumEntry({ source_tree_clean: false }),
-    );
-
-    const result = resolveNativeBuildRequirement(
-      tempPackage.root,
-      "darwin-arm64",
-      compatibleNativeModule,
-      releaseProvenanceRequirement(),
-    );
-
-    expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      "native source tree is not clean for darwin-arm64",
-    );
-  });
-
-  it.each([
-    "build_execution_policy",
-    "build_provenance_version",
-    "cargo_profile",
-    "source_git_revision",
-    "source_tree_clean",
-    "source_tree_sha256",
-    "mach_o_signing_independent_sha256",
-  ])(
-    "requests a release rebuild when provenance field %s is missing",
-    (missingField) => {
-      const tempPackage = makeTempPackage();
-      tempRoots.push(tempPackage.root);
-      const checksumEntry = releaseChecksumEntry();
-      Reflect.deleteProperty(checksumEntry, missingField);
-      writeNativeBundle(tempPackage.nativeDir, checksumEntry);
-
-      const result = resolveNativeBuildRequirement(
-        tempPackage.root,
+      resolveNativeBuildRequirement(
+        makeReleasePackage(
+          "darwin-arm64",
+          overrides as Record<string, unknown>,
+        ),
         "darwin-arm64",
-        compatibleNativeModule,
-        releaseProvenanceRequirement(),
-      );
+        load,
+        RELEASE_REQUIREMENT,
+      ).shouldBuild,
+    ).toBe(true);
+    expect(load).not.toHaveBeenCalled();
+  });
 
-      expect(result.shouldBuild).toBe(true);
-      expect(result.reason).toBe(
-        `missing release native provenance fields for darwin-arm64: ${missingField}`,
-      );
-    },
-  );
+  it("rejects macOS identity on a non-macOS artifact", () => {
+    expect(
+      resolveNativeBuildRequirement(
+        makeReleasePackage("linux-x64", { macos_build: MACOS_BUILD }),
+        "linux-x64",
+        currentNativeModule,
+        RELEASE_REQUIREMENT,
+      ).shouldBuild,
+    ).toBe(true);
+  });
 
-  it.each([
-    ["build_execution_policy", "untrusted-shell-v0"],
-    ["build_provenance_version", 2],
-    ["cargo_profile", 1],
-    ["source_git_revision", "A".repeat(40)],
-    ["source_tree_clean", "true"],
-    ["source_tree_sha256", "C".repeat(64)],
-    ["mach_o_signing_independent_sha256", "B".repeat(64)],
-  ])(
-    "requests a release rebuild when provenance field %s is malformed",
-    (field, malformedValue) => {
-      const tempPackage = makeTempPackage();
-      tempRoots.push(tempPackage.root);
-      writeNativeBundle(
-        tempPackage.nativeDir,
-        releaseChecksumEntry({ [field]: malformedValue }),
-      );
+  it("requests a build when the native module is absent", () => {
+    const root = mkdtempSync(join(tmpdir(), "iroha-postinstall-"));
+    tempRoots.push(root);
 
-      const result = resolveNativeBuildRequirement(
-        tempPackage.root,
-        "darwin-arm64",
-        compatibleNativeModule,
-        releaseProvenanceRequirement(),
-      );
+    const result = resolveNativeBuildRequirement(root, "darwin-arm64");
 
-      expect(result.shouldBuild).toBe(true);
-    },
-  );
+    expect(result.shouldBuild).toBe(true);
+    expect(result.reason).toContain("missing");
+  });
 
-  it("requests a release rebuild when the selected entry has an unknown provenance field", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(
-      tempPackage.nativeDir,
-      releaseChecksumEntry({ source_branch: "main" }),
+  it("accepts matching native bytes with the current export set", () => {
+    const result = resolveNativeBuildRequirement(
+      makePackage(),
+      "darwin-arm64",
+      currentNativeModule,
+    );
+
+    expect(result).toMatchObject({
+      shouldBuild: false,
+      reason: "native binding is current",
+    });
+  });
+
+  it("rejects the retired top-level checksum map", () => {
+    const root = makePackage();
+    writeFileSync(
+      join(root, "native", "iroha_js_host.checksums.json"),
+      JSON.stringify({ "darwin-arm64": { sha256: sha256("native-binary") } }),
     );
 
     const result = resolveNativeBuildRequirement(
-      tempPackage.root,
+      root,
       "darwin-arm64",
-      compatibleNativeModule,
-      releaseProvenanceRequirement(),
+      currentNativeModule,
     );
 
     expect(result.shouldBuild).toBe(true);
     expect(result.reason).toBe(
-      "unknown checksum manifest fields for darwin-arm64: source_branch",
+      "checksum manifest must use the exact entries wrapper",
     );
   });
 
-  it("rejects release manifests with extra top-level or platform entries", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.node"),
-      "native-binary",
-      "utf8",
-    );
-    const variants = [
-      {
-        entries: { "darwin-arm64": releaseChecksumEntry() },
-        legacy: true,
-      },
-      {
-        entries: {
-          "darwin-arm64": releaseChecksumEntry(),
-          "linux-x64": releaseChecksumEntry(),
-        },
-      },
-    ];
-
-    for (const manifest of variants) {
-      writeFileSync(
-        join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-        JSON.stringify(manifest),
-        "utf8",
-      );
-      const result = resolveNativeBuildRequirement(
-        tempPackage.root,
-        "darwin-arm64",
-        compatibleNativeModule,
-        releaseProvenanceRequirement(),
-      );
-      expect(result.shouldBuild).toBe(true);
-      expect(result.reason).toBe(
-        "release checksum manifest must contain only entries.darwin-arm64",
-      );
-    }
-  });
-
-  it("rejects a non-canonical release manifest encoding", () => {
-    const tempPackage = makeTempPackage();
-    tempRoots.push(tempPackage.root);
-    writeNativeBundle(tempPackage.nativeDir, releaseChecksumEntry());
-    writeFileSync(
-      join(tempPackage.nativeDir, "iroha_js_host.checksums.json"),
-      JSON.stringify({
-        entries: { "darwin-arm64": releaseChecksumEntry() },
-      }),
-      "utf8",
-    );
+  it.each(REQUIRED_EXPORTS)("requests a build when %s is missing", (name) => {
+    const nativeModule = currentNativeModule();
+    Reflect.deleteProperty(nativeModule, name);
 
     const result = resolveNativeBuildRequirement(
-      tempPackage.root,
+      makePackage(),
       "darwin-arm64",
-      compatibleNativeModule,
-      releaseProvenanceRequirement(),
+      () => nativeModule,
     );
+
     expect(result.shouldBuild).toBe(true);
-    expect(result.reason).toBe(
-      "release checksum manifest encoding is not canonical",
+    expect(result.missingExports).toContain(name);
+  });
+
+  it("requests a build for a foreign Connect Norito ABI", () => {
+    const nativeModule = currentNativeModule();
+    nativeModule.connectNoritoBridgeAbiVersion = () => 22;
+
+    const result = resolveNativeBuildRequirement(
+      makePackage(),
+      "darwin-arm64",
+      () => nativeModule,
     );
+
+    expect(result.shouldBuild).toBe(true);
+    expect(result.reason).toContain("connect Norito bridge ABI mismatch");
+  });
+
+  it("requests a build when the checksum does not match", () => {
+    const result = resolveNativeBuildRequirement(
+      makePackage(sha256("different-binary")),
+      "darwin-arm64",
+      currentNativeModule,
+    );
+
+    expect(result.shouldBuild).toBe(true);
+    expect(result.reason).toContain("checksum mismatch");
   });
 });

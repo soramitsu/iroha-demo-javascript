@@ -9,6 +9,7 @@ import {
 } from "@/services/iroha";
 import { useSubscriptionStore } from "@/stores/subscriptions";
 import type { SubscriptionListItemView } from "@/types/iroha";
+import { TAIRA_CHAIN_ID, TAIRA_NETWORK_ID } from "@/constants/chains";
 
 vi.mock("@/services/iroha", () => ({
   listSubscriptionPlans: vi.fn(),
@@ -58,16 +59,19 @@ const subscriptionContext = (input: {
   toriiUrl: string;
   accountId: string;
   chainId?: string;
+  networkId?: string;
   networkPrefix?: number;
-  observedChainId?: string;
+  observedNetworkId?: string;
   observedNetworkPrefix?: number | null;
   identityStatus?: string;
 }) => ({
   toriiUrl: input.toriiUrl,
   accountId: input.accountId,
-  chainId: input.chainId ?? "chain",
+  chainId: input.chainId ?? TAIRA_CHAIN_ID,
+  networkId: input.networkId ?? TAIRA_NETWORK_ID,
   networkPrefix: input.networkPrefix ?? 369,
-  observedChainId: input.observedChainId ?? input.chainId ?? "chain",
+  observedNetworkId:
+    input.observedNetworkId ?? input.networkId ?? TAIRA_NETWORK_ID,
   observedNetworkPrefix:
     input.observedNetworkPrefix === undefined
       ? (input.networkPrefix ?? 369)
@@ -239,7 +243,7 @@ describe("subscription store context ownership", () => {
       subscriptionContext({
         toriiUrl: "https://taira.example",
         accountId: "alice@wonderland",
-        observedChainId: "archived-chain",
+        observedNetworkId: "archived-chain",
         observedNetworkPrefix: 753,
         identityStatus: "mismatch",
       }),
@@ -452,6 +456,7 @@ describe("subscription finalized-state reconciliation", () => {
     expect(reconcileSubscriptionMutation).toHaveBeenNthCalledWith(1, {
       toriiUrl: context.toriiUrl,
       chainId: context.chainId,
+      networkId: context.networkId,
       networkPrefix: context.networkPrefix,
       accountId: context.accountId,
       subscriptionId,

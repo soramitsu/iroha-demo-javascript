@@ -1,31 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
   extractGovernanceStats,
-  extractRuntimeStatsFromStatusSnapshot,
-  normalizeCurrentSumeragiTelemetry,
+  extractRuntimeStatsFromExplorerMetrics,
   normalizeExplorerAssetDefinitionEconometricsPayload,
   normalizeExplorerAssetDefinitionSnapshotPayload,
 } from "../electron/networkStats";
 
-const currentSumeragiStatus = (
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> => ({
-  protocol_version: 3,
-  height_context: {},
-  liveness: { queues: [] },
-  ...overrides,
-});
+const XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
+const ACCOUNT_ID = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
 
 describe("network stats helpers", () => {
   it("normalizes explorer asset definition snapshot payloads", () => {
     const snapshot = normalizeExplorerAssetDefinitionSnapshotPayload({
-      definition_id: "xor#universal",
+      definition_id: XOR_ASSET_DEFINITION_ID,
       computed_at_ms: 1710000000000,
       holders_total: 42,
       total_supply: "1234567.89",
       top_holders: [
         {
-          account_id: "alice@test",
+          account_id: ACCOUNT_ID,
           balance: "1000000",
         },
       ],
@@ -54,13 +47,13 @@ describe("network stats helpers", () => {
     });
 
     expect(snapshot).toEqual({
-      definitionId: "xor#universal",
+      definitionId: XOR_ASSET_DEFINITION_ID,
       computedAtMs: 1710000000000,
       holdersTotal: 42,
       totalSupply: "1234567.89",
       topHolders: [
         {
-          accountId: "alice@test",
+          accountId: ACCOUNT_ID,
           balance: "1000000",
         },
       ],
@@ -91,7 +84,7 @@ describe("network stats helpers", () => {
 
   it("normalizes explorer econometrics payloads", () => {
     const econometrics = normalizeExplorerAssetDefinitionEconometricsPayload({
-      definition_id: "xor#universal",
+      definition_id: XOR_ASSET_DEFINITION_ID,
       computed_at_ms: 1710000000000,
       velocity_windows: [
         {
@@ -127,7 +120,7 @@ describe("network stats helpers", () => {
     });
 
     expect(econometrics).toEqual({
-      definitionId: "xor#universal",
+      definitionId: XOR_ASSET_DEFINITION_ID,
       computedAtMs: 1710000000000,
       velocityWindows: [
         {
@@ -163,128 +156,59 @@ describe("network stats helpers", () => {
     });
   });
 
-  it("normalizes the current Sumeragi height, QC, validator, and ingress queue shape", () => {
-    expect(
-      normalizeCurrentSumeragiTelemetry(
-        currentSumeragiStatus({
-          height: 45_451,
-          last_committed_height: 45_450,
-          last_commit_qc: {
-            certificate: {
-              round: {
-                height: 45_450,
-                view: 2,
-              },
-            },
-          },
-          height_context: {
-            validator_count: 4,
-          },
-          liveness: {
-            queues: [
-              {
-                queue: {
-                  queue: "deferred_normal",
-                  details: null,
-                },
-                depth: 9,
-                capacity: 1024,
-              },
-              {
-                queue: {
-                  queue: "ingress",
-                  details: null,
-                },
-                depth: 6,
-                capacity: 1028,
-              },
-            ],
-          },
-        }),
-      ),
-    ).toEqual({
-      height: 45_451,
-      lastCommittedHeight: 45_450,
-      lastCommitQcHeight: 45_450,
-      lastCommitQcView: 2,
-      validatorCount: 4,
-      ingressQueueDepth: 6,
-      ingressQueueCapacity: 1028,
-    });
-  });
-
-  it("extracts runtime stats from the current Sumeragi status", () => {
-    const runtime = extractRuntimeStatsFromStatusSnapshot(
-      {
-        status: {
-          commit_time_ms: 1800,
-          effective_block_time_ms: 2500,
-        },
-      },
-      null,
-      currentSumeragiStatus({
-        height: 45_451,
-        last_committed_height: 45_450,
-        last_commit_qc: {
-          certificate: {
-            round: {
-              height: 45_450,
-              view: 2,
-            },
-          },
-        },
-        height_context: {
-          validator_count: 4,
-        },
-        liveness: {
-          queues: [
-            {
-              queue: {
-                queue: "ingress",
-                details: null,
-              },
-              depth: 6,
-              capacity: 1028,
-            },
-          ],
+  it("rejects legacy identifiers, response extras, and numeric coercions", () => {
+    expect(() =>
+      normalizeExplorerAssetDefinitionSnapshotPayload({
+        definition_id: "xor#universal",
+        computed_at_ms: 1,
+        holders_total: 0,
+        total_supply: "0",
+        top_holders: [],
+        distribution: {
+          gini: 0,
+          hhi: 0,
+          theil: 0,
+          entropy: 0,
+          entropy_normalized: 0,
+          nakamoto_33: 0,
+          nakamoto_51: 0,
+          nakamoto_67: 0,
+          top1: 0,
+          top5: 0,
+          top10: 0,
+          median: null,
+          p90: null,
+          p99: null,
+          lorenz: [],
         },
       }),
-    );
+    ).toThrow("canonical Base58 asset definition ID");
 
-    expect(runtime).toEqual({
-      queueSize: 6,
-      queueCapacity: 1028,
-      commitTimeMs: 1800,
-      effectiveBlockTimeMs: 2500,
-      txQueueSaturated: false,
-      highestQcHeight: 45_450,
-      lockedQcHeight: null,
-      currentBlockHeight: 45_451,
-      finalizedBlockHeight: 45_450,
-      finalizationLag: 1,
-    });
+    expect(() =>
+      normalizeExplorerAssetDefinitionEconometricsPayload({
+        definition_id: XOR_ASSET_DEFINITION_ID,
+        computed_at_ms: "1",
+        velocity_windows: [],
+        issuance_windows: [],
+        issuance_series: [],
+      }),
+    ).toThrow("JSON number");
   });
 
-  it("uses explorer telemetry when current Sumeragi status is unavailable", () => {
-    const runtime = extractRuntimeStatsFromStatusSnapshot(
-      {
-        commit_time_ms: 9999,
-        effective_block_time_ms: 9999,
-      },
-      {
-        peers: 4,
-        domains: 3,
-        accounts: 20,
-        assets: 5,
-        transactionsAccepted: 80,
-        transactionsRejected: 2,
-        blockHeight: 99,
-        blockCreatedAt: null,
-        finalizedBlockHeight: 94,
-        averageCommitTimeMs: 1300,
-        averageBlockTimeMs: 1200,
-      },
-    );
+  it("uses public explorer telemetry without operator Sumeragi access", () => {
+    const runtime = extractRuntimeStatsFromExplorerMetrics({
+      peers: 4,
+      domains: 3,
+      accounts: 20,
+      assets: 5,
+      transactionsAccepted: 80,
+      transactionsRejected: 2,
+      blockHeight: 99,
+      blockCreatedAt: null,
+      finalizedBlockHeight: 94,
+      averageCommitTimeMs: 1300,
+      averageBlockTimeMs: 1200,
+    });
 
     expect(runtime).toEqual({
       queueSize: null,
@@ -300,141 +224,101 @@ describe("network stats helpers", () => {
     });
   });
 
-  it("uses the current height-context validator count for governance stats", () => {
-    const governance = extractGovernanceStats(
-      currentSumeragiStatus({
-        height_context: {
-          validator_count: 4,
+  it("derives public lane and dataspace counts without operator telemetry", () => {
+    const governance = extractGovernanceStats({
+      version: 1,
+      lane_count: 12,
+      lanes: [
+        {
+          id: 7,
+          shard_id: null,
+          dataspace_id: "2",
+          alias: "primary",
+          description: "",
+          visibility: "public",
+          lane_type: "default_public",
+          governance: null,
+          settlement: null,
+          storage: "full_replica",
+          proof_scheme: "merkle_sha256",
+          manifest_policy: "strict",
+          confidential_compute: null,
+          scheduler: null,
+          settlement_buffer: null,
+          metadata: {},
         },
-      }),
-      {
-        version: 1,
-        nexus_enabled: true,
-        lane_count: 3,
-        lanes: [
-          {
-            id: 7,
-            dataspace_id: "2",
-            alias: "primary",
-            description: "",
-            visibility: "public",
-            governance: null,
-            storage: "on-ledger",
-            proof_scheme: "none",
-            metadata: {},
-          },
-          {
-            id: 9,
-            dataspace_id: "2",
-            alias: "secondary",
-            description: "",
-            visibility: "public",
-            governance: null,
-            storage: "on-ledger",
-            proof_scheme: "none",
-            metadata: {},
-          },
-          {
-            id: 11,
-            dataspace_id: "5",
-            alias: "private",
-            description: "",
-            visibility: "private",
-            governance: null,
-            storage: "on-ledger",
-            proof_scheme: "none",
-            metadata: {},
-          },
-        ],
-      },
-    );
+        {
+          id: 9,
+          shard_id: null,
+          dataspace_id: "2",
+          alias: "secondary",
+          description: "",
+          visibility: "public",
+          lane_type: "default_public",
+          governance: null,
+          settlement: null,
+          storage: "full_replica",
+          proof_scheme: "merkle_sha256",
+          manifest_policy: "strict",
+          confidential_compute: null,
+          scheduler: null,
+          settlement_buffer: null,
+          metadata: {},
+        },
+        {
+          id: 11,
+          shard_id: null,
+          dataspace_id: "5",
+          alias: "private",
+          description: "",
+          visibility: "restricted",
+          lane_type: "private",
+          governance: null,
+          settlement: null,
+          storage: "full_replica",
+          proof_scheme: "merkle_sha256",
+          manifest_policy: "strict",
+          confidential_compute: null,
+          scheduler: null,
+          settlement_buffer: null,
+          metadata: {},
+        },
+      ],
+      catalog_hash:
+        "hash:59121A39E8EADD78D47F29F8E0DC978971ADA23E08D595D5AE24933768B5EAF1#7396",
+      incarnations: [
+        {
+          lane_id: 7,
+          incarnation:
+            "hash:B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3B3#F840",
+        },
+        {
+          lane_id: 9,
+          incarnation:
+            "hash:C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3C3#064B",
+        },
+        {
+          lane_id: 11,
+          incarnation:
+            "hash:D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5D5#A393",
+        },
+      ],
+      incarnation_root:
+        "hash:C2EC402EDAC329D36F7BF97859AE1CFA335439EF0B73354DAB8162CF139CE14D#ED0D",
+    });
 
     expect(governance).toEqual({
       laneCount: 3,
       dataspaceCount: 2,
-      validatorCount: 4,
+      validatorCount: null,
     });
   });
 
   it("marks independently unavailable governance telemetry as null", () => {
-    expect(
-      extractGovernanceStats(
-        currentSumeragiStatus({
-          height_context: {
-            validator_count: 4,
-          },
-        }),
-        null,
-      ),
-    ).toEqual({
-      laneCount: null,
-      dataspaceCount: null,
-      validatorCount: 4,
-    });
-    expect(extractGovernanceStats(null, null)).toEqual({
+    expect(extractGovernanceStats(null)).toEqual({
       laneCount: null,
       dataspaceCount: null,
       validatorCount: null,
     });
-  });
-
-  it("rejects malformed or legacy Sumeragi payloads instead of treating them as empty telemetry", () => {
-    expect(() =>
-      normalizeCurrentSumeragiTelemetry(
-        currentSumeragiStatus({
-          height: 1.5,
-          last_committed_height: -1,
-          height_context: {
-            validator_count: "unknown",
-          },
-        }),
-      ),
-    ).toThrow("Sumeragi status height must be a non-negative safe integer.");
-    for (const invalid of [
-      Number.MAX_SAFE_INTEGER + 1,
-      "045451",
-      "45451.0",
-      "4.5451e4",
-      " 45451 ",
-    ]) {
-      expect(() =>
-        normalizeCurrentSumeragiTelemetry(
-          currentSumeragiStatus({
-            height: invalid,
-          }),
-        ),
-      ).toThrow("Sumeragi status height must be a non-negative safe integer.");
-    }
-    expect(
-      normalizeCurrentSumeragiTelemetry(
-        currentSumeragiStatus({
-          height: "45451",
-        }),
-      ).height,
-    ).toBe(45_451);
-    expect(normalizeCurrentSumeragiTelemetry(currentSumeragiStatus())).toEqual({
-      height: null,
-      lastCommittedHeight: null,
-      lastCommitQcHeight: null,
-      lastCommitQcView: null,
-      validatorCount: null,
-      ingressQueueDepth: null,
-      ingressQueueCapacity: null,
-    });
-
-    expect(() =>
-      extractRuntimeStatsFromStatusSnapshot({}, null, {
-        tx_queue: {
-          depth: 4,
-          capacity: 64,
-        },
-        highest_qc: {
-          height: 88,
-        },
-      }),
-    ).toThrow("Sumeragi status protocol_version must equal 3.");
-    expect(() => normalizeCurrentSumeragiTelemetry({})).toThrow(
-      "Sumeragi status protocol_version must equal 3.",
-    );
   });
 });

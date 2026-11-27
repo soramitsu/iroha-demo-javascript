@@ -19,10 +19,12 @@ import {
   type ConnectPermissions,
   type ConnectPreview,
 } from "@/utils/soraswapConnectWire";
+import { TAIRA_CHAIN_ID, TAIRA_NETWORK_ID } from "@/constants/chains";
 
 const CONTEXT_A: IrohaConnectWalletContext = {
   toriiUrl: "https://taira.sora.org",
-  chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+  chainId: TAIRA_CHAIN_ID,
+  networkId: TAIRA_NETWORK_ID,
   networkPrefix: 369,
   accountId: `testu${"a".repeat(32)}`,
 };
@@ -101,7 +103,7 @@ const activateSession = async (
     sid,
     appPublicKeyHex: appKeyPair.publicKeyHex,
     relayToken: "relay-secret",
-    requestedChainId: context.chainId,
+    requestedNetworkId: context.networkId,
     permissions: input.permissions ?? PERMISSIONS,
   });
   const approved = await boundary.approveSession(prepared);
@@ -206,7 +208,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       sid: sidFromByte(2),
       appPublicKeyHex: appKeyPair.publicKeyHex,
       relayToken: "relay-secret",
-      requestedChainId: CONTEXT_A.chainId,
+      requestedNetworkId: CONTEXT_A.networkId,
       permissions: PERMISSIONS,
     });
 
@@ -233,7 +235,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       sid: sidFromByte(3),
       appPublicKeyHex: appKeyPair.publicKeyHex,
       relayToken: "relay-secret",
-      requestedChainId: CONTEXT_A.chainId,
+      requestedNetworkId: CONTEXT_A.networkId,
       permissions: PERMISSIONS,
     });
 
@@ -263,7 +265,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       sid: sidFromByte(31),
       appPublicKeyHex: appKeyPair.publicKeyHex,
       relayToken: "relay-secret",
-      requestedChainId: CONTEXT_A.chainId,
+      requestedNetworkId: CONTEXT_A.networkId,
       permissions: PERMISSIONS,
     });
 

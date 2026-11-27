@@ -1,7 +1,11 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import {
+  defaultIrohaNativeTargetDirectory,
+  resolveIrohaNativeBuildEnvironment,
+} from "./iroha-native-build-environment.mjs";
 import {
   resolveNativeBuildRequirement,
   resolveNativeProvenanceRequirement,
@@ -60,10 +64,16 @@ if (nativeProvenanceRequirement !== null) {
 console.log(
   `[postinstall] Building @iroha/iroha-js native bindings (${requirement.reason})...`,
 );
+const sdkRoot = realpathSync(irohaPackagePath);
+const irohaRoot = resolve(sdkRoot, "../..");
+const nativeBuildEnvironment = resolveIrohaNativeBuildEnvironment({
+  irohaRoot,
+  targetDirectory: defaultIrohaNativeTargetDirectory(irohaRoot),
+});
 const result = spawnSync(npmCommand, npmBuildNativeArgs, {
   cwd: irohaPackagePath,
   stdio: "inherit",
-  env: process.env,
+  env: nativeBuildEnvironment,
 });
 
 if (result.status !== 0) {

@@ -1,3 +1,4 @@
+import { accountAddressBridge } from "./helpers/accountAddressBridge";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -15,6 +16,7 @@ const t = (key: string) => translate("en-US", key);
 
 describe("AccountSwitcher", () => {
   beforeEach(() => {
+    window.iroha = { ...window.iroha, ...accountAddressBridge };
     localStorage.clear();
     setActivePinia(createPinia());
   });
@@ -30,14 +32,12 @@ describe("AccountSwitcher", () => {
           domain: "wonderland",
           accountId: "alice@wonderland",
           publicKeyHex: "pub1",
-          privateKeyHex: "priv1",
         },
         {
           displayName: "Bob",
           domain: "wonderland",
           accountId: "bob@wonderland",
           publicKeyHex: "pub2",
-          privateKeyHex: "priv2",
         },
       ],
       activeAccountId: "alice@wonderland",

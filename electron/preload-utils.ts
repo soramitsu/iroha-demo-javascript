@@ -1,12 +1,11 @@
 import type { ToriiClient } from "@iroha/iroha-js";
 import {
-  confidentialModeSupportsShield,
-  isPositiveWholeAmount,
-} from "../src/utils/confidential";
+  NumericV1,
+  decodeI105AccountAddress,
+  normalizeAssetDefinitionId,
+  normalizeAssetHoldingId,
+} from "@iroha/iroha-js/browser";
 import { sanitizeErrorMessage } from "../src/utils/errorMessage";
-import { normalizeFirstReleaseAssetDefinitionId } from "./assetDefinitionId";
-
-export { confidentialModeSupportsShield, isPositiveWholeAmount };
 
 export type ExplorerAccountQrResponse = Awaited<
   ReturnType<ToriiClient["getExplorerAccountQr"]>
@@ -31,6 +30,7 @@ export interface PublicLaneValidatorRecordView {
   activation_epoch: number | null;
   activation_height: number | null;
   last_reward_epoch: number | null;
+  authority_source: "staking" | "manifest";
   metadata: Record<string, unknown>;
 }
 
@@ -78,122 +78,46 @@ export interface PublicLaneRewardsResponseView {
 
 export interface NexusLifecycleLaneView {
   id: number;
+  shard_id: number | null;
   dataspace_id: string;
   alias: string;
-  description: string;
-  visibility: string;
+  description: string | null;
+  visibility: "public" | "restricted";
+  lane_type: string | null;
   governance: string | null;
-  storage: string;
-  proof_scheme: string;
-  metadata: Record<string, unknown>;
+  settlement: string | null;
+  storage: "full_replica" | "commitment_only" | "split_replica";
+  proof_scheme: "merkle_sha256";
+  manifest_policy: "strict" | "audit";
+  confidential_compute: {
+    mechanism: "encryption" | "secret_sharing";
+    key_version: number;
+    allowed_audiences: string[];
+  } | null;
+  scheduler: {
+    teu_capacity: number | null;
+    starvation_bound_slots: number | null;
+  } | null;
+  settlement_buffer: {
+    account_id: string;
+    asset_definition_id: string;
+    capacity: string;
+  } | null;
+  metadata: Record<string, string>;
+}
+
+export interface NexusLifecycleIncarnationView {
+  lane_id: number;
+  incarnation: string;
 }
 
 export interface NexusLifecycleView {
   version: number;
-  nexus_enabled: boolean;
   lane_count: number;
   lanes: NexusLifecycleLaneView[];
-}
-
-export interface OfflineReadinessBlockerView {
-  code: string;
-  message: string;
-}
-
-export interface OfflineReadinessView {
-  required_bridge_abi_version: 21;
-  cash_handoff_capability: "cash_handoff_v1";
-  max_hops: number;
-  asset_definition_id: string;
-  asset_scale: number | null;
-  evaluated_block_height: number;
-  evaluated_block_hash: string;
-  active_transfer_verifier: Record<string, unknown> | null;
-  active_topup_shield_verifier: Record<string, unknown> | null;
-  active_unshield_verifier: Record<string, unknown> | null;
-  active_recursive_step_eq_verifier: Record<string, unknown> | null;
-  active_recursive_step_ep_verifier: Record<string, unknown> | null;
-  artifact_set: Record<string, unknown> | null;
-  proof_backend_available: boolean;
-  recursive_lineage_supported: boolean;
-  ready: boolean;
-  blockers: OfflineReadinessBlockerView[];
-}
-
-export interface AssetDefinitionConfidentialPolicyView {
-  [key: string]: unknown;
-  mode: string;
-  allow_shield: boolean | null;
-  allow_unshield: boolean | null;
-  vk_transfer: string | null;
-  vk_unshield: string | null;
-  vk_shield: string | null;
-  vk_set_hash: string | null;
-  poseidon_params_id: number | null;
-  pedersen_params_id: number | null;
-}
-
-export interface ConfidentialPolicyTransitionView {
-  transition_id: string;
-  previous_mode: string;
-  new_mode: string;
-  effective_height: number;
-  conversion_window: number | null;
-  window_open_height: number | null;
-}
-
-export interface ConfidentialAssetPolicyView {
-  asset_id: string;
-  block_height: number;
-  current_mode: string;
-  effective_mode: string;
-  allow_shield: boolean | null;
-  allow_unshield: boolean | null;
-  vk_transfer: string | null;
-  vk_unshield: string | null;
-  vk_shield: string | null;
-  vk_set_hash: string | null;
-  poseidon_params_id: number | null;
-  pedersen_params_id: number | null;
-  pending_transition: ConfidentialPolicyTransitionView | null;
-}
-
-export interface AccountAssetListItemView {
-  asset_id: string;
-  quantity: string;
-  asset_alias?: string | null;
-  asset_name?: string | null;
-  asset_definition_id?: string | null;
-}
-
-export interface AccountAssetListResponseView {
-  items: AccountAssetListItemView[];
-  total: number;
-}
-
-export interface GovernanceCouncilMemberView {
-  account_id: string;
-}
-
-export interface GovernanceCouncilCurrentResponseView {
-  epoch: number;
-  members: GovernanceCouncilMemberView[];
-  alternates: GovernanceCouncilMemberView[];
-  candidate_count: number;
-  verified: number;
-  derived_by: "Vrf" | "Fallback";
-}
-
-export interface GovernanceCitizenCountResponseView {
-  total: number | null;
-  endpointAvailable: boolean;
-}
-
-export interface GovernanceUnlockStatsResponseView {
-  height_current: number;
-  expired_locks_now: number;
-  referenda_with_expired: number;
-  last_sweep_height: number;
+  catalog_hash: string;
+  incarnations: NexusLifecycleIncarnationView[];
+  incarnation_root: string;
 }
 
 const toRecord = (value: unknown, label: string): Record<string, unknown> => {
@@ -218,27 +142,6 @@ const assertExactObjectKeys = (
   }
 };
 
-const toExactJsonNonNegativeInteger = (value: unknown, label: string) => {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${label} must be a non-negative JSON integer.`);
-  }
-  return value;
-};
-
-const toPositiveInteger = (value: unknown, label: string) => {
-  if (
-    typeof value !== "number" &&
-    (typeof value !== "string" || !/^(?:0|[1-9]\d*)$/u.test(value))
-  ) {
-    throw new Error(`${label} must be a non-negative integer.`);
-  }
-  const numberValue = typeof value === "number" ? value : Number(value);
-  if (!Number.isSafeInteger(numberValue) || numberValue < 0) {
-    throw new Error(`${label} must be a non-negative integer.`);
-  }
-  return numberValue;
-};
-
 const toCanonicalNonNegativeDecimalString = (
   value: unknown,
   label: string,
@@ -256,27 +159,56 @@ const toCanonicalNonNegativeDecimalString = (
       `${label} must be a canonical non-negative decimal integer.`,
     );
   }
+  const numeric = BigInt(value);
+  if (
+    numeric <= BigInt(Number.MAX_SAFE_INTEGER) ||
+    numeric > 0xffff_ffff_ffff_ffffn
+  ) {
+    throw new Error(
+      `${label} string form is reserved for exact unsafe u64 JSON tokens.`,
+    );
+  }
   return value;
 };
 
-const toNullableInteger = (value: unknown) => {
-  if (value === null || value === undefined || value === "") return null;
-  return toPositiveInteger(value, "numeric field");
-};
-
 const toStringValue = (value: unknown, label: string) => {
-  const out = String(value ?? "").trim();
-  if (!out) {
+  if (typeof value !== "string" || !value.trim()) {
     throw new Error(`${label} must be a non-empty string.`);
   }
-  return out;
+  return value;
 };
 
-const toMetadataRecord = (value: unknown) => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return {};
+const toNullableExactString = (
+  value: unknown,
+  label: string,
+): string | null => {
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    throw new Error(`${label} must be a string or null.`);
   }
-  return value as Record<string, unknown>;
+  return value;
+};
+
+const CANONICAL_HASH_LITERAL_PATTERN = /^hash:[0-9A-F]{64}#[0-9A-F]{4}$/u;
+const toCanonicalHashLiteral = (value: unknown, label: string): string => {
+  const literal = toStringValue(value, label);
+  if (!CANONICAL_HASH_LITERAL_PATTERN.test(literal)) {
+    throw new Error(`${label} must be a canonical hash literal.`);
+  }
+  return literal;
+};
+
+const toStringMetadataRecord = (
+  value: unknown,
+  label: string,
+): Record<string, string> => {
+  const record = toRecord(value, label);
+  for (const [key, entry] of Object.entries(record)) {
+    if (typeof entry !== "string") {
+      throw new Error(`${label}.${key} must be a string.`);
+    }
+  }
+  return record as Record<string, string>;
 };
 
 const toArray = (value: unknown, label: string): unknown[] => {
@@ -284,6 +216,248 @@ const toArray = (value: unknown, label: string): unknown[] => {
     throw new Error(`${label} must be an array.`);
   }
   return value;
+};
+
+const requireExactNonEmptyString = (value: unknown, label: string): string => {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim()) {
+    throw new Error(`${label} must be a non-empty string.`);
+  }
+  return value;
+};
+
+const rethrowNativeBindingError = (error: unknown) => {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "ERR_IROHA_NATIVE_BINDING"
+  ) {
+    throw error;
+  }
+};
+
+const requireExactCanonicalI105Account = (
+  value: unknown,
+  label: string,
+  expectedNetworkPrefix?: number,
+): string => {
+  const literal = requireExactNonEmptyString(value, label);
+  try {
+    decodeI105AccountAddress(
+      literal,
+      expectedNetworkPrefix === undefined
+        ? undefined
+        : { expectDiscriminant: expectedNetworkPrefix },
+    );
+  } catch (error) {
+    rethrowNativeBindingError(error);
+    throw new Error(`${label} must be an exact canonical I105 account.`);
+  }
+  return literal;
+};
+
+const requireExactCanonicalAssetDefinitionId = (
+  value: unknown,
+  label: string,
+): string => {
+  const literal = requireExactNonEmptyString(value, label);
+  try {
+    if (normalizeAssetDefinitionId(literal, label) !== literal) {
+      throw new Error("non-canonical asset definition ID");
+    }
+  } catch {
+    throw new Error(
+      `${label} must be an exact canonical Base58 asset definition ID.`,
+    );
+  }
+  return literal;
+};
+
+const requireExactCanonicalAssetHoldingId = (
+  value: unknown,
+  label: string,
+): string => {
+  const literal = requireExactNonEmptyString(value, label);
+  try {
+    if (normalizeAssetHoldingId(literal, label) !== literal) {
+      throw new Error("non-canonical asset holding ID");
+    }
+    const [assetDefinitionId, accountId, scope] = literal.split("#");
+    requireExactCanonicalAssetDefinitionId(
+      assetDefinitionId,
+      `${label}.assetDefinitionId`,
+    );
+    requireExactCanonicalI105Account(accountId, `${label}.accountId`);
+    if (scope !== undefined) {
+      const match = /^dataspace:(0|[1-9]\d*)$/u.exec(scope);
+      if (!match || BigInt(match[1]) > 0xffff_ffff_ffff_ffffn) {
+        throw new Error("non-canonical dataspace scope");
+      }
+    }
+  } catch (error) {
+    rethrowNativeBindingError(error);
+    throw new Error(
+      `${label} must be an exact canonical internal AssetId literal.`,
+    );
+  }
+  return literal;
+};
+
+const requireExactCanonicalQuantity = (
+  value: unknown,
+  label: string,
+): string => {
+  const literal = requireExactNonEmptyString(value, label);
+  try {
+    if (NumericV1.decodeQuantityJson(literal).toString() !== literal) {
+      throw new Error("non-canonical quantity");
+    }
+  } catch {
+    throw new Error(`${label} must be an exact canonical Quantity.`);
+  }
+  return literal;
+};
+
+const requireExactNonNegativeInteger = (
+  value: unknown,
+  label: string,
+): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative integer number.`);
+  }
+  return value;
+};
+
+const requireExactU32 = (value: unknown, label: string): number => {
+  const normalized = requireExactNonNegativeInteger(value, label);
+  if (normalized > 0xffff_ffff) {
+    throw new Error(`${label} must fit the current u32 contract.`);
+  }
+  return normalized;
+};
+
+const requireExactPositiveU32 = (value: unknown, label: string): number => {
+  const normalized = requireExactU32(value, label);
+  if (normalized === 0) {
+    throw new Error(`${label} must be a positive u32 integer.`);
+  }
+  return normalized;
+};
+
+const requireExactPositiveInteger = (value: unknown, label: string): number => {
+  const normalized = requireExactNonNegativeInteger(value, label);
+  if (normalized === 0) {
+    throw new Error(`${label} must be a positive integer number.`);
+  }
+  return normalized;
+};
+
+const requireExactNullableInteger = (
+  value: unknown,
+  label: string,
+): number | null =>
+  value === null ? null : requireExactNonNegativeInteger(value, label);
+
+const requireExactMetadata = (
+  value: unknown,
+  label: string,
+): Record<string, unknown> => toRecord(value, label);
+
+const requireExactEnum = <T extends string>(
+  value: unknown,
+  label: string,
+  allowed: readonly T[],
+): T => {
+  const literal = requireExactNonEmptyString(value, label);
+  if (!allowed.includes(literal as T)) {
+    throw new Error(`${label} must be one of ${allowed.join(", ")}.`);
+  }
+  return literal as T;
+};
+
+const requireExactNullablePositiveInteger = (
+  value: unknown,
+  label: string,
+): number | null =>
+  value === null ? null : requireExactPositiveInteger(value, label);
+
+const normalizeLifecycleConfidentialCompute = (
+  value: unknown,
+  label: string,
+): NexusLifecycleLaneView["confidential_compute"] => {
+  if (value === null) return null;
+  const record = toRecord(value, label);
+  assertExactObjectKeys(
+    record,
+    ["mechanism", "key_version", "allowed_audiences"],
+    label,
+  );
+  return {
+    mechanism: requireExactEnum(record.mechanism, `${label}.mechanism`, [
+      "encryption",
+      "secret_sharing",
+    ] as const),
+    key_version: requireExactPositiveU32(
+      record.key_version,
+      `${label}.key_version`,
+    ),
+    allowed_audiences: toArray(
+      record.allowed_audiences,
+      `${label}.allowed_audiences`,
+    ).map((entry, index) =>
+      requireExactNonEmptyString(entry, `${label}.allowed_audiences[${index}]`),
+    ),
+  };
+};
+
+const normalizeLifecycleScheduler = (
+  value: unknown,
+  label: string,
+): NexusLifecycleLaneView["scheduler"] => {
+  if (value === null) return null;
+  const record = toRecord(value, label);
+  assertExactObjectKeys(
+    record,
+    ["teu_capacity", "starvation_bound_slots"],
+    label,
+  );
+  return {
+    teu_capacity: requireExactNullablePositiveInteger(
+      record.teu_capacity,
+      `${label}.teu_capacity`,
+    ),
+    starvation_bound_slots: requireExactNullablePositiveInteger(
+      record.starvation_bound_slots,
+      `${label}.starvation_bound_slots`,
+    ),
+  };
+};
+
+const normalizeLifecycleSettlementBuffer = (
+  value: unknown,
+  label: string,
+): NexusLifecycleLaneView["settlement_buffer"] => {
+  if (value === null) return null;
+  const record = toRecord(value, label);
+  assertExactObjectKeys(
+    record,
+    ["account_id", "asset_definition_id", "capacity"],
+    label,
+  );
+  return {
+    account_id: requireExactCanonicalI105Account(
+      record.account_id,
+      `${label}.account_id`,
+    ),
+    asset_definition_id: requireExactCanonicalAssetDefinitionId(
+      record.asset_definition_id,
+      `${label}.asset_definition_id`,
+    ),
+    capacity: requireExactCanonicalQuantity(
+      record.capacity,
+      `${label}.capacity`,
+    ),
+  };
 };
 
 export const normalizeBaseUrl = (url: string) => {
@@ -294,21 +468,9 @@ export const normalizeBaseUrl = (url: string) => {
   return trimmed;
 };
 
-export const stripConfidentialFeeSponsor = (
-  metadata: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined => {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return metadata;
-  }
-  const next = Object.fromEntries(
-    Object.entries(metadata).filter(([key]) => key !== "fee_sponsor"),
-  );
-  return Object.keys(next).length > 0 ? next : undefined;
-};
-
 const BINARY_API_ERROR_CONTENT_TYPES = ["application/x-norito"];
 const BINARY_API_ERROR_DETAIL_KEYWORDS =
-  /\b(account|faucet|invalid|missing|unsupported|expected|forbidden|bad request|internal server error|too many requests|not found|already|failed|failure|timed out|timeout|unavailable|disabled|denied|required|must|rejected|malformed|unknown|ERR_[A-Z0-9_]+)\b/i;
+  /\b(account|invalid|missing|unsupported|expected|forbidden|bad request|internal server error|too many requests|not found|already|failed|failure|timed out|timeout|unavailable|disabled|denied|required|must|rejected|malformed|unknown|ERR_[A-Z0-9_]+)\b/i;
 
 const readResponseHeader = (
   response: Pick<Response, "headers">,
@@ -370,8 +532,6 @@ const extractBinaryApiErrorDetail = (text: string): string => {
 };
 
 const GENERIC_API_ERROR_DETAILS = new Set([
-  "faucet puzzle failed",
-  "faucet request failed",
   "request failed",
   "forbidden",
   "bad request",
@@ -487,30 +647,61 @@ export const formatOnboardingError = (input: {
 export const normalizeExplorerAccountQrPayload = (
   payload: Record<string, unknown>,
 ): ExplorerAccountQrResponse => {
-  const canonicalId = String(payload.canonicalId ?? payload.canonical_id ?? "");
-  const literal = String(payload.literal ?? "");
-  const networkPrefix = Number(
-    payload.networkPrefix ?? payload.network_prefix ?? 0,
+  assertExactObjectKeys(
+    payload,
+    [
+      "canonicalId",
+      "literal",
+      "networkPrefix",
+      "errorCorrection",
+      "modules",
+      "qrVersion",
+      "svg",
+    ],
+    "explorer account QR response",
   );
-  const errorCorrection = String(
-    payload.errorCorrection ?? payload.error_correction ?? "",
+  const networkPrefix = requireExactPositiveInteger(
+    payload.networkPrefix,
+    "explorer account QR networkPrefix",
   );
-  const modules = Number(payload.modules ?? 0);
-  const qrVersion = Number(payload.qrVersion ?? payload.qr_version ?? 0);
-  const svg = String(payload.svg ?? "");
-
-  if (!canonicalId || !literal || !svg) {
-    throw new Error("Explorer QR response was missing required fields.");
+  if (networkPrefix > 0xffff) {
+    throw new Error(
+      "explorer account QR networkPrefix must fit the current u16 contract.",
+    );
+  }
+  const canonicalId = requireExactCanonicalI105Account(
+    payload.canonicalId,
+    "explorer account QR canonicalId",
+    networkPrefix,
+  );
+  const literal = requireExactCanonicalI105Account(
+    payload.literal,
+    "explorer account QR literal",
+    networkPrefix,
+  );
+  if (canonicalId !== literal) {
+    throw new Error(
+      "explorer account QR canonicalId and literal must be identical.",
+    );
+  }
+  if (payload.errorCorrection !== "M") {
+    throw new Error("explorer account QR errorCorrection must be M.");
+  }
+  if (payload.modules !== 192) {
+    throw new Error("explorer account QR modules must be 192.");
   }
 
   return {
     canonicalId,
     literal,
     networkPrefix,
-    errorCorrection,
-    modules,
-    qrVersion,
-    svg,
+    errorCorrection: "M",
+    modules: 192,
+    qrVersion: requireExactPositiveInteger(
+      payload.qrVersion,
+      "explorer account QR qrVersion",
+    ),
+    svg: requireExactNonEmptyString(payload.svg, "explorer account QR svg"),
   };
 };
 
@@ -527,358 +718,175 @@ export const assertExplorerAccountQrMatchesRequestedAccount = (
   return normalized;
 };
 
-export const normalizeAccountAssetListPayload = (
-  payload: unknown,
-): AccountAssetListResponseView => {
-  const record = toRecord(payload, "account asset list response");
-  const items = toArray(record.items, "account asset list response.items").map(
-    (value, index) => {
-      const entry = toRecord(
-        value,
-        `account asset list response.items[${index}]`,
-      );
-      const itemLabel = `account asset list response.items[${index}]`;
-      const unsupportedField = [
-        "assetId",
-        "assetDefinitionId",
-        "asset_definition_id",
-        "accountId",
-        "assetAlias",
-        "assetName",
-      ].find((field) => Object.prototype.hasOwnProperty.call(entry, field));
-      if (unsupportedField) {
-        throw new Error(
-          `${itemLabel}.${unsupportedField} is outside the first-release account asset contract.`,
-        );
-      }
-
-      const readRequiredString = (field: string) => {
-        const fieldValue = entry[field];
-        if (typeof fieldValue !== "string" || !fieldValue.trim()) {
-          throw new Error(`${itemLabel}.${field} must be a non-empty string.`);
-        }
-        return fieldValue.trim();
-      };
-      const readOptionalString = (field: string) => {
-        const fieldValue = entry[field];
-        if (fieldValue === null || fieldValue === undefined) {
-          return "";
-        }
-        if (typeof fieldValue !== "string") {
-          throw new Error(`${itemLabel}.${field} must be a string or null.`);
-        }
-        return fieldValue.trim();
-      };
-
-      const hasLegacyAssetId = Object.prototype.hasOwnProperty.call(
-        entry,
-        "asset_id",
-      );
-      const hasSplitAsset = Object.prototype.hasOwnProperty.call(
-        entry,
-        "asset",
-      );
-      const hasSplitAccountId = Object.prototype.hasOwnProperty.call(
-        entry,
-        "account_id",
-      );
-      if (
-        (hasLegacyAssetId && (hasSplitAsset || hasSplitAccountId)) ||
-        (!hasLegacyAssetId && (!hasSplitAsset || !hasSplitAccountId))
-      ) {
-        throw new Error(
-          `${itemLabel} must use exactly one first-release shape: { asset_id, quantity } or { asset, account_id, quantity }.`,
-        );
-      }
-
-      const assetDefinitionId = hasLegacyAssetId
-        ? ""
-        : readRequiredString("asset");
-      const accountId = hasLegacyAssetId
-        ? ""
-        : readRequiredString("account_id");
-      const assetId = hasLegacyAssetId
-        ? readRequiredString("asset_id")
-        : `${assetDefinitionId}#${accountId}`;
-      const assetAlias = readOptionalString("asset_alias").replace(/^@/, "");
-      const assetName = readOptionalString("asset_name");
-      return {
-        asset_id: assetId,
-        quantity: readRequiredString("quantity"),
-        ...(assetAlias ? { asset_alias: assetAlias } : {}),
-        ...(assetName ? { asset_name: assetName } : {}),
-        ...(assetDefinitionId
-          ? { asset_definition_id: assetDefinitionId }
-          : {}),
-      };
-    },
-  );
-  return {
-    items,
-    total: toPositiveInteger(record.total, "account asset list response.total"),
-  };
-};
-
-const normalizeGovernanceCouncilMember = (
-  value: unknown,
-  label: string,
-): GovernanceCouncilMemberView => {
-  const record = toRecord(value, label);
-  assertExactObjectKeys(record, ["account_id"], label);
-  if (
-    typeof record.account_id !== "string" ||
-    record.account_id.length === 0 ||
-    record.account_id.trim() !== record.account_id
-  ) {
-    throw new Error(`${label}.account_id must be canonical non-empty text.`);
-  }
-  return {
-    account_id: record.account_id,
-  };
-};
-
-const normalizeGovernanceCouncilMembers = (
-  value: unknown,
-  label: string,
-): GovernanceCouncilMemberView[] =>
-  toArray(value, label).map((entry, index) =>
-    normalizeGovernanceCouncilMember(entry, `${label}[${index}]`),
-  );
-
-export const normalizeGovernanceCouncilCurrentPayload = (
-  payload: unknown,
-): GovernanceCouncilCurrentResponseView => {
-  const record = toRecord(payload, "governance council current response");
-  assertExactObjectKeys(
-    record,
-    [
-      "alternates",
-      "candidate_count",
-      "derived_by",
-      "epoch",
-      "members",
-      "verified",
-    ],
-    "governance council current response",
-  );
-  if (record.derived_by !== "Vrf" && record.derived_by !== "Fallback") {
-    throw new Error(
-      "governance council current response.derived_by must be Vrf or Fallback.",
-    );
-  }
-  const members = normalizeGovernanceCouncilMembers(
-    record.members,
-    "governance council current response.members",
-  );
-  const alternates = normalizeGovernanceCouncilMembers(
-    record.alternates,
-    "governance council current response.alternates",
-  );
-  const candidateCount = toExactJsonNonNegativeInteger(
-    record.candidate_count,
-    "governance council current response.candidate_count",
-  );
-  const verified = toExactJsonNonNegativeInteger(
-    record.verified,
-    "governance council current response.verified",
-  );
-  const accounts = [
-    ...members.map(({ account_id }) => account_id),
-    ...alternates.map(({ account_id }) => account_id),
-  ];
-  if (new Set(accounts).size !== accounts.length) {
-    throw new Error(
-      "governance council members and alternates must be unique and disjoint.",
-    );
-  }
-  if (accounts.length > candidateCount || verified > candidateCount) {
-    throw new Error(
-      "governance council seats and verified proofs must not exceed candidate_count.",
-    );
-  }
-  if (
-    (record.derived_by === "Vrf" && verified === 0) ||
-    (record.derived_by === "Fallback" && verified !== 0)
-  ) {
-    throw new Error(
-      "governance council derived_by must agree with the verified proof count.",
-    );
-  }
-  return {
-    epoch: toExactJsonNonNegativeInteger(
-      record.epoch,
-      "governance council current response.epoch",
-    ),
-    members,
-    alternates,
-    candidate_count: candidateCount,
-    verified,
-    derived_by: record.derived_by,
-  };
-};
-
-export const normalizeGovernanceCitizenCountPayload = (
-  payload: unknown,
-  endpointAvailable = true,
-): GovernanceCitizenCountResponseView => {
-  if (!endpointAvailable) {
-    if (payload !== null) {
-      throw new Error(
-        "unavailable governance citizen count must not carry a payload.",
-      );
-    }
-    return {
-      total: null,
-      endpointAvailable: false,
-    };
-  }
-  const record = toRecord(payload, "governance citizen count response");
-  assertExactObjectKeys(record, ["total"], "governance citizen count response");
-  if (
-    typeof record.total !== "string" ||
-    !/^(?:0|[1-9]\d*)$/u.test(record.total)
-  ) {
-    throw new Error(
-      "governance citizen count response.total must be a canonical decimal string.",
-    );
-  }
-  const total = Number(record.total);
-  if (!Number.isSafeInteger(total)) {
-    throw new Error(
-      "governance citizen count response.total exceeds the safe integer range.",
-    );
-  }
-  return {
-    total,
-    endpointAvailable: true,
-  };
-};
-
-export const normalizeGovernanceUnlockStatsPayload = (
-  payload: unknown,
-): GovernanceUnlockStatsResponseView => {
-  const record = toRecord(payload, "governance unlock stats response");
-  assertExactObjectKeys(
-    record,
-    [
-      "expired_locks_now",
-      "height_current",
-      "last_sweep_height",
-      "referenda_with_expired",
-    ],
-    "governance unlock stats response",
-  );
-  return {
-    height_current: toExactJsonNonNegativeInteger(
-      record.height_current,
-      "governance unlock stats response.height_current",
-    ),
-    expired_locks_now: toExactJsonNonNegativeInteger(
-      record.expired_locks_now,
-      "governance unlock stats response.expired_locks_now",
-    ),
-    referenda_with_expired: toExactJsonNonNegativeInteger(
-      record.referenda_with_expired,
-      "governance unlock stats response.referenda_with_expired",
-    ),
-    last_sweep_height: toExactJsonNonNegativeInteger(
-      record.last_sweep_height,
-      "governance unlock stats response.last_sweep_height",
-    ),
-  };
-};
-
 export const normalizePublicLaneValidatorsPayload = (
   payload: Record<string, unknown>,
 ): PublicLaneValidatorsResponseView => {
-  if ("laneId" in payload) {
-    throw new Error("validators.laneId is not part of the current contract.");
-  }
-  const laneId = toPositiveInteger(payload.lane_id, "validators.lane_id");
-  const total = toPositiveInteger(payload.total, "validators.total");
+  assertExactObjectKeys(
+    payload,
+    ["lane_id", "total", "items"],
+    "validators response",
+  );
+  const laneId = requireExactNonNegativeInteger(
+    payload.lane_id,
+    "validators.lane_id",
+  );
+  const total = requireExactNonNegativeInteger(
+    payload.total,
+    "validators.total",
+  );
   const rawItems = toArray(payload.items, "validators.items");
 
   const items: PublicLaneValidatorRecordView[] = rawItems.map(
     (raw, index): PublicLaneValidatorRecordView => {
       const item = toRecord(raw, `validators.items[${index}]`);
-      if (
+      assertExactObjectKeys(
+        item,
         [
-          "laneId",
-          "peerId",
-          "stakeAccount",
-          "totalStake",
-          "selfStake",
-          "activationEpoch",
-          "activationHeight",
-          "lastRewardEpoch",
-        ].some((key) => key in item)
-      ) {
+          "lane_id",
+          "validator",
+          "peer_id",
+          "stake_account",
+          "total_stake",
+          "self_stake",
+          "status",
+          "activation_epoch",
+          "activation_height",
+          "metadata",
+          "last_reward_epoch",
+          "authority_source",
+        ],
+        `validators.items[${index}]`,
+      );
+      const itemLaneId = requireExactNonNegativeInteger(
+        item.lane_id,
+        `validators.items[${index}].lane_id`,
+      );
+      if (itemLaneId !== laneId) {
         throw new Error(
-          `validators.items[${index}] contains fields outside the current contract.`,
+          `validators.items[${index}].lane_id must match validators.lane_id.`,
         );
       }
       const statusRecord = toRecord(
-        item.status ?? {},
+        item.status,
         `validators.items[${index}].status`,
       );
-      if (
-        ["activatesAtEpoch", "releasesAtMs"].some((key) => key in statusRecord)
-      ) {
+      const statusLabel = `validators.items[${index}].status`;
+      const statusType = requireExactNonEmptyString(
+        statusRecord.type,
+        `${statusLabel}.type`,
+      );
+      const status: PublicLaneValidatorStatusView = {
+        type: statusType,
+        activates_at_epoch: null,
+        reason: null,
+        releases_at_ms: null,
+        slash_id: null,
+      };
+      switch (statusType) {
+        case "PendingActivation":
+          assertExactObjectKeys(
+            statusRecord,
+            ["type", "activates_at_epoch"],
+            statusLabel,
+          );
+          status.activates_at_epoch = requireExactNonNegativeInteger(
+            statusRecord.activates_at_epoch,
+            `${statusLabel}.activates_at_epoch`,
+          );
+          break;
+        case "Active":
+        case "Exited":
+          assertExactObjectKeys(statusRecord, ["type"], statusLabel);
+          break;
+        case "Jailed":
+          assertExactObjectKeys(statusRecord, ["type", "reason"], statusLabel);
+          status.reason = requireExactNonEmptyString(
+            statusRecord.reason,
+            `${statusLabel}.reason`,
+          );
+          break;
+        case "Exiting":
+          assertExactObjectKeys(
+            statusRecord,
+            ["type", "releases_at_ms"],
+            statusLabel,
+          );
+          status.releases_at_ms = requireExactNonNegativeInteger(
+            statusRecord.releases_at_ms,
+            `${statusLabel}.releases_at_ms`,
+          );
+          break;
+        case "Slashed":
+          assertExactObjectKeys(
+            statusRecord,
+            ["type", "slash_id"],
+            statusLabel,
+          );
+          status.slash_id = requireExactNonEmptyString(
+            statusRecord.slash_id,
+            `${statusLabel}.slash_id`,
+          );
+          break;
+        default:
+          throw new Error(
+            `${statusLabel}.type is not a current status variant.`,
+          );
+      }
+      const authoritySource = requireExactNonEmptyString(
+        item.authority_source,
+        `validators.items[${index}].authority_source`,
+      );
+      if (authoritySource !== "staking" && authoritySource !== "manifest") {
         throw new Error(
-          `validators.items[${index}].status contains fields outside the current contract.`,
+          `validators.items[${index}].authority_source must be staking or manifest.`,
         );
       }
       return {
-        lane_id: toPositiveInteger(
-          item.lane_id ?? laneId,
-          `validators.items[${index}].lane_id`,
-        ),
-        validator: toStringValue(
+        lane_id: itemLaneId,
+        validator: requireExactCanonicalI105Account(
           item.validator,
           `validators.items[${index}].validator`,
         ),
-        peer_id: toStringValue(
-          item.peer_id ?? "",
+        peer_id: requireExactNonEmptyString(
+          item.peer_id,
           `validators.items[${index}].peer_id`,
         ),
-        stake_account: toStringValue(
+        stake_account: requireExactCanonicalI105Account(
           item.stake_account,
           `validators.items[${index}].stake_account`,
         ),
-        total_stake: toStringValue(
+        total_stake: requireExactCanonicalQuantity(
           item.total_stake,
           `validators.items[${index}].total_stake`,
         ),
-        self_stake: toStringValue(
+        self_stake: requireExactCanonicalQuantity(
           item.self_stake,
           `validators.items[${index}].self_stake`,
         ),
-        status: {
-          type: toStringValue(
-            statusRecord.type,
-            `validators.items[${index}].status.type`,
-          ),
-          activates_at_epoch: toNullableInteger(
-            statusRecord.activates_at_epoch,
-          ),
-          reason:
-            statusRecord.reason === null || statusRecord.reason === undefined
-              ? null
-              : String(statusRecord.reason),
-          releases_at_ms: toNullableInteger(statusRecord.releases_at_ms),
-          slash_id:
-            statusRecord.slash_id === null ||
-            statusRecord.slash_id === undefined
-              ? null
-              : String(statusRecord.slash_id),
-        },
-        activation_epoch: toNullableInteger(item.activation_epoch),
-        activation_height: toNullableInteger(item.activation_height),
-        last_reward_epoch: toNullableInteger(item.last_reward_epoch),
-        metadata: toMetadataRecord(item.metadata),
+        status,
+        activation_epoch: requireExactNullableInteger(
+          item.activation_epoch,
+          `validators.items[${index}].activation_epoch`,
+        ),
+        activation_height: requireExactNullableInteger(
+          item.activation_height,
+          `validators.items[${index}].activation_height`,
+        ),
+        last_reward_epoch: requireExactNullableInteger(
+          item.last_reward_epoch,
+          `validators.items[${index}].last_reward_epoch`,
+        ),
+        authority_source: authoritySource,
+        metadata: requireExactMetadata(
+          item.metadata,
+          `validators.items[${index}].metadata`,
+        ),
       };
     },
   );
+  if (total !== items.length) {
+    throw new Error("validators.total must equal validators.items.length.");
+  }
 
   return {
     lane_id: laneId,
@@ -890,22 +898,43 @@ export const normalizePublicLaneValidatorsPayload = (
 export const normalizePublicLaneStakePayload = (
   payload: Record<string, unknown>,
 ): PublicLaneStakeResponseView => {
-  if ("laneId" in payload) {
-    throw new Error("stake.laneId is not part of the current contract.");
-  }
-  const laneId = toPositiveInteger(payload.lane_id, "stake.lane_id");
-  const total = toPositiveInteger(payload.total, "stake.total");
+  assertExactObjectKeys(
+    payload,
+    ["lane_id", "total", "items"],
+    "stake response",
+  );
+  const laneId = requireExactNonNegativeInteger(
+    payload.lane_id,
+    "stake.lane_id",
+  );
+  const total = requireExactNonNegativeInteger(payload.total, "stake.total");
   const rawItems = toArray(payload.items, "stake.items");
 
   const items: PublicLaneStakeShareView[] = rawItems.map((raw, index) => {
     const item = toRecord(raw, `stake.items[${index}]`);
-    if ("laneId" in item || "pendingUnbonds" in item) {
+    assertExactObjectKeys(
+      item,
+      [
+        "lane_id",
+        "validator",
+        "staker",
+        "bonded",
+        "metadata",
+        "pending_unbonds",
+      ],
+      `stake.items[${index}]`,
+    );
+    const itemLaneId = requireExactNonNegativeInteger(
+      item.lane_id,
+      `stake.items[${index}].lane_id`,
+    );
+    if (itemLaneId !== laneId) {
       throw new Error(
-        `stake.items[${index}] contains fields outside the current contract.`,
+        `stake.items[${index}].lane_id must match stake.lane_id.`,
       );
     }
     const rawUnbonds = toArray(
-      item.pending_unbonds ?? [],
+      item.pending_unbonds,
       `stake.items[${index}].pending_unbonds`,
     );
     const pending_unbonds: PublicLaneUnbondingView[] = rawUnbonds.map(
@@ -914,43 +943,53 @@ export const normalizePublicLaneStakePayload = (
           unbondRaw,
           `stake.items[${index}].pending_unbonds[${unbondIndex}]`,
         );
-        if ("requestId" in unbond || "releaseAtMs" in unbond) {
-          throw new Error(
-            `stake.items[${index}].pending_unbonds[${unbondIndex}] contains fields outside the current contract.`,
-          );
-        }
+        const unbondLabel = `stake.items[${index}].pending_unbonds[${unbondIndex}]`;
+        assertExactObjectKeys(
+          unbond,
+          ["request_id", "amount", "release_at_ms"],
+          unbondLabel,
+        );
         return {
-          request_id: toStringValue(
+          request_id: requireExactNonEmptyString(
             unbond.request_id,
-            `stake.items[${index}].pending_unbonds[${unbondIndex}].request_id`,
+            `${unbondLabel}.request_id`,
           ),
-          amount: toStringValue(
+          amount: requireExactCanonicalQuantity(
             unbond.amount,
-            `stake.items[${index}].pending_unbonds[${unbondIndex}].amount`,
+            `${unbondLabel}.amount`,
           ),
-          release_at_ms: toPositiveInteger(
+          release_at_ms: requireExactNonNegativeInteger(
             unbond.release_at_ms,
-            `stake.items[${index}].pending_unbonds[${unbondIndex}].release_at_ms`,
+            `${unbondLabel}.release_at_ms`,
           ),
         };
       },
     );
 
     return {
-      lane_id: toPositiveInteger(
-        item.lane_id ?? laneId,
-        `stake.items[${index}].lane_id`,
-      ),
-      validator: toStringValue(
+      lane_id: itemLaneId,
+      validator: requireExactCanonicalI105Account(
         item.validator,
         `stake.items[${index}].validator`,
       ),
-      staker: toStringValue(item.staker, `stake.items[${index}].staker`),
-      bonded: toStringValue(item.bonded, `stake.items[${index}].bonded`),
-      metadata: toMetadataRecord(item.metadata),
+      staker: requireExactCanonicalI105Account(
+        item.staker,
+        `stake.items[${index}].staker`,
+      ),
+      bonded: requireExactCanonicalQuantity(
+        item.bonded,
+        `stake.items[${index}].bonded`,
+      ),
+      metadata: requireExactMetadata(
+        item.metadata,
+        `stake.items[${index}].metadata`,
+      ),
       pending_unbonds,
     };
   });
+  if (total !== items.length) {
+    throw new Error("stake.total must equal stake.items.length.");
+  }
 
   return {
     lane_id: laneId,
@@ -962,42 +1001,68 @@ export const normalizePublicLaneStakePayload = (
 export const normalizePublicLaneRewardsPayload = (
   payload: Record<string, unknown>,
 ): PublicLaneRewardsResponseView => {
-  if ("laneId" in payload) {
-    throw new Error("rewards.laneId is not part of the current contract.");
-  }
-  const laneId = toPositiveInteger(payload.lane_id, "rewards.lane_id");
-  const total = toPositiveInteger(payload.total, "rewards.total");
+  assertExactObjectKeys(
+    payload,
+    ["lane_id", "total", "items"],
+    "rewards response",
+  );
+  const laneId = requireExactNonNegativeInteger(
+    payload.lane_id,
+    "rewards.lane_id",
+  );
+  const total = requireExactNonNegativeInteger(payload.total, "rewards.total");
   const rawItems = toArray(payload.items, "rewards.items");
 
   const items: PublicLanePendingRewardView[] = rawItems.map((raw, index) => {
     const item = toRecord(raw, `rewards.items[${index}]`);
-    if (
-      ["laneId", "lastClaimedEpoch", "pendingThroughEpoch"].some(
-        (key) => key in item,
-      )
-    ) {
+    assertExactObjectKeys(
+      item,
+      [
+        "lane_id",
+        "account",
+        "asset",
+        "last_claimed_epoch",
+        "pending_through_epoch",
+        "amount",
+      ],
+      `rewards.items[${index}]`,
+    );
+    const itemLaneId = requireExactNonNegativeInteger(
+      item.lane_id,
+      `rewards.items[${index}].lane_id`,
+    );
+    if (itemLaneId !== laneId) {
       throw new Error(
-        `rewards.items[${index}] contains fields outside the current contract.`,
+        `rewards.items[${index}].lane_id must match rewards.lane_id.`,
       );
     }
     return {
-      lane_id: toPositiveInteger(
-        item.lane_id ?? laneId,
-        `rewards.items[${index}].lane_id`,
+      lane_id: itemLaneId,
+      account: requireExactCanonicalI105Account(
+        item.account,
+        `rewards.items[${index}].account`,
       ),
-      account: toStringValue(item.account, `rewards.items[${index}].account`),
-      asset: toStringValue(item.asset, `rewards.items[${index}].asset`),
-      last_claimed_epoch: toPositiveInteger(
+      asset: requireExactCanonicalAssetHoldingId(
+        item.asset,
+        `rewards.items[${index}].asset`,
+      ),
+      last_claimed_epoch: requireExactNonNegativeInteger(
         item.last_claimed_epoch,
         `rewards.items[${index}].last_claimed_epoch`,
       ),
-      pending_through_epoch: toPositiveInteger(
+      pending_through_epoch: requireExactNonNegativeInteger(
         item.pending_through_epoch,
         `rewards.items[${index}].pending_through_epoch`,
       ),
-      amount: toStringValue(item.amount, `rewards.items[${index}].amount`),
+      amount: requireExactCanonicalQuantity(
+        item.amount,
+        `rewards.items[${index}].amount`,
+      ),
     };
   });
+  if (total !== items.length) {
+    throw new Error("rewards.total must equal rewards.items.length.");
+  }
 
   return {
     lane_id: laneId,
@@ -1009,53 +1074,181 @@ export const normalizePublicLaneRewardsPayload = (
 export const normalizeNexusLifecyclePayload = (
   payload: Record<string, unknown>,
 ): NexusLifecycleView => {
+  assertExactObjectKeys(
+    payload,
+    [
+      "version",
+      "lane_count",
+      "lanes",
+      "catalog_hash",
+      "incarnations",
+      "incarnation_root",
+    ],
+    "nexus lifecycle",
+  );
   const rawLanes = toArray(payload.lanes, "nexus lifecycle.lanes");
   const lanes = rawLanes.map((rawLane, index): NexusLifecycleLaneView => {
     const lane = toRecord(rawLane, `nexus lifecycle.lanes[${index}]`);
+    assertExactObjectKeys(
+      lane,
+      [
+        "id",
+        "shard_id",
+        "dataspace_id",
+        "alias",
+        "description",
+        "visibility",
+        "lane_type",
+        "governance",
+        "settlement",
+        "storage",
+        "proof_scheme",
+        "manifest_policy",
+        "confidential_compute",
+        "scheduler",
+        "settlement_buffer",
+        "metadata",
+      ],
+      `nexus lifecycle.lanes[${index}]`,
+    );
     return {
-      id: toPositiveInteger(lane.id, `nexus lifecycle.lanes[${index}].id`),
+      id: requireExactU32(lane.id, `nexus lifecycle.lanes[${index}].id`),
+      shard_id:
+        lane.shard_id === null
+          ? null
+          : requireExactU32(
+              lane.shard_id,
+              `nexus lifecycle.lanes[${index}].shard_id`,
+            ),
       dataspace_id: toCanonicalNonNegativeDecimalString(
         lane.dataspace_id,
         `nexus lifecycle.lanes[${index}].dataspace_id`,
       ),
       alias: toStringValue(lane.alias, `nexus lifecycle.lanes[${index}].alias`),
-      description: String(lane.description ?? "").trim(),
-      visibility: toStringValue(
+      description: toNullableExactString(
+        lane.description,
+        `nexus lifecycle.lanes[${index}].description`,
+      ),
+      visibility: requireExactEnum(
         lane.visibility,
         `nexus lifecycle.lanes[${index}].visibility`,
+        ["public", "restricted"] as const,
       ),
-      governance:
-        lane.governance === null || lane.governance === undefined
-          ? null
-          : String(lane.governance).trim() || null,
-      storage: toStringValue(
+      lane_type: toNullableExactString(
+        lane.lane_type,
+        `nexus lifecycle.lanes[${index}].lane_type`,
+      ),
+      governance: toNullableExactString(
+        lane.governance,
+        `nexus lifecycle.lanes[${index}].governance`,
+      ),
+      settlement: toNullableExactString(
+        lane.settlement,
+        `nexus lifecycle.lanes[${index}].settlement`,
+      ),
+      storage: requireExactEnum(
         lane.storage,
         `nexus lifecycle.lanes[${index}].storage`,
+        ["full_replica", "commitment_only", "split_replica"] as const,
       ),
-      proof_scheme: toStringValue(
+      proof_scheme: requireExactEnum(
         lane.proof_scheme,
         `nexus lifecycle.lanes[${index}].proof_scheme`,
+        ["merkle_sha256"] as const,
       ),
-      metadata: toMetadataRecord(lane.metadata),
+      manifest_policy: requireExactEnum(
+        lane.manifest_policy,
+        `nexus lifecycle.lanes[${index}].manifest_policy`,
+        ["strict", "audit"] as const,
+      ),
+      confidential_compute: normalizeLifecycleConfidentialCompute(
+        lane.confidential_compute,
+        `nexus lifecycle.lanes[${index}].confidential_compute`,
+      ),
+      scheduler: normalizeLifecycleScheduler(
+        lane.scheduler,
+        `nexus lifecycle.lanes[${index}].scheduler`,
+      ),
+      settlement_buffer: normalizeLifecycleSettlementBuffer(
+        lane.settlement_buffer,
+        `nexus lifecycle.lanes[${index}].settlement_buffer`,
+      ),
+      metadata: toStringMetadataRecord(
+        lane.metadata,
+        `nexus lifecycle.lanes[${index}].metadata`,
+      ),
     };
   });
-  const laneCount = toPositiveInteger(
+  const laneCount = requireExactU32(
     payload.lane_count,
     "nexus lifecycle.lane_count",
   );
-  if (laneCount !== lanes.length) {
+  if (laneCount < 1) {
+    throw new Error("nexus lifecycle.lane_count must be greater than zero.");
+  }
+  if (lanes.length < 1) {
+    throw new Error("nexus lifecycle.lanes must not be empty.");
+  }
+  for (let index = 0; index < lanes.length; index += 1) {
+    const lane = lanes[index];
+    if (lane.id >= laneCount) {
+      throw new Error("nexus lifecycle lane id must be below lane_count.");
+    }
+    if (index > 0 && lanes[index - 1].id >= lane.id) {
+      throw new Error(
+        "nexus lifecycle lanes must be ordered by unique lane id.",
+      );
+    }
+  }
+  const incarnations = toArray(
+    payload.incarnations,
+    "nexus lifecycle.incarnations",
+  ).map((raw, index): NexusLifecycleIncarnationView => {
+    const record = toRecord(raw, `nexus lifecycle.incarnations[${index}]`);
+    assertExactObjectKeys(
+      record,
+      ["lane_id", "incarnation"],
+      `nexus lifecycle.incarnations[${index}]`,
+    );
+    return {
+      lane_id: requireExactU32(
+        record.lane_id,
+        `nexus lifecycle.incarnations[${index}].lane_id`,
+      ),
+      incarnation: toCanonicalHashLiteral(
+        record.incarnation,
+        `nexus lifecycle.incarnations[${index}].incarnation`,
+      ),
+    };
+  });
+  if (
+    incarnations.length !== lanes.length ||
+    incarnations.some((entry, index) => entry.lane_id !== lanes[index].id)
+  ) {
     throw new Error(
-      "nexus lifecycle.lane_count must match nexus lifecycle.lanes.",
+      "nexus lifecycle incarnations must exactly cover the ordered active lanes.",
     );
   }
-  if (typeof payload.nexus_enabled !== "boolean") {
-    throw new Error("nexus lifecycle.nexus_enabled must be a boolean.");
+  const version = requireExactNonNegativeInteger(
+    payload.version,
+    "nexus lifecycle.version",
+  );
+  if (version !== 1) {
+    throw new Error("nexus lifecycle.version must be 1.");
   }
   return {
-    version: toPositiveInteger(payload.version, "nexus lifecycle.version"),
-    nexus_enabled: payload.nexus_enabled,
+    version,
     lane_count: laneCount,
     lanes,
+    catalog_hash: toCanonicalHashLiteral(
+      payload.catalog_hash,
+      "nexus lifecycle.catalog_hash",
+    ),
+    incarnations,
+    incarnation_root: toCanonicalHashLiteral(
+      payload.incarnation_root,
+      "nexus lifecycle.incarnation_root",
+    ),
   };
 };
 
@@ -1089,378 +1282,6 @@ export const parseNexusLifecycleJson = (text: string): NexusLifecycleView => {
     },
   );
   return normalizeNexusLifecyclePayload(toRecord(payload, "nexus lifecycle"));
-};
-
-export const normalizeOfflineReadinessPayload = (
-  payload: Record<string, unknown>,
-  expectedAssetDefinitionId?: string,
-): OfflineReadinessView => {
-  assertExactObjectKeys(
-    payload,
-    [
-      "required_bridge_abi_version",
-      "cash_handoff_capability",
-      "max_hops",
-      "asset_definition_id",
-      "asset_scale",
-      "evaluated_block_height",
-      "evaluated_block_hash",
-      "active_transfer_verifier",
-      "active_topup_shield_verifier",
-      "active_unshield_verifier",
-      "active_recursive_step_eq_verifier",
-      "active_recursive_step_ep_verifier",
-      "artifact_set",
-      "proof_backend_available",
-      "recursive_lineage_supported",
-      "ready",
-      "blockers",
-    ],
-    "offline readiness",
-  );
-  if (payload.required_bridge_abi_version !== 21) {
-    throw new Error(
-      "offline readiness.required_bridge_abi_version must be exactly 21.",
-    );
-  }
-  if (payload.cash_handoff_capability !== "cash_handoff_v1") {
-    throw new Error(
-      'offline readiness.cash_handoff_capability must be exactly "cash_handoff_v1".',
-    );
-  }
-  if (payload.max_hops !== 8) {
-    throw new Error("offline readiness.max_hops must be exactly 8.");
-  }
-  if (typeof payload.asset_definition_id !== "string") {
-    throw new Error("offline readiness.asset_definition_id must be a string.");
-  }
-  const assetDefinitionId = normalizeFirstReleaseAssetDefinitionId(
-    payload.asset_definition_id,
-    "offline readiness.asset_definition_id",
-  );
-  if (assetDefinitionId !== payload.asset_definition_id) {
-    throw new Error(
-      "offline readiness.asset_definition_id must be an exact first-release asset definition literal.",
-    );
-  }
-  const assetScale =
-    payload.asset_scale === null
-      ? null
-      : toExactJsonNonNegativeInteger(
-          payload.asset_scale,
-          "offline readiness.asset_scale",
-        );
-  if (assetScale !== null && assetScale > 0xffff_ffff) {
-    throw new Error("offline readiness.asset_scale must be a uint32 or null.");
-  }
-  const evaluatedBlockHeight = toExactJsonNonNegativeInteger(
-    payload.evaluated_block_height,
-    "offline readiness.evaluated_block_height",
-  );
-  if (
-    typeof payload.evaluated_block_hash !== "string" ||
-    !/^[0-9a-f]{64}$/u.test(payload.evaluated_block_hash)
-  ) {
-    throw new Error(
-      "offline readiness.evaluated_block_hash must be a lowercase 32-byte hash.",
-    );
-  }
-  const nullableRecord = (
-    value: unknown,
-    label: string,
-  ): Record<string, unknown> | null => {
-    if (value === null) return null;
-    return toRecord(value, label);
-  };
-  const rawBlockers = toArray(payload.blockers, "offline readiness.blockers");
-  const blockers = rawBlockers.map(
-    (rawBlocker, index): OfflineReadinessBlockerView => {
-      const blocker = toRecord(
-        rawBlocker,
-        `offline readiness.blockers[${index}]`,
-      );
-      assertExactObjectKeys(
-        blocker,
-        ["code", "message"],
-        `offline readiness.blockers[${index}]`,
-      );
-      if (
-        typeof blocker.code !== "string" ||
-        !/^[a-z0-9][a-z0-9_]{0,63}$/u.test(blocker.code)
-      ) {
-        throw new Error(
-          `offline readiness.blockers[${index}].code is malformed.`,
-        );
-      }
-      if (
-        typeof blocker.message !== "string" ||
-        !blocker.message.trim() ||
-        blocker.message !== blocker.message.trim()
-      ) {
-        throw new Error(
-          `offline readiness.blockers[${index}].message must be a non-empty trimmed string.`,
-        );
-      }
-      return {
-        code: blocker.code,
-        message: blocker.message,
-      };
-    },
-  );
-  if (
-    typeof payload.proof_backend_available !== "boolean" ||
-    typeof payload.recursive_lineage_supported !== "boolean" ||
-    typeof payload.ready !== "boolean"
-  ) {
-    throw new Error(
-      "offline readiness capability fields must be boolean values.",
-    );
-  }
-  const normalized: OfflineReadinessView = {
-    required_bridge_abi_version: payload.required_bridge_abi_version,
-    cash_handoff_capability: payload.cash_handoff_capability,
-    max_hops: 8,
-    asset_definition_id: assetDefinitionId,
-    asset_scale: assetScale,
-    evaluated_block_height: evaluatedBlockHeight,
-    evaluated_block_hash: payload.evaluated_block_hash,
-    active_transfer_verifier: nullableRecord(
-      payload.active_transfer_verifier,
-      "offline readiness.active_transfer_verifier",
-    ),
-    active_topup_shield_verifier: nullableRecord(
-      payload.active_topup_shield_verifier,
-      "offline readiness.active_topup_shield_verifier",
-    ),
-    active_unshield_verifier: nullableRecord(
-      payload.active_unshield_verifier,
-      "offline readiness.active_unshield_verifier",
-    ),
-    active_recursive_step_eq_verifier: nullableRecord(
-      payload.active_recursive_step_eq_verifier,
-      "offline readiness.active_recursive_step_eq_verifier",
-    ),
-    active_recursive_step_ep_verifier: nullableRecord(
-      payload.active_recursive_step_ep_verifier,
-      "offline readiness.active_recursive_step_ep_verifier",
-    ),
-    artifact_set: nullableRecord(
-      payload.artifact_set,
-      "offline readiness.artifact_set",
-    ),
-    proof_backend_available: payload.proof_backend_available,
-    recursive_lineage_supported: payload.recursive_lineage_supported,
-    ready: payload.ready,
-    blockers,
-  };
-  if (
-    expectedAssetDefinitionId !== undefined &&
-    normalized.asset_definition_id !== expectedAssetDefinitionId
-  ) {
-    throw new Error(
-      "offline readiness.asset_definition_id must match the requested asset definition.",
-    );
-  }
-  if (normalized.ready !== (normalized.blockers.length === 0)) {
-    throw new Error(
-      "offline readiness.ready must be true exactly when blockers is empty.",
-    );
-  }
-  if (
-    normalized.ready &&
-    (normalized.asset_scale === null || normalized.asset_scale > 28)
-  ) {
-    throw new Error(
-      "A ready offline response must include a supported asset scale.",
-    );
-  }
-  return normalized;
-};
-
-export const normalizeAssetDefinitionConfidentialPolicy = (
-  assetDefinition: Record<string, unknown>,
-): AssetDefinitionConfidentialPolicyView | null => {
-  if (
-    assetDefinition.confidential_policy === null ||
-    assetDefinition.confidential_policy === undefined
-  ) {
-    return null;
-  }
-  const policy = toRecord(
-    assetDefinition.confidential_policy,
-    "asset definition.confidential_policy",
-  );
-  const nullableBoolean = (value: unknown, label: string): boolean | null => {
-    if (value === null || value === undefined) return null;
-    if (typeof value !== "boolean") {
-      throw new Error(`${label} must be a boolean or null.`);
-    }
-    return value;
-  };
-  const nullableString = (value: unknown): string | null => {
-    if (value === null || value === undefined) return null;
-    return String(value).trim() || null;
-  };
-  return {
-    mode: toStringValue(
-      policy.mode,
-      "asset definition.confidential_policy.mode",
-    ),
-    allow_shield: nullableBoolean(
-      policy.allow_shield,
-      "asset definition.confidential_policy.allow_shield",
-    ),
-    allow_unshield: nullableBoolean(
-      policy.allow_unshield,
-      "asset definition.confidential_policy.allow_unshield",
-    ),
-    vk_transfer: nullableString(policy.vk_transfer),
-    vk_unshield: nullableString(policy.vk_unshield),
-    vk_shield: nullableString(policy.vk_shield),
-    vk_set_hash: nullableString(policy.vk_set_hash),
-    poseidon_params_id: toNullableInteger(policy.poseidon_params_id),
-    pedersen_params_id: toNullableInteger(policy.pedersen_params_id),
-  };
-};
-
-export const normalizeConfidentialAssetPolicyPayload = (
-  payload: Record<string, unknown>,
-): ConfidentialAssetPolicyView => {
-  const legacyFields = [
-    "assetId",
-    "blockHeight",
-    "currentMode",
-    "effectiveMode",
-    "allowShield",
-    "allowUnshield",
-    "vkTransfer",
-    "vkUnshield",
-    "vkShield",
-    "vkSetHash",
-    "poseidonParamsId",
-    "pedersenParamsId",
-    "pendingTransition",
-  ];
-  if (legacyFields.some((field) => field in payload)) {
-    throw new Error(
-      "Confidential asset policy contains fields outside the first-release contract.",
-    );
-  }
-  const asset_id = toStringValue(payload.asset_id, "confidential.asset_id");
-  const block_height = toPositiveInteger(
-    payload.block_height,
-    "confidential.block_height",
-  );
-  const current_mode = toStringValue(
-    payload.current_mode,
-    "confidential.current_mode",
-  );
-  const effective_mode = toStringValue(
-    payload.effective_mode,
-    "confidential.effective_mode",
-  );
-
-  const pendingTransitionRaw = payload.pending_transition;
-  let pending_transition: ConfidentialPolicyTransitionView | null = null;
-  if (pendingTransitionRaw !== null && pendingTransitionRaw !== undefined) {
-    const pending = toRecord(
-      pendingTransitionRaw,
-      "confidential.pending_transition",
-    );
-    const legacyPendingFields = [
-      "transitionId",
-      "previousMode",
-      "newMode",
-      "effectiveHeight",
-      "conversionWindow",
-      "windowOpenHeight",
-    ];
-    if (legacyPendingFields.some((field) => field in pending)) {
-      throw new Error(
-        "Confidential pending transition contains fields outside the first-release contract.",
-      );
-    }
-    pending_transition = {
-      transition_id: toStringValue(
-        pending.transition_id,
-        "confidential.pending_transition.transition_id",
-      ),
-      previous_mode: toStringValue(
-        pending.previous_mode,
-        "confidential.pending_transition.previous_mode",
-      ),
-      new_mode: toStringValue(
-        pending.new_mode,
-        "confidential.pending_transition.new_mode",
-      ),
-      effective_height: toPositiveInteger(
-        pending.effective_height,
-        "confidential.pending_transition.effective_height",
-      ),
-      conversion_window: toNullableInteger(pending.conversion_window),
-      window_open_height: toNullableInteger(pending.window_open_height),
-    };
-  }
-
-  const vkSetHashRaw = payload.vk_set_hash;
-  const vk_set_hash =
-    vkSetHashRaw === undefined ||
-    vkSetHashRaw === null ||
-    String(vkSetHashRaw).trim().length === 0
-      ? null
-      : String(vkSetHashRaw);
-
-  const readNullableBoolean = (
-    value: unknown,
-    label: string,
-  ): boolean | null => {
-    if (value === undefined || value === null) {
-      return null;
-    }
-    if (typeof value === "boolean") {
-      return value;
-    }
-    throw new Error(`${label} must be a boolean or null.`);
-  };
-
-  const readNullableString = (value: unknown) => {
-    const normalized = String(value ?? "").trim();
-    return normalized ? normalized : null;
-  };
-
-  return {
-    asset_id,
-    block_height,
-    current_mode,
-    effective_mode,
-    allow_shield: readNullableBoolean(
-      payload.allow_shield,
-      "confidential.allow_shield",
-    ),
-    allow_unshield: readNullableBoolean(
-      payload.allow_unshield,
-      "confidential.allow_unshield",
-    ),
-    vk_transfer: readNullableString(payload.vk_transfer),
-    vk_unshield: readNullableString(payload.vk_unshield),
-    vk_shield: readNullableString(payload.vk_shield),
-    vk_set_hash,
-    poseidon_params_id: toNullableInteger(payload.poseidon_params_id),
-    pedersen_params_id: toNullableInteger(payload.pedersen_params_id),
-    pending_transition,
-  };
-};
-
-export const readNexusUnbondingDelayMs = (
-  payload: Record<string, unknown>,
-): number => {
-  const root = toRecord(payload, "configuration");
-  const nexus = toRecord(root.nexus ?? {}, "configuration.nexus");
-  const staking = toRecord(nexus.staking ?? {}, "configuration.nexus.staking");
-  return toPositiveInteger(
-    staking.unbonding_delay_ms,
-    "configuration.nexus.staking.unbonding_delay_ms",
-  );
 };
 
 export const sanitizeFetchHeaders = (

@@ -18,7 +18,7 @@
     >
       <header class="vpn-control-header">
         <div>
-          <p class="vpn-kicker">{{ t(connectionStateLabel) }}</p>
+          <p class="vpn-kicker">{{ connectionStateLabel }}</p>
           <h2 id="vpn-heading">{{ t("Connection") }}</h2>
           <p class="helper">{{ availabilityMessage }}</p>
         </div>
@@ -60,7 +60,7 @@
         </div>
         <div class="vpn-state-copy" role="status" aria-live="polite">
           <span class="kv-label">{{ t("Connection state") }}</span>
-          <strong>{{ t(connectionStateLabel) }}</strong>
+          <strong>{{ connectionStateLabel }}</strong>
           <span class="vpn-relay mono">{{ relayLabel }}</span>
         </div>
       </div>
@@ -97,7 +97,7 @@
               :key="exitClass"
               :value="exitClass"
             >
-              {{ t(exitClassLabel(exitClass)) }}
+              {{ exitClassLabel(exitClass) }}
             </option>
           </select>
         </label>
@@ -188,7 +188,7 @@
           </div>
           <div class="vpn-detail">
             <span class="helper">{{ t("Reconcile state") }}</span>
-            <span>{{ status.reconcileState || t("Steady") }}</span>
+            <span>{{ reconcileStateLabel(status.reconcileState) }}</span>
           </div>
           <div class="vpn-detail">
             <span class="helper">{{ t("Tunnel interface") }}</span>
@@ -294,13 +294,16 @@
             <tbody>
               <tr v-for="receipt in receipts" :key="receipt.sessionId">
                 <td class="mono">{{ receipt.sessionId }}</td>
-                <td>{{ t(exitClassLabel(receipt.exitClass)) }}</td>
+                <td>{{ exitClassLabel(receipt.exitClass) }}</td>
                 <td>{{ formatDuration(receipt.durationMs) }}</td>
                 <td>
                   {{ formatBytes(receipt.bytesIn) }} /
                   {{ formatBytes(receipt.bytesOut) }}
                 </td>
-                <td>{{ receipt.status }} · {{ receipt.receiptSource }}</td>
+                <td>
+                  {{ receiptStatusLabel(receipt.status) }} ·
+                  {{ receiptSourceLabel(receipt.receiptSource) }}
+                </td>
               </tr>
             </tbody>
           </table>
@@ -351,7 +354,7 @@ import {
 const session = useSessionStore();
 const endpointStore = useEndpointStore();
 const vpnStore = useVpnStore();
-const { localeStore, t } = useAppI18n();
+const { localeStore, n, t } = useAppI18n();
 
 if (!vpnStore.hydrated) {
   vpnStore.hydrate();
@@ -411,6 +414,10 @@ const actionError = ref("");
 const requestGeneration = ref(0);
 const activeViewContextKey = ref("");
 let refreshTimer: number | null = null;
+let pollCycle = 0;
+let pollingActive = false;
+let viewDisposed = false;
+let statusReadTail: Promise<void> = Promise.resolve();
 
 const selectedExitClass = computed({
   get: () => vpnStore.selectedExitClass,
@@ -438,6 +445,7 @@ const authContext = computed<Partial<VpnAuthContext> | undefined>(() => {
   return {
     toriiUrl: toriiUrl.value,
     chainId: session.connection.chainId,
+    networkId: session.connection.networkId,
     accountId: requestAccountId.value,
     networkPrefix: session.connection.networkPrefix,
   };
@@ -481,7 +489,7 @@ const potentiallyLiveTunnel = computed(
       "connected",
       "disconnecting",
       "reconciling",
-      "remote-delete-pending",
+      "settlement-pending",
     ].includes(status.value.state),
 );
 
@@ -537,7 +545,9 @@ const billingLabel = computed(
 );
 
 const leaseLabel = computed(() =>
-  profile.value ? `${profile.value.leaseSecs}s` : t("Lease pending."),
+  profile.value
+    ? t("{value} sec", { value: n(profile.value.leaseSecs) })
+    : t("Lease pending."),
 );
 
 const routePushes = computed(() =>
@@ -564,8 +574,8 @@ const tunnelAddresses = computed(() =>
     : (profile.value?.tunnelAddresses ?? []),
 );
 
-const mtuLabel = computed(
-  () => `${status.value.mtuBytes || profile.value?.mtuBytes || 0}`,
+const mtuLabel = computed(() =>
+  n(status.value.mtuBytes || profile.value?.mtuBytes || 0),
 );
 
 const systemTunnelInterfaceLabel = computed(
@@ -603,23 +613,24 @@ const systemTunnelStatusLabel = computed(() => {
 });
 
 const connectionStateLabel = computed(() => {
-  switch (status.value.state) {
+  const state: string = status.value.state;
+  switch (state) {
     case "connecting":
-      return "VPN connecting";
+      return t("VPN connecting");
     case "connected":
-      return "VPN connected";
+      return t("VPN connected");
     case "disconnecting":
-      return "VPN disconnecting";
+      return t("VPN disconnecting");
     case "reconciling":
-      return "VPN reconciling";
-    case "remote-delete-pending":
-      return "VPN remote cleanup pending";
+      return t("VPN reconciling");
+    case "settlement-pending":
+      return t("VPN settlement pending");
     case "repair-needed":
-      return "VPN repair required";
+      return t("VPN repair required");
     case "error":
-      return "VPN error";
+      return t("VPN error");
     default:
-      return "VPN idle";
+      return t("VPN idle");
   }
 });
 
@@ -634,32 +645,86 @@ const formatTimestamp = (value: number | null) => {
 };
 
 const formatDuration = (durationMs: number) => {
-  if (!durationMs) {
-    return t("0s");
-  }
   const totalSeconds = Math.max(0, Math.floor(durationMs / 1000));
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   if (minutes > 0) {
-    return `${minutes}m ${seconds}s`;
+    return t("{min} min {sec} sec", {
+      min: n(minutes),
+      sec: n(seconds),
+    });
   }
-  return `${seconds}s`;
+  return t("{value} sec", { value: n(seconds) });
 };
 
 const formatBytes = (value: number) =>
   new Intl.NumberFormat(localeStore.current, {
+    style: "unit",
+    unit: value >= 1024 ? "kilobyte" : "byte",
+    unitDisplay: "short",
     maximumFractionDigits: value >= 1024 ? 1 : 0,
-  }).format(value >= 1024 ? value / 1024 : value) +
-  (value >= 1024 ? " KB" : " B");
+  }).format(value >= 1024 ? value / 1024 : value);
 
 const exitClassLabel = (value: VpnExitClass) => {
   switch (value) {
     case "low-latency":
-      return "Low latency";
+      return t("Low latency");
     case "high-security":
-      return "High security";
+      return t("High security");
     default:
-      return "Standard";
+      return t("Standard");
+  }
+};
+
+const receiptStatusLabel = (status: string) => {
+  switch (status.toLowerCase().replace(/_/g, "-")) {
+    case "active":
+      return t("Active");
+    case "disconnected":
+      return t("Disconnected");
+    case "settlement-pending":
+      return t("Settlement pending");
+    case "settled":
+      return t("Settled");
+    case "expired":
+      return t("Expired");
+    default:
+      return t("Unknown VPN receipt status: {status}", { status });
+  }
+};
+
+const receiptSourceLabel = (source: string) => {
+  switch (source.toLowerCase().replace(/_/g, "-")) {
+    case "torii":
+      return t("Torii");
+    case "relay":
+      return t("Relay");
+    case "wsv":
+      return t("World state view");
+    default:
+      return t("Unknown VPN receipt source: {source}", { source });
+  }
+};
+
+const reconcileStateLabel = (state: string | null) => {
+  switch (state) {
+    case null:
+      return t("Steady");
+    case "remote-active-local-tunnel-down":
+      return t("Remote session active; local tunnel is down");
+    case "controller-repair-required":
+      return t("Controller repair required");
+    case "active-session-context-mismatch":
+      return t("Active session context mismatch");
+    case "local-tunnel-active-without-session":
+    case "local-tunnel-active-without-session-context":
+      return t("Local tunnel active without session context");
+    case "local-tunnel-active-remote-missing":
+      return t("Local tunnel active; remote session missing");
+    case "expired":
+      return t("Expired");
+    default:
+      return t("Unknown VPN reconcile state: {state}", { state });
   }
 };
 
@@ -703,26 +768,130 @@ const preserveLocalStatus = (): VpnStatus => {
   };
 };
 
-const syncStatusOnly = async () => {
-  const generation = requestGeneration.value;
-  try {
-    const nextStatus = await getVpnStatus(authContext.value);
-    if (generation === requestGeneration.value) {
-      status.value = nextStatus;
-      statusReadError.value = "";
-    }
-  } catch (error) {
-    if (generation !== requestGeneration.value) {
+const syncStatusOnly = (
+  generation = requestGeneration.value,
+  context = authContext.value,
+) => {
+  const queuedRead = statusReadTail.then(async () => {
+    if (viewDisposed || generation !== requestGeneration.value) {
       return;
     }
-    statusReadError.value = toUserFacingErrorMessage(
-      error,
-      t("Failed to load local VPN controller state."),
-    );
+    try {
+      const nextStatus = await getVpnStatus(context);
+      if (!viewDisposed && generation === requestGeneration.value) {
+        status.value = nextStatus;
+        statusReadError.value = "";
+      }
+    } catch (error) {
+      if (viewDisposed || generation !== requestGeneration.value) {
+        return;
+      }
+      statusReadError.value = toUserFacingErrorMessage(
+        error,
+        t("Failed to load local VPN controller state."),
+      );
+    }
+  });
+  statusReadTail = queuedRead.catch(() => undefined);
+  return queuedRead;
+};
+
+const statusPollDelay = () => {
+  if (
+    actionPending.value ||
+    [
+      "connecting",
+      "disconnecting",
+      "reconciling",
+      "settlement-pending",
+    ].includes(status.value.state)
+  ) {
+    return 750;
+  }
+  if (
+    status.value.state === "connected" ||
+    status.value.systemTunnelActive ||
+    status.value.remoteSessionActive
+  ) {
+    return 2_500;
+  }
+  if (
+    status.value.state === "error" ||
+    status.value.state === "repair-needed" ||
+    statusReadError.value
+  ) {
+    return 5_000;
+  }
+  return 10_000;
+};
+
+const clearStatusPollTimer = () => {
+  if (refreshTimer != null) {
+    window.clearTimeout(refreshTimer);
+    refreshTimer = null;
   }
 };
 
+const pauseStatusPolling = () => {
+  pollCycle += 1;
+  clearStatusPollTimer();
+};
+
+const scheduleStatusPoll = () => {
+  clearStatusPollTimer();
+  if (!pollingActive || viewDisposed || document.hidden) {
+    return;
+  }
+
+  const cycle = pollCycle;
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = null;
+    void (async () => {
+      await syncStatusOnly();
+      if (
+        cycle === pollCycle &&
+        pollingActive &&
+        !viewDisposed &&
+        !document.hidden
+      ) {
+        scheduleStatusPoll();
+      }
+    })();
+  }, statusPollDelay());
+};
+
+const restartStatusPolling = (immediate = false) => {
+  pollCycle += 1;
+  clearStatusPollTimer();
+  if (!pollingActive || viewDisposed || document.hidden) {
+    return;
+  }
+
+  if (!immediate) {
+    scheduleStatusPoll();
+    return;
+  }
+
+  const cycle = pollCycle;
+  void (async () => {
+    await syncStatusOnly();
+    if (
+      cycle === pollCycle &&
+      pollingActive &&
+      !viewDisposed &&
+      !document.hidden
+    ) {
+      scheduleStatusPoll();
+    }
+  })();
+};
+
+const handleVisibilityChange = () => {
+  restartStatusPolling(!document.hidden);
+};
+
 const refreshAll = async () => {
+  pauseStatusPolling();
   loading.value = true;
   loadError.value = "";
   const generation = ++requestGeneration.value;
@@ -738,20 +907,7 @@ const refreshAll = async () => {
       ])
     : null;
   try {
-    try {
-      const nextStatus = await getVpnStatus(context);
-      if (generation === requestGeneration.value) {
-        status.value = nextStatus;
-        statusReadError.value = "";
-      }
-    } catch (error) {
-      if (generation === requestGeneration.value) {
-        statusReadError.value = toUserFacingErrorMessage(
-          error,
-          t("Failed to load local VPN controller state."),
-        );
-      }
-    }
+    await syncStatusOnly(generation, context);
     if (generation !== requestGeneration.value) {
       return;
     }
@@ -817,6 +973,7 @@ const refreshAll = async () => {
   } finally {
     if (generation === requestGeneration.value) {
       loading.value = false;
+      restartStatusPolling();
     }
   }
 };
@@ -860,15 +1017,16 @@ const handleConnect = async () => {
   if (actionDisabled.value || !activeAccount.value) {
     return;
   }
+  pauseStatusPolling();
   actionPending.value = true;
   actionError.value = "";
   try {
     status.value = await connectVpn({
       toriiUrl: toriiUrl.value,
       chainId: session.connection.chainId,
+      networkId: session.connection.networkId,
       accountId: requestAccountId.value,
       networkPrefix: session.connection.networkPrefix,
-      privateKeyHex: activeAccount.value.privateKeyHex,
       exitClass: selectedExitClass.value,
     });
     await refreshReceiptsOnly();
@@ -884,6 +1042,7 @@ const handleConnect = async () => {
 };
 
 const handleDisconnect = async () => {
+  pauseStatusPolling();
   actionPending.value = true;
   actionError.value = "";
   try {
@@ -892,9 +1051,9 @@ const handleDisconnect = async () => {
         ? await disconnectVpn({
             toriiUrl: toriiUrl.value,
             chainId: session.connection.chainId,
+            networkId: session.connection.networkId,
             accountId: requestAccountId.value,
             networkPrefix: session.connection.networkPrefix,
-            privateKeyHex: activeAccount.value.privateKeyHex,
           })
         : await disconnectVpn();
     await refreshReceiptsOnly();
@@ -910,6 +1069,7 @@ const handleDisconnect = async () => {
 };
 
 const handleRepair = async () => {
+  pauseStatusPolling();
   actionPending.value = true;
   actionError.value = "";
   try {
@@ -934,7 +1094,7 @@ watch(
   () =>
     JSON.stringify([
       toriiUrl.value,
-      session.connection.chainId,
+      session.connection.networkId,
       session.connection.networkPrefix,
       requestAccountId.value,
     ]),
@@ -959,15 +1119,20 @@ watch(
 );
 
 onMounted(() => {
-  refreshTimer = window.setInterval(() => {
-    void syncStatusOnly();
-  }, 1_000);
+  pollingActive = true;
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  if (!loading.value) {
+    restartStatusPolling();
+  }
 });
 
 onBeforeUnmount(() => {
-  if (refreshTimer != null) {
-    window.clearInterval(refreshTimer);
-  }
+  viewDisposed = true;
+  pollingActive = false;
+  pollCycle += 1;
+  requestGeneration.value += 1;
+  clearStatusPollTimer();
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
 </script>
 
@@ -1179,6 +1344,7 @@ onBeforeUnmount(() => {
 }
 
 .vpn-control-footer {
+  flex-direction: column;
   align-items: flex-start;
   justify-content: space-between;
 }
@@ -1192,7 +1358,7 @@ onBeforeUnmount(() => {
   margin: 0;
   color: var(--color-danger);
   font-size: 0.84rem;
-  text-align: end;
+  text-align: start;
 }
 
 .vpn-diagnostics {

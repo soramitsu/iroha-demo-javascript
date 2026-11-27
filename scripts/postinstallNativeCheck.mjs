@@ -1,112 +1,31 @@
-import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 const NATIVE_MODULE_FILENAME = "iroha_js_host.node";
 const CHECKSUM_FILENAME = "iroha_js_host.checksums.json";
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u;
 const GIT_REVISION_PATTERN = /^[0-9a-f]{40}$/u;
 const PE_DOS_HEADER_BYTES = 64;
-const REQUIRED_NATIVE_BUILD_PROVENANCE_VERSION = 3;
+const REQUIRED_NATIVE_BUILD_PROVENANCE_VERSION = 4;
 const REQUIRED_NATIVE_BUILD_EXECUTION_POLICY = "trusted-local-cargo-v1";
 const REQUIRED_NATIVE_EXPORTS = [
-  "accountAddressParseEncoded",
-  "accountAddressRender",
-  "deriveConfidentialReceiveAddressV2",
-  "buildConfidentialTransferProofV2",
-  "buildConfidentialUnshieldProofV2",
-  "buildConfidentialUnshieldProofV3",
-  "buildIvmProvedTransactionPayload",
-  "signQuotedIvmProvedTransactionPayload",
+  "supportedCryptoAlgorithms",
+  "cryptoKeypair",
+  "cryptoPublicKeyFromPrivate",
+  "cryptoSign",
+  "buildTransactionPayload",
+  "signQuotedTransactionPayload",
   "noritoDecodeInstruction",
-  "noritoEncodeInstruction",
-  "inspectSubscriptionTriggerAction",
-  "validationFeePolicyProposalFingerprintV1",
-  "validationFeePayoutLifecycleProposalFingerprintV1",
   "connectNoritoBridgeAbiVersion",
   "securePrivateFileAbiVersion",
   "securePrivateDirectoryEnsure",
   "securePrivateFileRead",
   "securePrivateFileWriteAtomic",
 ];
-const REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 21;
+const REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 33;
 const REQUIRED_SECURE_PRIVATE_FILE_ABI_VERSION = 1;
-const REQUIRED_VALIDATION_FEE_POLICY_FINGERPRINT =
-  "4ec93301681c32cc0d44c55939f6020a0c1a1aaa5ad24ff2723a7561873fbbf7";
-const REQUIRED_VALIDATION_FEE_PAYOUT_FINGERPRINT =
-  "baa786c7b6a595ecea019be7ba98c8be1eba3b141ef1527af11cd121889674b5";
-const REQUIRED_VALIDATION_FEE_PLAIN_RULES_JSON = JSON.stringify({
-  voting_asset_id: "5dHF5UNffENuEg9mhjYwY1jcZ1K5",
-  bond_escrow_account: "sorauﾛ1NrﾑﾛﾔﾎRﾓMNｹEﾔﾙﾗdｶrﾎuﾑﾚcﾔKfﾆyﾓｸjVﾌTﾙﾖｾﾋｷGK5P4K",
-  slash_receiver_account:
-    "sorauﾛ1QEnRヰ7Dﾑzmg1ﾊｻ4ﾈAcckｻsafiｳヱufｴｻｻPﾆｴﾖﾁﾉDR1Y5PX",
-  ballot_amount: "150",
-  ballot_duration_blocks: "3600",
-  citizenship_amount: "10000",
-  max_members: "256",
-  conviction_step_blocks: "100",
-  max_conviction: "6",
-  min_turnout: "1",
-  approval_threshold_numerator: "1",
-  approval_threshold_denominator: "2",
-  eligibility_rule: {
-    rule: "proposal_operator_at_or_before_gate_others_after_gate",
-    value: null,
-  },
-});
-const REQUIRED_VALIDATION_FEE_POLICY_JSON = JSON.stringify({
-  schema_version: 1,
-  chain_id: "validation-fee-js-test",
-  genesis_hash: "12".repeat(32),
-  policy_version: "1",
-  previous_policy_hash: null,
-  ds_asset_id: "7ZepsJTHCVLKsrFFNZGSRGZgvBhv",
-  ds_scale: 2,
-  fee: "0.1",
-  treasury_account_id: "sorauﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
-  charging_mode: {
-    charging_mode: "PER_QUALIFYING_TRANSFER_INSTRUCTION",
-    value: null,
-  },
-  effective_from_height: "121100",
-  expires_after_height: null,
-  exemption_classes: [],
-  treasury_payout_binding: null,
-});
-const REQUIRED_VALIDATION_FEE_PAYOUT_BINDING_JSON = JSON.stringify({
-  contract_address:
-    "irohac1qyqqqqqqqqqqqq95fes93ygegsv5enq9mqsz6x4lv4vp9gg4yxgjw",
-  code_hash: "34".repeat(32),
-  entrypoint: "autonomous_validation_fee_tick",
-  treasury_account_id: "sorauﾛ1PZﾗidｱJJHofｸXNｵｿcﾐﾃgﾀﾔzBYﾜcﾈｦfｶxKfﾁｼ1pG871VMK",
-  sbd_asset_id: "7ZepsJTHCVLKsrFFNZGSRGZgvBhv",
-  xor_asset_id: "5dHF5UNffENuEg9mhjYwY1jcZ1K5",
-  pool_vault_account_id:
-    "sorauﾛ1PTYｷEヱｿsYbe7ｾｵﾆﾐﾓﾕiﾋｵYヱfﾍuGFTmｺiSaHxgﾅｼ3BYUD1",
-  batch_sbd: "10",
-  min_xor_out: "4",
-  max_xor_out: "100",
-  recipients: [
-    {
-      account_id: "sorauﾛ1Q2ﾜﾓ4bｳEDHﾏﾇｿSyFﾘk6bX74ﾙｦRﾙﾄM2GｻSｳｴpPヰｱ6HEY4T",
-      share: "0.25",
-    },
-    {
-      account_id: "sorauﾛ1Pﾑｺg4yﾁJ6ﾙﾀXZﾉSj3iｦﾚSﾖqFﾕdndｴ5ﾈﾓaｾSfﾋ9ｶ1TN5EN",
-      share: "0.25",
-    },
-    {
-      account_id: "sorauﾛ1PDeﾔ2ｾaﾐ6ﾑﾘjﾀgﾚﾄﾌ6ｾyｸC7ﾛppｸJﾐJヱLｺoｳﾚi7SR26GU2",
-      share: "0.25",
-    },
-    {
-      account_id: "sorauﾛ1PaQxﾄﾇRCﾛPﾑﾅLfｹiﾒｶHMﾖ9iPLw4ﾖPｦXKﾚﾁｦヰCv13TKYJL",
-      share: "0.25",
-    },
-  ],
-});
 
 const defaultLoadNativeModule = (nativeModulePath) => {
   const require = createRequire(import.meta.url);
@@ -128,6 +47,44 @@ const hasExactFields = (value, fields) => {
   return (
     actual.length === expected.length &&
     actual.every((field, index) => field === expected[index])
+  );
+};
+
+// Current SDK native.js provenance v4 binds Darwin artifacts to this exact
+// build identity in addition to the reviewed source and signing-independent hash.
+const validMacosBuildIdentity = (identity) => {
+  if (
+    !hasExactFields(identity, [
+      "sdk_root",
+      "sdk_version",
+      "sdk_settings_sha256",
+      "deployment_target",
+      "clang_path",
+      "clang_version",
+      "linker_path",
+      "linker_version",
+    ])
+  ) {
+    return false;
+  }
+  const version = /^\d+(?:\.\d+){1,2}$/u;
+  return (
+    [identity.sdk_root, identity.clang_path, identity.linker_path].every(
+      (value) =>
+        typeof value === "string" &&
+        posix.isAbsolute(value) &&
+        posix.normalize(value) === value,
+    ) &&
+    typeof identity.sdk_version === "string" &&
+    version.test(identity.sdk_version) &&
+    typeof identity.sdk_settings_sha256 === "string" &&
+    SHA256_PATTERN.test(identity.sdk_settings_sha256) &&
+    typeof identity.deployment_target === "string" &&
+    version.test(identity.deployment_target) &&
+    typeof identity.clang_version === "string" &&
+    identity.clang_version.startsWith("Apple clang version ") &&
+    typeof identity.linker_version === "string" &&
+    identity.linker_version.startsWith("@(#)PROGRAM:ld PROJECT:ld-")
   );
 };
 
@@ -193,6 +150,7 @@ const describeReleaseProvenanceFailure = (
     "source_tree_sha256",
   ]);
   if (platformKey.startsWith("darwin-")) {
+    allowedFields.add("macos_build");
     allowedFields.add("mach_o_signing_independent_sha256");
   } else if (platformKey.startsWith("win32-")) {
     allowedFields.add("pe_signing_independent_sha256");
@@ -214,7 +172,10 @@ const describeReleaseProvenanceFailure = (
     "source_tree_sha256",
   ];
   if (platformKey.startsWith("darwin-")) {
-    requiredProvenanceFields.push("mach_o_signing_independent_sha256");
+    requiredProvenanceFields.push(
+      "macos_build",
+      "mach_o_signing_independent_sha256",
+    );
   } else if (platformKey.startsWith("win32-")) {
     requiredProvenanceFields.push(
       "pe_signing_independent_sha256",
@@ -247,6 +208,12 @@ const describeReleaseProvenanceFailure = (
     return `native build execution policy mismatch for ${platformKey}: expected ${REQUIRED_NATIVE_BUILD_EXECUTION_POLICY}, observed ${String(
       checksumEntry.build_execution_policy,
     )}`;
+  }
+  if (
+    platformKey.startsWith("darwin-") &&
+    !validMacosBuildIdentity(checksumEntry.macos_build)
+  ) {
+    return `macOS build identity is malformed for ${platformKey}`;
   }
   if (
     typeof checksumEntry.source_git_revision !== "string" ||
@@ -309,49 +276,6 @@ const listMissingNativeExports = (nativeModule) =>
       typeof nativeModule[exportName] !== "function",
   );
 
-const fingerprintHex = (value) =>
-  Buffer.isBuffer(value) && value.length === 32 ? value.toString("hex") : null;
-
-const describeNativeFingerprintContractFailure = (nativeModule) => {
-  const vectors = [
-    {
-      exportName: "validationFeePolicyProposalFingerprintV1",
-      args: [
-        REQUIRED_VALIDATION_FEE_POLICY_JSON,
-        null,
-        REQUIRED_VALIDATION_FEE_PLAIN_RULES_JSON,
-      ],
-      expected: REQUIRED_VALIDATION_FEE_POLICY_FINGERPRINT,
-    },
-    {
-      exportName: "validationFeePayoutLifecycleProposalFingerprintV1",
-      args: [
-        REQUIRED_VALIDATION_FEE_PAYOUT_BINDING_JSON,
-        REQUIRED_VALIDATION_FEE_PLAIN_RULES_JSON,
-      ],
-      expected: REQUIRED_VALIDATION_FEE_PAYOUT_FINGERPRINT,
-    },
-  ];
-
-  for (const { exportName, args, expected } of vectors) {
-    let result;
-    try {
-      result = nativeModule[exportName](...args);
-    } catch (error) {
-      return `native fingerprint contract probe failed for ${exportName}: ${
-        error instanceof Error ? error.message : String(error)
-      }`;
-    }
-    const observed = fingerprintHex(result);
-    if (observed !== expected) {
-      return `native fingerprint contract mismatch for ${exportName}: expected ${expected}, observed ${
-        observed ?? "non-32-byte Buffer"
-      }`;
-    }
-  }
-  return null;
-};
-
 const describeNativeCompatibilityFailure = (nativeModule) => {
   let observedBridgeAbiVersion;
   try {
@@ -384,7 +308,7 @@ const describeNativeCompatibilityFailure = (nativeModule) => {
       observedSecurePrivateFileAbiVersion,
     )}`;
   }
-  return describeNativeFingerprintContractFailure(nativeModule);
+  return null;
 };
 
 export const resolveNativeBuildRequirement = (
@@ -452,14 +376,20 @@ export const resolveNativeBuildRequirement = (
     };
   }
 
-  let checksumEntries;
-  if (provenanceRequirement === null) {
-    checksumEntries = checksumManifest?.entries ?? checksumManifest;
-  } else {
-    if (
-      !hasExactFields(checksumManifest, ["entries"]) ||
-      !hasExactFields(checksumManifest.entries, [platformKey])
-    ) {
+  if (
+    !hasExactFields(checksumManifest, ["entries"]) ||
+    !isPlainObject(checksumManifest.entries)
+  ) {
+    return {
+      shouldBuild: true,
+      reason: "checksum manifest must use the exact entries wrapper",
+      nativeModulePath,
+      checksumManifestPath,
+    };
+  }
+  const checksumEntries = checksumManifest.entries;
+  if (provenanceRequirement !== null) {
+    if (!hasExactFields(checksumEntries, [platformKey])) {
       return {
         shouldBuild: true,
         reason: `release checksum manifest must contain only entries.${platformKey}`,
@@ -467,7 +397,6 @@ export const resolveNativeBuildRequirement = (
         checksumManifestPath,
       };
     }
-    checksumEntries = checksumManifest.entries;
     const canonicalManifest = `${JSON.stringify(
       { entries: { [platformKey]: checksumEntries[platformKey] } },
       null,

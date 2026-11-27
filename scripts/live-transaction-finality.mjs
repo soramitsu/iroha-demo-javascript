@@ -91,7 +91,6 @@ export const waitForToriiTransactionFinality = async ({
     `/v1/explorer/transactions/${encodeURIComponent(normalizedHash)}`,
     baseUrl,
   );
-  const metricsUrl = new URL("/v1/explorer/metrics", baseUrl);
 
   const evidence = await waitForFinalizedTransaction({
     hashHex: normalizedHash,
@@ -106,7 +105,6 @@ export const waitForToriiTransactionFinality = async ({
           baseUrl,
         ),
       ),
-    getExplorerMetrics: () => read(metricsUrl),
     wait,
     ...(typeof now === "function" ? { now } : {}),
   });

@@ -10,18 +10,6 @@ const HTML_ERROR_MARKUP =
   /<!doctype\s+html\b|<html\b|<head\b|<body\b|<title\b|<h[1-6]\b/i;
 const HTML_ENTITY_PATTERN =
   /&(#x[0-9a-f]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/gi;
-const CHAIN_ID_MISMATCH =
-  /Chain id doesn't correspond to the id of current blockchain:\s*Expected ChainId\("([^"]+)"\),\s*actual ChainId\("([^"]+)"\)/i;
-
-const formatChainIdMismatch = (value: string) => {
-  const match = CHAIN_ID_MISMATCH.exec(value);
-  if (!match) {
-    return "";
-  }
-  const [, expected, actual] = match;
-  return `Torii endpoint chain id mismatch: endpoint expects "${expected}", but the app signed for "${actual}". Open Settings and use Check & Save for this endpoint before sending.`;
-};
-
 const containsControlChars = (value: string) =>
   Array.from(value).some((character) => {
     const code = character.charCodeAt(0);
@@ -122,11 +110,6 @@ export const sanitizeErrorMessage = (value: unknown) => {
   const htmlErrorMessage = extractHtmlErrorMessage(text);
   if (htmlErrorMessage) {
     text = htmlErrorMessage;
-  }
-
-  const chainIdMismatch = formatChainIdMismatch(text);
-  if (chainIdMismatch) {
-    return chainIdMismatch;
   }
 
   const prefixedMatch = ERROR_CODE_PREFIX.exec(text);

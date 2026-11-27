@@ -1,116 +1,197 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { KAIGI_STORAGE_KEY, useKaigiStore } from "@/stores/kaigi";
+import {
+  KAIGI_STORAGE_KEY,
+  KAIGI_STORAGE_SCHEMA,
+  useKaigiStore,
+} from "@/stores/kaigi";
 import { buildEndpointIdentityScope } from "@/utils/endpointScope";
+import { TAIRA_NETWORK_ID } from "@/constants/chains";
+import { NetworkId } from "@iroha/iroha-js";
+
+const vault = vi.hoisted(() => ({
+  available: true,
+  secrets: new Map<
+    string,
+    {
+      inviteSecretBase64Url: string;
+      hostKaigiKeys: {
+        publicKeyBase64Url: string;
+        privateKeyBase64Url: string;
+      };
+    }
+  >(),
+  store: vi.fn(),
+  get: vi.fn(),
+  remove: vi.fn(),
+}));
+
+vi.mock("@/services/iroha", () => ({
+  isSecureVaultAvailable: vi.fn(async () => vault.available),
+  storeKaigiHostSessionSecret: vault.store,
+  getKaigiHostSessionSecret: vault.get,
+  deleteKaigiHostSessionSecret: vault.remove,
+}));
 
 const KAIGI_INVITE_SECRET = "MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u";
+const HOST_PUBLIC_KEY = Buffer.alloc(32, 1).toString("base64url");
+const HOST_PRIVATE_KEY = Buffer.alloc(32, 2).toString("base64url");
 
 const endpointIdentity = {
   toriiUrl: "https://taira.sora.org",
-  observedChainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+  observedNetworkId: TAIRA_NETWORK_ID,
   observedNetworkPrefix: 369,
 };
+
+const hostSession = (overrides: Record<string, unknown> = {}) => ({
+  endpointScope: buildEndpointIdentityScope(endpointIdentity),
+  accountId: "alice@wonderland",
+  callId: "wonderland.universal:kaigi-room",
+  meetingCode: "room",
+  inviteSecretBase64Url: KAIGI_INVITE_SECRET,
+  hostKaigiKeys: {
+    publicKeyBase64Url: HOST_PUBLIC_KEY,
+    privateKeyBase64Url: HOST_PRIVATE_KEY,
+  },
+  createdAtMs: 1_700_000_000_000,
+  scheduledStartMs: 1_700_000_060_000,
+  expiresAtMs: 1_700_086_460_000,
+  title: "Demo Call",
+  live: true,
+  ...overrides,
+});
 
 describe("kaigi store", () => {
   beforeEach(() => {
     localStorage.clear();
     setActivePinia(createPinia());
+    vault.available = true;
+    vault.secrets.clear();
+    vault.store.mockReset();
+    vault.get.mockReset();
+    vault.remove.mockReset();
+    vault.store.mockImplementation(
+      async (input: {
+        secretId: string;
+        material: typeof vault.secrets extends Map<string, infer T> ? T : never;
+      }) => {
+        vault.secrets.set(input.secretId, structuredClone(input.material));
+      },
+    );
+    vault.get.mockImplementation(async ({ secretId }: { secretId: string }) =>
+      structuredClone(vault.secrets.get(secretId) ?? null),
+    );
+    vault.remove.mockImplementation(
+      async ({ secretId }: { secretId: string }) => {
+        vault.secrets.delete(secretId);
+      },
+    );
   });
 
-  it("persists and restores host sessions", () => {
+  it("stores secrets in the OS vault and persists exact non-secret metadata", async () => {
     const store = useKaigiStore();
-    store.hydrate();
-    store.saveHostSession({
-      endpointScope: buildEndpointIdentityScope(endpointIdentity),
-      accountId: "alice@wonderland",
-      callId: "wonderland.universal:kaigi-room",
-      meetingCode: "room",
-      inviteSecretBase64Url: KAIGI_INVITE_SECRET,
-      hostKaigiKeys: {
-        publicKeyBase64Url: "host-public",
-        privateKeyBase64Url: "host-private",
-      },
-      createdAtMs: 1_700_000_000_000,
-      scheduledStartMs: 1_700_000_060_000,
-      expiresAtMs: 1_700_086_460_000,
-      title: "Demo Call",
-      live: true,
-      privacyMode: "private",
-      peerIdentityReveal: "Hidden",
+    await store.hydrate();
+    await store.saveHostSession(hostSession());
+
+    const raw = localStorage.getItem(KAIGI_STORAGE_KEY) ?? "";
+    const persisted = JSON.parse(raw);
+    expect(persisted).toMatchObject({
+      schema: KAIGI_STORAGE_SCHEMA,
+      hostSessions: [
+        {
+          callId: "wonderland.universal:kaigi-room",
+          hostKaigiPublicKeyBase64Url: HOST_PUBLIC_KEY,
+          secretId: expect.stringMatching(/^[0-9a-f]{32}$/),
+        },
+      ],
     });
+    expect(raw).not.toContain(KAIGI_INVITE_SECRET);
+    expect(raw).not.toContain(HOST_PRIVATE_KEY);
+    expect(raw).not.toContain("inviteSecretBase64Url");
+    expect(raw).not.toContain("privateKeyBase64Url");
+    expect(vault.store).toHaveBeenCalledOnce();
 
     setActivePinia(createPinia());
     const restored = useKaigiStore();
-    restored.hydrate();
+    await restored.hydrate();
 
-    expect(localStorage.getItem(KAIGI_STORAGE_KEY)).toContain(
-      "wonderland.universal:kaigi-room",
-    );
     expect(
       restored.findLatestActiveHostSession(
         endpointIdentity,
         "alice@wonderland",
         1_700_000_000_001,
       ),
-    )?.toMatchObject({
+    ).toMatchObject({
       meetingCode: "room",
-      privacyMode: "private",
-      peerIdentityReveal: "Hidden",
-    });
-  });
-
-  it("prunes expired sessions", () => {
-    const store = useKaigiStore();
-    store.hydrate();
-    store.saveHostSession({
-      endpointScope: buildEndpointIdentityScope(endpointIdentity),
-      accountId: "alice@wonderland",
-      callId: "wonderland.universal:kaigi-old",
-      meetingCode: "old",
       inviteSecretBase64Url: KAIGI_INVITE_SECRET,
       hostKaigiKeys: {
-        publicKeyBase64Url: "host-public",
-        privateKeyBase64Url: "host-private",
+        publicKeyBase64Url: HOST_PUBLIC_KEY,
+        privateKeyBase64Url: HOST_PRIVATE_KEY,
       },
-      createdAtMs: 10,
-      scheduledStartMs: 20,
-      expiresAtMs: 30,
       live: true,
-      privacyMode: "private",
-      peerIdentityReveal: "Hidden",
     });
+    expect(restored.hostSessions[0]).not.toHaveProperty(
+      "inviteSecretBase64Url",
+    );
+    expect(restored.hostSessions[0]).not.toHaveProperty("hostKaigiKeys");
+  });
 
-    store.pruneExpired(31);
+  it("keeps secrets memory-only when OS-backed storage is unavailable", async () => {
+    vault.available = false;
+    const store = useKaigiStore();
+    await store.saveHostSession(hostSession());
+
+    expect(
+      store.findLatestActiveHostSession(
+        endpointIdentity,
+        "alice@wonderland",
+        1_700_000_000_001,
+      )?.inviteSecretBase64Url,
+    ).toBe(KAIGI_INVITE_SECRET);
+    expect(vault.store).not.toHaveBeenCalled();
+
+    setActivePinia(createPinia());
+    const restored = useKaigiStore();
+    await restored.hydrate();
+    expect(restored.hostSessions).toHaveLength(1);
+    expect(
+      restored.findLatestActiveHostSession(
+        endpointIdentity,
+        "alice@wonderland",
+        1_700_000_000_001,
+      ),
+    ).toBeNull();
+  });
+
+  it("prunes expired metadata and deletes its vault secret", async () => {
+    const store = useKaigiStore();
+    await store.saveHostSession(
+      hostSession({
+        callId: "wonderland.universal:kaigi-old",
+        meetingCode: "old",
+        createdAtMs: 10,
+        scheduledStartMs: 20,
+        expiresAtMs: 30,
+        title: undefined,
+      }),
+    );
+
+    await store.pruneExpired(31);
 
     expect(store.hostSessions).toEqual([]);
+    expect(vault.remove).toHaveBeenCalledOnce();
   });
 
-  it("isolates endpoint identities", () => {
+  it("isolates endpoint identities", async () => {
     const store = useKaigiStore();
-    store.hydrate();
-    store.saveHostSession({
-      endpointScope: buildEndpointIdentityScope(endpointIdentity),
-      accountId: "alice@wonderland",
-      callId: "wonderland.universal:kaigi-room",
-      meetingCode: "room",
-      inviteSecretBase64Url: KAIGI_INVITE_SECRET,
-      hostKaigiKeys: {
-        publicKeyBase64Url: "host-public",
-        privateKeyBase64Url: "host-private",
-      },
-      createdAtMs: 1_700_000_000_000,
-      scheduledStartMs: 1_700_000_060_000,
-      expiresAtMs: 1_700_086_460_000,
-      live: true,
-      privacyMode: "private",
-      peerIdentityReveal: "Hidden",
-    });
+    await store.saveHostSession(hostSession());
 
     expect(
       store.findLatestActiveHostSession(
         {
           ...endpointIdentity,
-          observedChainId: "archived-chain",
+          observedNetworkId: NetworkId.fromBytes(new Uint8Array(32).fill(9))
+            .literal,
         },
         "alice@wonderland",
         1_700_000_000_001,
@@ -118,14 +199,19 @@ describe("kaigi store", () => {
     ).toBeNull();
   });
 
-  it("deletes obsolete host-session buckets without migrating them", () => {
-    for (const obsoleteKey of ["iroha-demo:kaigi", "iroha-demo:kaigi:v2"]) {
+  it("deletes obsolete host-session buckets without migrating secrets", async () => {
+    for (const obsoleteKey of [
+      "iroha-demo:kaigi",
+      "iroha-demo:kaigi:v2",
+      "iroha-demo:kaigi:host-sessions:v1",
+      "iroha-demo:kaigi:host-sessions:v2",
+    ]) {
       localStorage.setItem(
         obsoleteKey,
         JSON.stringify({
           hostSessions: [
             {
-              callId: "wonderland:legacy",
+              callId: "wonderland.universal:legacy",
               inviteSecretBase64Url: "legacy-secret",
             },
           ],
@@ -134,43 +220,48 @@ describe("kaigi store", () => {
     }
 
     const store = useKaigiStore();
-    store.hydrate();
+    await store.hydrate();
 
     expect(store.hostSessions).toEqual([]);
-    expect(localStorage.getItem("iroha-demo:kaigi")).toBeNull();
-    expect(localStorage.getItem("iroha-demo:kaigi:v2")).toBeNull();
+    for (const obsoleteKey of [
+      "iroha-demo:kaigi",
+      "iroha-demo:kaigi:v2",
+      "iroha-demo:kaigi:host-sessions:v1",
+      "iroha-demo:kaigi:host-sessions:v2",
+    ]) {
+      expect(localStorage.getItem(obsoleteKey)).toBeNull();
+    }
+    expect(vault.store).not.toHaveBeenCalled();
   });
 
-  it("discards persisted sessions with non-canonical invite material", () => {
+  it("rejects current metadata carrying legacy plaintext secret fields", async () => {
     localStorage.setItem(
       KAIGI_STORAGE_KEY,
       JSON.stringify({
-        hydrated: true,
+        schema: KAIGI_STORAGE_SCHEMA,
         hostSessions: [
           {
             endpointScope: buildEndpointIdentityScope(endpointIdentity),
             accountId: "alice@wonderland",
-            callId: "wonderland:kaigi-room",
+            callId: "wonderland.universal:kaigi-room",
             meetingCode: "room",
-            inviteSecretBase64Url: "short",
-            hostKaigiKeys: {
-              publicKeyBase64Url: "host-public",
-              privateKeyBase64Url: "host-private",
-            },
+            secretId: "ab".repeat(16),
+            hostKaigiPublicKeyBase64Url: HOST_PUBLIC_KEY,
+            inviteSecretBase64Url: KAIGI_INVITE_SECRET,
             createdAtMs: 1_700_000_000_000,
             scheduledStartMs: 1_700_000_060_000,
             expiresAtMs: 1_700_086_460_000,
+            title: null,
             live: true,
-            privacyMode: "private",
-            peerIdentityReveal: "Hidden",
           },
         ],
       }),
     );
 
     const store = useKaigiStore();
-    store.hydrate();
+    await store.hydrate();
 
     expect(store.hostSessions).toEqual([]);
+    expect(localStorage.getItem(KAIGI_STORAGE_KEY)).toBeNull();
   });
 });

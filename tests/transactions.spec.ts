@@ -1,15 +1,29 @@
 import { describe, expect, it } from "vitest";
+import {
+  AccountAddress,
+  composeAssetHoldingId,
+  generateKeyPair,
+} from "@iroha/iroha-js";
 import { extractTransferInsight } from "@/utils/transactions";
 
 describe("extractTransferInsight", () => {
+  const aliceAccountId = AccountAddress.fromAccount({
+    publicKey: generateKeyPair({ seed: Buffer.alloc(32, 1) }).publicKey,
+  }).toI105(369);
+  const bobAccountId = AccountAddress.fromAccount({
+    publicKey: generateKeyPair({ seed: Buffer.alloc(32, 2) }).publicKey,
+  }).toI105(369);
   const baseTx = {
     instructions: [
       {
         Transfer: {
           Asset: {
-            source: "norito:abcdef0123456789##alice@wonderland",
+            source: composeAssetHoldingId(
+              "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+              aliceAccountId,
+            ),
             object: "15",
-            destination: "bob@wonderland",
+            destination: bobAccountId,
           },
         },
       },
@@ -17,53 +31,53 @@ describe("extractTransferInsight", () => {
   };
 
   it("identifies outbound transfers", () => {
-    const insight = extractTransferInsight(baseTx, "alice@wonderland");
+    const insight = extractTransferInsight(baseTx, aliceAccountId);
     expect(insight).toEqual({
       direction: "Sent",
       amount: "15",
-      counterparty: "bob@wonderland",
+      counterparty: bobAccountId,
     });
   });
 
   it("identifies inbound transfers", () => {
-    const insight = extractTransferInsight(baseTx, "bob@wonderland");
+    const insight = extractTransferInsight(baseTx, bobAccountId);
     expect(insight).toEqual({
       direction: "Received",
       amount: "15",
-      counterparty: "alice@wonderland",
+      counterparty: aliceAccountId,
     });
   });
 
   it("returns null when no matching instruction exists", () => {
     const insight = extractTransferInsight(
       { instructions: [] },
-      "alice@wonderland",
+      aliceAccountId,
     );
     expect(insight).toBeNull();
   });
 
-  it("uses authority fallback for encoded asset ids without source account suffix", () => {
+  it("uses authority for a canonical asset definition without a holding owner", () => {
     const insight = extractTransferInsight(
       {
-        authority: "n42uSender",
+        authority: aliceAccountId,
         instructions: [
           {
             Transfer: {
               Asset: {
-                source: "norito:abc123",
+                source: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
                 object: "5",
-                destination: "n42uReceiver",
+                destination: bobAccountId,
               },
             },
           },
         ],
       },
-      "n42uSender",
+      aliceAccountId,
     );
     expect(insight).toEqual({
       direction: "Sent",
       amount: "5",
-      counterparty: "n42uReceiver",
+      counterparty: bobAccountId,
     });
   });
 });

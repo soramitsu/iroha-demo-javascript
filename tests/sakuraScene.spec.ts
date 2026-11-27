@@ -19,9 +19,11 @@ const createCanvasContext = () => ({
   moveTo: vi.fn(),
   bezierCurveTo: vi.fn(),
   fill: vi.fn(),
+  drawImage: vi.fn(),
   clearRect: vi.fn(),
   setTransform: vi.fn(),
   fillStyle: "",
+  imageSmoothingEnabled: false,
 });
 
 const setViewport = (width: number, height: number, pixelRatio: number) => {
@@ -91,6 +93,7 @@ const petalTranslations = (context: ReturnType<typeof createCanvasContext>) =>
 
 describe("SakuraScene", () => {
   let context: ReturnType<typeof createCanvasContext>;
+  let spriteContext: ReturnType<typeof createCanvasContext>;
   let wrappers: VueWrapper[];
   let hidden = false;
   let nextFrameId = 1;
@@ -114,18 +117,27 @@ describe("SakuraScene", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     context = createCanvasContext();
+    spriteContext = createCanvasContext();
     wrappers = [];
     hidden = false;
     nextFrameId = 1;
     frameCallbacks = new Map();
     setViewport(400, 300, 2);
+    Object.defineProperty(navigator, "hardwareConcurrency", {
+      value: 8,
+      configurable: true,
+    });
 
     Object.defineProperty(document, "hidden", {
       configurable: true,
       get: () => hidden,
     });
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
-      context as unknown as CanvasRenderingContext2D,
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      function (this: HTMLCanvasElement) {
+        return (this.classList.contains("sakura-layer")
+          ? context
+          : spriteContext) as unknown as CanvasRenderingContext2D;
+      },
     );
     requestFrame = vi
       .spyOn(window, "requestAnimationFrame")
@@ -145,8 +157,9 @@ describe("SakuraScene", () => {
   afterEach(() => {
     wrappers.splice(0).forEach((wrapper) => wrapper.unmount());
     localStorage.removeItem("iroha-demo:theme");
-    document.documentElement.style.removeProperty("--parallax-x");
-    document.documentElement.style.removeProperty("--parallax-y");
+    document.documentElement.style.removeProperty("--iroha-parallax-x");
+    document.documentElement.style.removeProperty("--iroha-parallax-y");
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -173,6 +186,13 @@ describe("SakuraScene", () => {
     expect(sakuraSource).toMatch(
       /\.sakura-layer\s*{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*pointer-events:\s*none;[^}]*z-index:\s*0;[^}]*}/s,
     );
+  });
+
+  it("draws the sakura layer every SORA Nexus app shares, not a copy", () => {
+    expect(sakuraSource).toMatch(
+      /import\s*\{\s*SakuraField\s*\}\s*from\s*"@iroha\/connect-widget\/sakura"/u,
+    );
+    expect(sakuraSource).not.toMatch(/bezierCurveTo|requestAnimationFrame/u);
   });
 
   it.each([
@@ -204,62 +224,133 @@ describe("SakuraScene", () => {
     mountScene();
 
     expect(requestFrame).not.toHaveBeenCalled();
-    expect(context.fill).toHaveBeenCalled();
+    expect(context.drawImage).toHaveBeenCalled();
   });
 
   it("repaints the same static composition when reduced-motion colors change", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0.25);
+    useThemeStore().apply({ preference: "dark", effective: "dark" });
     installMotionPreference(true);
     mountScene();
     const originalComposition = petalTranslations(context).slice(-18);
 
     context.translate.mockClear();
-    useThemeStore().setTheme("light");
+    useThemeStore().apply({ preference: "light", effective: "light" });
     await nextTick();
 
     expect(requestFrame).not.toHaveBeenCalled();
     expect(petalTranslations(context)).toEqual(originalComposition);
-    expect(context.fillStyle).toBe("rgba(247, 166, 198, 0.92)");
+    expect(spriteContext.fillStyle).toBe("rgba(247, 166, 198, 0.92)");
   });
 
   it.each([
     ["dark", "rgba(252, 181, 212, 0.9)"],
     ["light", "rgba(247, 166, 198, 0.92)"],
   ] as const)("preserves the %s-theme sakura color", (theme, color) => {
-    localStorage.setItem("iroha-demo:theme", theme);
+    useThemeStore().apply({ preference: theme, effective: theme });
     installMotionPreference(true);
 
     mountScene();
 
-    expect(context.fillStyle).toBe(color);
+    expect(spriteContext.fillStyle).toBe(color);
   });
 
-  it("preserves the notched, tapered sakura petal path", () => {
+  it("caches the notched, tapered sakura petal path once", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     installMotionPreference(true);
 
     mountScene();
 
-    expect(context.moveTo.mock.calls.length).toBeGreaterThanOrEqual(18);
-    expect(context.bezierCurveTo).toHaveBeenCalledTimes(
-      context.moveTo.mock.calls.length * 6,
-    );
-    const roundedMove = context.moveTo.mock.calls[0].map((value) =>
+    expect(spriteContext.moveTo).toHaveBeenCalledTimes(1);
+    expect(spriteContext.bezierCurveTo).toHaveBeenCalledTimes(6);
+    expect(context.moveTo).not.toHaveBeenCalled();
+    const roundedMove = spriteContext.moveTo.mock.calls[0].map((value) =>
       Number(value.toFixed(4)),
     );
-    const roundedCurves = context.bezierCurveTo.mock.calls
+    const roundedCurves = spriteContext.bezierCurveTo.mock.calls
       .slice(0, 6)
       .map((curve) => curve.map((value) => Number(value.toFixed(4))));
 
-    expect(roundedMove).toEqual([0, -6.8096]);
+    expect(roundedMove).toEqual([0, -23.8336]);
     expect(roundedCurves).toEqual([
-      [1.3728, -9.1392, 3.4944, -8.2432, 4.2432, -4.8384],
-      [5.616, -0.1792, 3.8688, 4.1216, 1.3728, 8.512],
-      [0.4992, 9.9456, 0.1872, 10.752, 0, 11.0208],
-      [-0.3744, 10.3936, -0.9984, 9.408, -1.872, 8.064],
-      [-4.6176, 3.0464, -5.928, -0.5376, -4.1184, -5.1968],
-      [-3.4944, -8.2432, -1.248, -9.1392, 0, -6.8096],
+      [4.8048, -31.9872, 12.2304, -28.8512, 14.8512, -16.9344],
+      [19.656, -0.6272, 13.5408, 14.4256, 4.8048, 29.792],
+      [1.7472, 34.8096, 0.6552, 37.632, 0, 38.5728],
+      [-1.3104, 36.3776, -3.4944, 32.928, -6.552, 28.224],
+      [-16.1616, 10.6624, -20.748, -1.8816, -14.4144, -18.1888],
+      [-12.2304, -28.8512, -4.368, -31.9872, 0, -23.8336],
     ]);
+  });
+
+  it("uses an offscreen bitmap texture when the browser supports it", () => {
+    const bitmap = { close: vi.fn() };
+    const offscreenContext = createCanvasContext();
+    const transferToImageBitmap = vi.fn(() => bitmap);
+    class MockOffscreenCanvas {
+      constructor(
+        public readonly width: number,
+        public readonly height: number,
+      ) {}
+
+      getContext() {
+        return offscreenContext;
+      }
+
+      transferToImageBitmap = transferToImageBitmap;
+    }
+    vi.stubGlobal("OffscreenCanvas", MockOffscreenCanvas);
+    installMotionPreference(true);
+
+    const wrapper = mountScene();
+    const canvas = wrapper.get("canvas");
+
+    expect(canvas.attributes("data-renderer")).toBe("offscreen-bitmap");
+    expect(transferToImageBitmap).toHaveBeenCalledTimes(1);
+    expect(context.drawImage.mock.calls[0]?.[0]).toBe(bitmap);
+
+    wrapper.unmount();
+    wrappers = wrappers.filter((candidate) => candidate !== wrapper);
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to a cached canvas when bitmap transfer is blocked", () => {
+    class BlockedOffscreenCanvas {
+      getContext() {
+        return createCanvasContext();
+      }
+
+      transferToImageBitmap() {
+        throw new Error("bitmap transfer blocked");
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", BlockedOffscreenCanvas);
+    installMotionPreference(true);
+
+    const wrapper = mountScene();
+
+    expect(wrapper.get("canvas").attributes("data-renderer")).toBe(
+      "cached-canvas",
+    );
+    expect(context.drawImage).toHaveBeenCalled();
+  });
+
+  it("retains the animation at 30 fps with bounded density on low-power devices", () => {
+    Object.defineProperty(navigator, "hardwareConcurrency", {
+      value: 2,
+      configurable: true,
+    });
+    setViewport(1440, 1000, 2);
+    installMotionPreference(false);
+    mountScene();
+
+    runFrame(1, 1);
+    expect(context.drawImage).toHaveBeenCalledTimes(36);
+    context.drawImage.mockClear();
+
+    runFrame(2, 17);
+    expect(context.drawImage).not.toHaveBeenCalled();
+    runFrame(3, 35);
+    expect(context.drawImage).toHaveBeenCalledTimes(36);
   });
 
   it("sticks petals to the windward edge and releases them when wind calms", () => {
@@ -293,19 +384,19 @@ describe("SakuraScene", () => {
     installMotionPreference(false);
     const wrapper = mountScene();
 
-    context.fill.mockClear();
+    context.drawImage.mockClear();
     runFrame(1, 1000 / 60);
-    expect(context.fill).toHaveBeenCalledTimes(16);
+    expect(context.drawImage).toHaveBeenCalledTimes(16);
 
     setViewport(1440, 1000, 2);
     window.dispatchEvent(new Event("resize"));
-    context.fill.mockClear();
+    context.drawImage.mockClear();
     runFrame(2, 2000 / 60);
 
     const canvas = wrapper.get("canvas").element as HTMLCanvasElement;
     expect(canvas.width).toBe(2880);
     expect(canvas.height).toBe(2000);
-    expect(context.fill).toHaveBeenCalledTimes(55);
+    expect(context.drawImage).toHaveBeenCalledTimes(55);
   });
 
   it("pauses while hidden and resumes with only one animation frame", () => {
@@ -327,18 +418,18 @@ describe("SakuraScene", () => {
   it("responds to live reduced-motion changes and resets cached parallax", () => {
     const motion = installMotionPreference(false);
     mountScene();
-    document.documentElement.style.setProperty("--parallax-x", "0.42");
-    document.documentElement.style.setProperty("--parallax-y", "-0.31");
+    document.documentElement.style.setProperty("--iroha-parallax-x", "0.42");
+    document.documentElement.style.setProperty("--iroha-parallax-y", "-0.31");
 
     motion.set(true);
     expect(cancelFrame).toHaveBeenCalledWith(1);
     expect(
-      document.documentElement.style.getPropertyValue("--parallax-x"),
-    ).toBe("0");
+      document.documentElement.style.getPropertyValue("--iroha-parallax-x"),
+    ).toBe("0.000");
     expect(
-      document.documentElement.style.getPropertyValue("--parallax-y"),
-    ).toBe("0");
-    expect(context.fill).toHaveBeenCalled();
+      document.documentElement.style.getPropertyValue("--iroha-parallax-y"),
+    ).toBe("0.000");
+    expect(context.drawImage).toHaveBeenCalled();
 
     motion.set(false);
     motion.set(false);
@@ -360,10 +451,10 @@ describe("SakuraScene", () => {
     expect(requestFrame).toHaveBeenCalledTimes(2);
     runFrame(2, 10);
     expect(
-      document.documentElement.style.getPropertyValue("--parallax-x"),
+      document.documentElement.style.getPropertyValue("--iroha-parallax-x"),
     ).toBe("0.250");
     expect(
-      document.documentElement.style.getPropertyValue("--parallax-y"),
+      document.documentElement.style.getPropertyValue("--iroha-parallax-y"),
     ).toBe("0.000");
   });
 

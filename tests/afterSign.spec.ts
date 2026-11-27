@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  verifyMacVpnPostSign,
   verifyWindowsNativeAuthenticode,
   type AfterSignRunProcess,
 } from "../scripts/after-sign.mjs";
@@ -14,6 +15,10 @@ const windowsContext = {
 
 const regularFileStats = {
   isFile: () => true,
+  isSymbolicLink: () => false,
+};
+const regularDirectoryStats = {
+  isDirectory: () => true,
   isSymbolicLink: () => false,
 };
 
@@ -124,6 +129,98 @@ describe("Windows native post-sign verification", () => {
         runProcess: () => ({ status: 1 }),
       }),
     ).toThrow("does not have a valid Authenticode signature");
+  });
+});
+
+describe("macOS VPN post-sign verification", () => {
+  const macContext = {
+    electronPlatformName: "darwin",
+    appOutDir: "/release/mac",
+    packager: { appInfo: { productFilename: "SORA Wallet" } },
+  };
+  const signedEntitlements = [
+    "com.apple.developer.system-extension.install",
+    "com.apple.developer.networking.networkextension",
+    "group.org.sora.wallet.demo.vpn",
+    "packet-tunnel-provider",
+  ].join("\n");
+
+  it("does nothing unless this is a signed macOS package", () => {
+    const inspectPath = vi.fn();
+    const runProcess = vi.fn();
+
+    verifyMacVpnPostSign(macContext, {
+      environment: { HAS_MAC_SIGNING: "false" },
+      inspectPath,
+      runProcess,
+    });
+
+    expect(inspectPath).not.toHaveBeenCalled();
+    expect(runProcess).not.toHaveBeenCalled();
+  });
+
+  it("verifies the copied helper and system extension after app signing", () => {
+    const inspectPath = vi.fn<(path: string) => typeof regularDirectoryStats>(
+      () => regularDirectoryStats,
+    );
+    const runProcess = vi.fn<AfterSignRunProcess>((_command, args) => ({
+      status: 0,
+      stdout: args.includes("--entitlements") ? signedEntitlements : "",
+    }));
+
+    verifyMacVpnPostSign(macContext, {
+      environment: { HAS_MAC_SIGNING: "true" },
+      inspectPath,
+      runProcess,
+    });
+
+    const helperPath = join(
+      macContext.appOutDir,
+      "SORA Wallet.app",
+      "Contents",
+      "Helpers",
+      "SoraVpnController.app",
+    );
+    const systemExtensionPath = join(
+      helperPath,
+      "Contents",
+      "Library",
+      "SystemExtensions",
+      "org.sora.wallet.demo.packet-tunnel.systemextension",
+    );
+    expect(inspectPath.mock.calls.map(([path]) => path)).toEqual([
+      helperPath,
+      systemExtensionPath,
+    ]);
+    expect(runProcess).toHaveBeenCalledTimes(4);
+    expect(runProcess.mock.calls[0]?.[1]).toEqual([
+      "--verify",
+      "--deep",
+      "--strict",
+      "--verbose=2",
+      helperPath,
+    ]);
+    expect(runProcess.mock.calls[2]?.[1]).toEqual([
+      "-d",
+      "--entitlements",
+      ":-",
+      helperPath,
+    ]);
+  });
+
+  it("fails when post-sign entitlements were stripped", () => {
+    expect(() =>
+      verifyMacVpnPostSign(macContext, {
+        environment: { HAS_MAC_SIGNING: "true" },
+        inspectPath: () => regularDirectoryStats,
+        runProcess: (_command, args) => ({
+          status: 0,
+          stdout: args.includes("--entitlements")
+            ? "com.apple.developer.networking.networkextension"
+            : "",
+        }),
+      }),
+    ).toThrow("missing post-sign entitlements");
   });
 });
 

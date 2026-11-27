@@ -1,562 +1,180 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import {
-  deploySoraCloudHf,
-  getSoraCloudHfStatus,
-  getSoraCloudStatus,
-  reconcileSoraCloudHfLaunch,
+  getSoraCloudHfLeaseStatus,
+  joinSoraCloudHfLease,
+  leaveSoraCloudHfLease,
+  renewSoraCloudHfLease,
 } from "@/services/iroha";
-import { SORACLOUD_STORAGE_KEY, useSoraCloudStore } from "@/stores/soracloud";
-import type { SoraCloudStatusResponseView } from "@/types/iroha";
-
-type ResolveSoraCloudStatus = (
-  value: SoraCloudStatusResponseView | PromiseLike<SoraCloudStatusResponseView>,
-) => void;
-
-const finalizedBlockProof = (transactionHash: string) => ({
-  status: "finalized" as const,
-  transactionHash,
-  blockHeight: 17,
-  blockHash: "cd".repeat(32),
-  finalizedBlockHeight: 17,
-});
+import {
+  SORACLOUD_STORAGE_KEY,
+  useSoraCloudStore,
+  type SoraCloudHfLeaseJoinInput,
+  type SoraCloudHfLeaseReadInput,
+} from "@/stores/soracloud";
+import type { SoraCloudHfLeaseStatusResponseView } from "@/types/iroha";
 
 vi.mock("@/services/iroha", () => ({
-  getSoraCloudStatus: vi.fn(),
-  deploySoraCloudHf: vi.fn(),
-  getSoraCloudHfStatus: vi.fn(),
-  reconcileSoraCloudHfLaunch: vi.fn(),
+  getSoraCloudHfLeaseStatus: vi.fn(),
+  joinSoraCloudHfLease: vi.fn(),
+  leaveSoraCloudHfLease: vi.fn(),
+  renewSoraCloudHfLease: vi.fn(),
 }));
 
-describe("SoraCloud store", () => {
+const REVISION = "0123456789abcdef0123456789abcdef01234567";
+const readInput = (overrides = {}): SoraCloudHfLeaseReadInput => ({
+  toriiUrl: "https://taira.sora.org",
+  networkId:
+    "hash:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA1#0000",
+  networkPrefix: 369,
+  accountId: "testu4soracloudwallet",
+  repoId: "openai/gpt-oss",
+  revision: REVISION,
+  storageClass: "warm",
+  leaseTermMs: 604_800_000,
+  ...overrides,
+});
+
+const joinInput = (overrides = {}): SoraCloudHfLeaseJoinInput => ({
+  ...readInput(),
+  chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+  serviceName: "gpt_oss_service",
+  apartmentName: null,
+  leaseAssetDefinitionId: "61CtjvNd9T3THAR65GsMVHr82Bjc",
+  baseFee: "1",
+  ...overrides,
+});
+
+const status = (accountId = readInput().accountId) =>
+  ({
+    schema_version: 1,
+    source: {
+      schema_version: 1,
+      source_id:
+        "hash:1111111111111111111111111111111111111111111111111111111111111111#0000",
+      repo_id: "openai/gpt-oss",
+      resolved_revision: REVISION,
+      created_at_ms: 1,
+      updated_at_ms: 1,
+    },
+    pool: null,
+    member: accountId
+      ? {
+          schema_version: 1,
+          pool_id:
+            "hash:2111111111111111111111111111111111111111111111111111111111111111#0000",
+          source_id:
+            "hash:1111111111111111111111111111111111111111111111111111111111111111#0000",
+          account_id: accountId,
+          status: { status: "Active", value: null },
+          joined_at_ms: 1,
+          updated_at_ms: 1,
+          total_paid: "1",
+          total_refunded: "0",
+          last_charge: "1",
+          service_bindings: ["gpt_oss_service"],
+          apartment_bindings: [],
+        }
+      : null,
+    latest_audit_event: null,
+    audit_event_count: 0,
+    storage_base_fee: "0",
+  }) as SoraCloudHfLeaseStatusResponseView;
+
+const submission = {
+  hash: "ab".repeat(32),
+  finality: {
+    status: "finalized" as const,
+    transactionHash: "ab".repeat(32),
+    blockHeight: 42,
+    blockHash: "cd".repeat(32),
+    finalizedBlockHeight: 42,
+  },
+};
+
+describe("SoraCloud lease store", () => {
   beforeEach(() => {
-    vi.mocked(getSoraCloudStatus).mockReset();
-    vi.mocked(deploySoraCloudHf).mockReset();
-    vi.mocked(getSoraCloudHfStatus).mockReset();
-    vi.mocked(reconcileSoraCloudHfLaunch).mockReset();
-    localStorage.clear();
     setActivePinia(createPinia());
+    localStorage.clear();
+    vi.clearAllMocks();
+    vi.mocked(getSoraCloudHfLeaseStatus).mockResolvedValue(status());
+    vi.mocked(joinSoraCloudHfLease).mockResolvedValue(submission);
   });
 
-  it("maps unavailable status without treating it as an empty live list", async () => {
-    vi.mocked(getSoraCloudStatus).mockResolvedValue({
-      available: false,
-      statusCode: 404,
-      message: "This Torii endpoint does not expose the SoraCloud API yet.",
-      schemaVersion: null,
-      serviceCount: 0,
-      auditEventCount: 0,
-      services: [],
-      recentAuditEvents: [],
-      raw: null,
-    });
-
+  it("discards the retired local deployment cache on hydrate", () => {
+    localStorage.setItem(SORACLOUD_STORAGE_KEY, "legacy-deployments");
     const store = useSoraCloudStore();
-    await store.refresh({ toriiUrl: "https://taira.sora.org" });
-
-    expect(store.availability).toBe("unavailable");
-    expect(store.services).toEqual([]);
-    expect(store.error).toContain("does not expose");
-  });
-
-  it("stores only live service records returned by the bridge", async () => {
-    vi.mocked(getSoraCloudStatus).mockResolvedValue({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 1,
-      auditEventCount: 0,
-      services: [
-        {
-          id: "demo",
-          name: "demo",
-          status: "healthy",
-          currentVersion: "v1",
-          revisionCount: 1,
-          configEntryCount: 0,
-          secretEntryCount: 0,
-          routeHost: null,
-          publicUrls: [],
-          rolloutStage: null,
-          rolloutPercent: null,
-          leaseStatus: "Active",
-          leaseExpiresSequence: null,
-          remainingRuntimeBalanceNanos: null,
-          latestSequence: 1,
-          signedBy: null,
-          raw: {},
-        },
-      ],
-      recentAuditEvents: [],
-      raw: {},
-    });
-
-    const store = useSoraCloudStore();
-    await store.refresh({ toriiUrl: "https://taira.sora.org" });
-
-    expect(store.availability).toBe("available");
-    expect(store.services.map((service) => service.name)).toEqual(["demo"]);
-  });
-
-  it("forwards the complete HF status query and stores source-not-found", async () => {
-    vi.mocked(getSoraCloudHfStatus).mockResolvedValue({
-      found: false,
-      statusCode: 404,
-      message: "The requested source was not found.",
-      raw: null,
-    });
-
-    const store = useSoraCloudStore();
-    await store.refreshHfStatus({
-      toriiUrl: "https://taira.sora.org",
-      repoId: "OpenAI/Demo",
-      revision: "main",
-      storageClass: "warm",
-      leaseTermMs: 86_400_000,
-      accountId: "testuAlice",
-    });
-
-    expect(getSoraCloudHfStatus).toHaveBeenCalledWith({
-      toriiUrl: "https://taira.sora.org",
-      repoId: "OpenAI/Demo",
-      revision: "main",
-      storageClass: "warm",
-      leaseTermMs: 86_400_000,
-      accountId: "testuAlice",
-    });
-    expect(store.hfStatus?.found).toBe(false);
-    expect(store.availability).not.toBe("unavailable");
-  });
-
-  it("clears previous endpoint status while a refresh is pending", async () => {
-    vi.mocked(getSoraCloudStatus).mockResolvedValueOnce({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 1,
-      auditEventCount: 0,
-      services: [
-        {
-          id: "demo",
-          name: "demo",
-          status: "healthy",
-          currentVersion: "v1",
-          revisionCount: 1,
-          configEntryCount: 0,
-          secretEntryCount: 0,
-          routeHost: null,
-          publicUrls: [],
-          rolloutStage: null,
-          rolloutPercent: null,
-          leaseStatus: "Active",
-          leaseExpiresSequence: null,
-          remainingRuntimeBalanceNanos: null,
-          latestSequence: 1,
-          signedBy: null,
-          raw: {},
-        },
-      ],
-      recentAuditEvents: [],
-      raw: {},
-    });
-
-    const store = useSoraCloudStore();
-    await store.refresh({ toriiUrl: "https://taira.sora.org" });
-    expect(store.services.map((service) => service.name)).toEqual(["demo"]);
-
-    let resolvePending!: ResolveSoraCloudStatus;
-    vi.mocked(getSoraCloudStatus).mockImplementationOnce(
-      () =>
-        new Promise<SoraCloudStatusResponseView>((resolve) => {
-          resolvePending = resolve;
-        }),
-    );
-
-    const pendingRefresh = store.refresh({
-      toriiUrl: "https://minamoto.sora.org",
-    });
-
-    expect(store.loading).toBe(true);
-    expect(store.availability).toBe("unknown");
-    expect(store.status).toBeNull();
-    expect(store.hfStatus).toBeNull();
-    expect(store.services).toEqual([]);
-    expect(store.lastUpdatedAtMs).toBeNull();
-
-    resolvePending({
-      available: false,
-      statusCode: 404,
-      message: "This Torii endpoint does not expose the SoraCloud API yet.",
-      schemaVersion: null,
-      serviceCount: 0,
-      auditEventCount: 0,
-      services: [],
-      recentAuditEvents: [],
-      raw: null,
-    });
-    await pendingRefresh;
-
-    expect(store.loading).toBe(false);
-    expect(store.availability).toBe("unavailable");
-  });
-
-  it("ignores stale status responses after a newer endpoint refresh starts", async () => {
-    let resolveTaira!: ResolveSoraCloudStatus;
-    let resolveMinamoto!: ResolveSoraCloudStatus;
-    vi.mocked(getSoraCloudStatus).mockImplementation(
-      ({ toriiUrl }) =>
-        new Promise<SoraCloudStatusResponseView>((resolve) => {
-          if (toriiUrl.includes("minamoto")) {
-            resolveMinamoto = resolve;
-          } else {
-            resolveTaira = resolve;
-          }
-        }),
-    );
-
-    const store = useSoraCloudStore();
-    const staleRefresh = store.refresh({ toriiUrl: "https://taira.sora.org" });
-    const activeRefresh = store.refresh({
-      toriiUrl: "https://minamoto.sora.org",
-    });
-
-    resolveMinamoto({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 1,
-      auditEventCount: 0,
-      services: [
-        {
-          id: "minamoto-hf",
-          name: "minamoto-hf",
-          status: "healthy",
-          currentVersion: "v1",
-          revisionCount: 1,
-          configEntryCount: 0,
-          secretEntryCount: 0,
-          routeHost: null,
-          publicUrls: [],
-          rolloutStage: null,
-          rolloutPercent: null,
-          leaseStatus: "Active",
-          leaseExpiresSequence: null,
-          remainingRuntimeBalanceNanos: null,
-          latestSequence: 1,
-          signedBy: null,
-          raw: {},
-        },
-      ],
-      recentAuditEvents: [],
-      raw: {},
-    });
-    await activeRefresh;
-
-    expect(store.loading).toBe(false);
-    expect(store.services.map((service) => service.name)).toEqual([
-      "minamoto-hf",
-    ]);
-
-    resolveTaira({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 1,
-      auditEventCount: 0,
-      services: [
-        {
-          id: "taira-hf",
-          name: "taira-hf",
-          status: "healthy",
-          currentVersion: "v1",
-          revisionCount: 1,
-          configEntryCount: 0,
-          secretEntryCount: 0,
-          routeHost: null,
-          publicUrls: [],
-          rolloutStage: null,
-          rolloutPercent: null,
-          leaseStatus: "Active",
-          leaseExpiresSequence: null,
-          remainingRuntimeBalanceNanos: null,
-          latestSequence: 1,
-          signedBy: null,
-          raw: {},
-        },
-      ],
-      recentAuditEvents: [],
-      raw: {},
-    });
-    await staleRefresh;
-
-    expect(store.services.map((service) => service.name)).toEqual([
-      "minamoto-hf",
-    ]);
-  });
-
-  it("validates launch input and refreshes after success", async () => {
-    vi.mocked(deploySoraCloudHf).mockResolvedValue({
-      ok: true,
-      settlement_status: "confirmed",
-      finality: finalizedBlockProof("ab".repeat(32)),
-      action: "join",
-      service_name: "demo-service",
-      sequence: 10,
-      tx_hash_hex: "ab".repeat(32),
-      storage_base_fee: "0.00001",
-      actual_storage_charge: "0.00001",
-      max_compute_reservation_fee: "0.0000075",
-      actual_compute_charge: "0",
-      raw: {},
-    });
-    vi.mocked(getSoraCloudStatus).mockResolvedValue({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 0,
-      auditEventCount: 0,
-      services: [],
-      recentAuditEvents: [],
-      raw: {},
-    });
-    vi.mocked(getSoraCloudHfStatus).mockResolvedValue({
-      found: true,
-      raw: { state: "deploying" },
-    });
-
-    const store = useSoraCloudStore();
-    await store.launchHf({
-      toriiUrl: "https://taira.sora.org",
-      chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
-      networkPrefix: 369,
-      accountId: "alice@wonderland",
-      repoId: "OpenAI/Demo",
-      modelName: "demo",
-      serviceName: "demo-service",
-      storageClass: "warm",
-      leaseTermMs: 86_400_000,
-      leaseAssetDefinitionId: "4cuvDVPuLBKJyN6dPbRQhmLh68sU",
-      baseFeeNanos: "10000",
-    });
-
-    expect(deploySoraCloudHf).toHaveBeenCalledWith(
-      expect.objectContaining({
-        repoId: "OpenAI/Demo",
-      }),
-    );
-    expect(getSoraCloudStatus).toHaveBeenCalledTimes(1);
-    expect(getSoraCloudHfStatus).toHaveBeenCalledWith({
-      toriiUrl: "https://taira.sora.org",
-      repoId: "OpenAI/Demo",
-      revision: undefined,
-      storageClass: "warm",
-      leaseTermMs: 86_400_000,
-      accountId: "alice@wonderland",
-    });
-    expect(store.launchResult?.service_name).toBe("demo-service");
-    expect(store.hfStatus?.found).toBe(true);
-  });
-
-  it("does not expose a launch success without a confirmed transaction hash", async () => {
-    vi.mocked(deploySoraCloudHf).mockResolvedValue({
-      ok: true,
-      settlement_status: "confirmed",
-      finality: finalizedBlockProof("not-a-canonical-hash"),
-      action: "join",
-      service_name: "demo-service",
-      sequence: 10,
-      tx_hash_hex: "not-a-canonical-hash",
-      storage_base_fee: "0.00001",
-      actual_storage_charge: "0.00001",
-      max_compute_reservation_fee: "0.0000075",
-      actual_compute_charge: "0",
-      raw: {},
-    });
-
-    const store = useSoraCloudStore();
-    await expect(
-      store.launchHf({
-        toriiUrl: "https://taira.sora.org",
-        chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
-        networkPrefix: 369,
-        accountId: "alice@wonderland",
-        repoId: "OpenAI/Demo",
-        modelName: "demo",
-        serviceName: "demo-service",
-        storageClass: "warm",
-        leaseTermMs: 86_400_000,
-        leaseAssetDefinitionId: "4cuvDVPuLBKJyN6dPbRQhmLh68sU",
-        baseFeeNanos: "10000",
-      }),
-    ).rejects.toThrow("canonical transaction hash");
-
-    expect(store.launchResult).toBeNull();
-    expect(store.launchError).toContain("canonical transaction hash");
-    expect(getSoraCloudStatus).not.toHaveBeenCalled();
-  });
-
-  it("keeps live services available when the independent HF status read fails", async () => {
-    vi.mocked(getSoraCloudStatus).mockResolvedValue({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 1,
-      auditEventCount: 0,
-      services: [
-        {
-          id: "live-service",
-          name: "live-service",
-          status: "healthy",
-          currentVersion: "v1",
-          revisionCount: 1,
-          configEntryCount: 0,
-          secretEntryCount: 0,
-          routeHost: null,
-          publicUrls: [],
-          rolloutStage: null,
-          rolloutPercent: null,
-          leaseStatus: "Active",
-          leaseExpiresSequence: null,
-          remainingRuntimeBalanceNanos: null,
-          latestSequence: 1,
-          signedBy: null,
-          raw: {},
-        },
-      ],
-      recentAuditEvents: [],
-      raw: {},
-    });
-    vi.mocked(getSoraCloudHfStatus).mockRejectedValue(
-      new Error("HF source status unavailable"),
-    );
-
-    const store = useSoraCloudStore();
-    await store.refresh({ toriiUrl: "https://taira.sora.org" });
-    await expect(
-      store.refreshHfStatus({
-        toriiUrl: "https://taira.sora.org",
-        repoId: "OpenAI/Demo",
-        storageClass: "warm",
-        leaseTermMs: 86_400_000,
-      }),
-    ).rejects.toThrow("HF source status unavailable");
-
-    expect(store.services.map((service) => service.name)).toEqual([
-      "live-service",
-    ]);
-    expect(store.availability).toBe("available");
-    expect(store.error).toBe("");
-    expect(store.hfStatus).toBeNull();
-    expect(store.hfStatusError).toBe("HF source status unavailable");
-  });
-
-  it("removes stale local SoraCloud cache during hydrate", () => {
-    localStorage.setItem(SORACLOUD_STORAGE_KEY, "stale");
-
-    useSoraCloudStore().hydrate();
-
+    store.hydrate();
+    expect(store.hydrated).toBe(true);
     expect(localStorage.getItem(SORACLOUD_STORAGE_KEY)).toBeNull();
   });
 
-  it("rejects alias settlement assets before launch", async () => {
+  it("loads only the exact authenticated lease selector", async () => {
     const store = useSoraCloudStore();
-
-    await expect(
-      store.launchHf({
-        toriiUrl: "https://taira.sora.org",
-        chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
-        networkPrefix: 369,
-        accountId: "alice@wonderland",
-        repoId: "OpenAI/Demo",
-        modelName: "demo",
-        serviceName: "demo-service",
-        storageClass: "warm",
-        leaseTermMs: 86_400_000,
-        leaseAssetDefinitionId: "xor#universal",
-        baseFeeNanos: "10000",
-      }),
-    ).rejects.toThrow("canonical asset definition ID");
-    expect(deploySoraCloudHf).not.toHaveBeenCalled();
+    const input = readInput();
+    await store.refreshLeaseStatus(input);
+    expect(getSoraCloudHfLeaseStatus).toHaveBeenCalledWith(readInput());
+    expect(store.status?.source.repo_id).toBe("openai/gpt-oss");
+    expect(store.error).toBe("");
   });
 
-  it("blocks duplicate launches until a finalized indexing result reconciles", async () => {
-    const transactionHash = "de".repeat(32);
-    vi.mocked(deploySoraCloudHf).mockResolvedValue({
-      ok: true,
-      settlement_status: "indexing",
-      finality: finalizedBlockProof(transactionHash),
-      action: null,
-      service_name: "demo-service",
-      sequence: null,
-      tx_hash_hex: transactionHash,
-      storage_base_fee: "0.00001",
-      actual_storage_charge: null,
-      max_compute_reservation_fee: "0.0000075",
-      actual_compute_charge: null,
-      reconciliation_message:
-        "The transaction is finalized; settlement is still indexing.",
-      raw: null,
-    });
-    vi.mocked(reconcileSoraCloudHfLaunch).mockResolvedValue({
-      ok: true,
-      settlement_status: "confirmed",
-      finality: finalizedBlockProof(transactionHash),
-      action: "Join",
-      service_name: "demo-service",
-      sequence: 18,
-      tx_hash_hex: transactionHash,
-      storage_base_fee: "0.00001",
-      actual_storage_charge: "0.00001",
-      max_compute_reservation_fee: "0.0000075",
-      actual_compute_charge: "0",
-      raw: {},
-    });
-    vi.mocked(getSoraCloudStatus).mockResolvedValue({
-      available: true,
-      schemaVersion: 1,
-      serviceCount: 0,
-      auditEventCount: 0,
-      services: [],
-      recentAuditEvents: [],
-      raw: {},
-    });
-    vi.mocked(getSoraCloudHfStatus).mockResolvedValue({
-      found: true,
-      raw: {},
-    });
-    const launchInput = {
-      toriiUrl: "https://taira.sora.org",
-      chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
-      networkPrefix: 369,
-      accountId: "alice@wonderland",
-      repoId: "OpenAI/Demo",
-      modelName: "demo",
-      serviceName: "demo-service",
-      storageClass: "warm" as const,
-      leaseTermMs: 86_400_000,
-      leaseAssetDefinitionId: "4cuvDVPuLBKJyN6dPbRQhmLh68sU",
-      baseFeeNanos: "10000",
-    };
-
+  it("drops a stale status response when lease coordinates change", async () => {
+    let resolveFirst!: (value: SoraCloudHfLeaseStatusResponseView) => void;
+    vi.mocked(getSoraCloudHfLeaseStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(status("testu4newwallet"));
     const store = useSoraCloudStore();
-    await store.launchHf(launchInput);
-    expect(store.launchResult?.settlement_status).toBe("indexing");
+    const first = store.refreshLeaseStatus(readInput());
+    const secondInput = readInput({ accountId: "testu4newwallet" });
+    await store.refreshLeaseStatus(secondInput);
+    resolveFirst(status());
+    await first;
+    expect(store.status?.member?.account_id).toBe("testu4newwallet");
+  });
 
-    await expect(store.launchHf(launchInput)).rejects.toThrow(
-      "Reconcile it before submitting another launch",
+  it("joins with both stable chainId and exact NetworkId, then refreshes", async () => {
+    const store = useSoraCloudStore();
+    const input = joinInput();
+    const result = await store.joinLease(input);
+    expect(joinSoraCloudHfLease).toHaveBeenCalledWith(input);
+    expect(getSoraCloudHfLeaseStatus).toHaveBeenCalledWith(readInput());
+    expect(result).toEqual(submission);
+    expect(store.lastMutation).toEqual(submission);
+    expect(store.mutationError).toBe("");
+  });
+
+  it("rejects aliases and mutable revisions before calling the bridge", async () => {
+    const store = useSoraCloudStore();
+    await expect(
+      store.joinLease(
+        joinInput({
+          revision: "main",
+          leaseAssetDefinitionId: "xor#universal",
+        }),
+      ),
+    ).rejects.toThrow(/revision|asset definition/);
+    expect(joinSoraCloudHfLease).not.toHaveBeenCalled();
+  });
+
+  it("keeps leave and renew fail-closed until typed SDK codecs exist", async () => {
+    const store = useSoraCloudStore();
+    await expect(
+      store.leaveLease({
+        ...readInput(),
+        chainId: "fc56984b-2be7-431d-840e-21514d1883f0",
+        serviceName: "gpt_oss_service",
+        apartmentName: null,
+      }),
+    ).rejects.toThrow(/no typed HF lease leave\/renew provenance/);
+    await expect(store.renewLease(joinInput())).rejects.toThrow(
+      /no typed HF lease leave\/renew provenance/,
     );
-    expect(deploySoraCloudHf).toHaveBeenCalledTimes(1);
-
-    await store.reconcileHfLaunch({
-      toriiUrl: launchInput.toriiUrl,
-      chainId: launchInput.chainId,
-      networkPrefix: launchInput.networkPrefix,
-      accountId: launchInput.accountId,
-      transactionHash,
-    });
-
-    expect(reconcileSoraCloudHfLaunch).toHaveBeenCalledWith({
-      toriiUrl: launchInput.toriiUrl,
-      chainId: launchInput.chainId,
-      networkPrefix: launchInput.networkPrefix,
-      accountId: launchInput.accountId,
-      transactionHash,
-    });
-    expect(store.launchResult?.settlement_status).toBe("confirmed");
-    expect(store.reconciling).toBe(false);
+    expect(leaveSoraCloudHfLease).not.toHaveBeenCalled();
+    expect(renewSoraCloudHfLease).not.toHaveBeenCalled();
   });
 });

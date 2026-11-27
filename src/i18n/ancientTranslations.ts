@@ -1,3 +1,9 @@
+import {
+  composeOldAkkadianTranslation,
+  OLD_AKKADIAN_UI,
+  untranslatedOldAkkadianTokens,
+} from "@/i18n/oldAkkadian";
+
 /**
  * Script-native translations for the app's two historical-language locales.
  *
@@ -61,39 +67,7 @@ const EGYPTIAN = {
   workspace: "𓊨𓏏𓉐",
 } as const;
 
-const AKKADIAN = {
-  account: "𒃻𒋃",
-  active: "𒋾𒆷",
-  balance: "𒅆𒀉𒌈",
-  bridge: "𒋾𒌉𒊒",
-  close: "𒋙",
-  copy: "𒊭𒁕𒀸",
-  council: "𒌺",
-  create: "𒁀𒈾𒌝",
-  daily: "𒌓",
-  dark: "𒌚",
-  error: "𒆷 𒆠𒉡𒌝",
-  explore: "𒅆",
-  language: "𒅴",
-  light: "𒌓",
-  network: "𒊏𒅗𒋧",
-  offline: "𒆷 𒊏𒅗𒋧",
-  open: "𒁁",
-  ready: "𒂵𒈪𒀸",
-  receive: "𒈠𒄩𒀸",
-  restore: "𒋫𒀀𒀸",
-  save: "𒈾𒍝𒀸",
-  send: "𒁕𒊏𒌈",
-  services: "𒅋𒄣",
-  settings: "𒊭𒅗𒉡𒌝",
-  share: "𒍪𒀀𒍮",
-  stake: "𒈾𒁕𒉡𒌝",
-  stats: "𒋃",
-  subscriptions: "𒅋𒄣 𒈾𒁕𒉡𒌝",
-  total: "𒈾𒀊𒄩𒀸",
-  wallet: "𒆬𒌓",
-  workspace: "𒂍",
-} as const;
+const AKKADIAN = OLD_AKKADIAN_UI;
 
 export type HistoricalLocale = "egy-Egyp" | "akk-Xsux";
 
@@ -116,26 +90,33 @@ export const HISTORICAL_TECHNICAL_TERMS = [
   "DAI",
   "DNS",
   "DOT",
+  "Drive",
   "Electron",
   "ETH",
   "Groth16",
+  "Google",
   "HTTP",
   "HTTPS",
   "Hugging",
   "Face",
+  "GET",
+  "HF",
   "HHI",
   "HUD",
   "I105",
+  "i105",
   "ICE",
   "ID",
   "Iroha",
   "IrohaConnect",
   "IVM",
   "JSON",
+  "Kagemusha",
   "KSM",
   "Kaigi",
   "Linux",
   "MINAMOTO",
+  "Nakamoto",
   "MTU",
   "macOS",
   "NFT",
@@ -144,15 +125,19 @@ export const HISTORICAL_TECHNICAL_TERMS = [
   "OK",
   "OS",
   "P99",
+  "PLAIN",
   "PoW",
+  "POST",
   "PSWAP",
   "QR",
   "QC",
   "RPC",
   "SCCP",
+  "SBD",
   "SDK",
   "SDP",
   "SHA-256",
+  "SHIELDED",
   "SORA",
   "Solana",
   "Sora",
@@ -160,6 +145,7 @@ export const HISTORICAL_TECHNICAL_TERMS = [
   "STUN",
   "Sumeragi",
   "TAIRA",
+  "Taira",
   "TON",
   "Torii",
   "TRON",
@@ -176,6 +162,12 @@ export const HISTORICAL_TECHNICAL_TERMS = [
   "Windows",
   "XOR",
   "XSTUSD",
+  "V4",
+  "WebAuthn",
+  "http",
+  "https",
+  "m",
+  "x",
   "ZK",
 ] as const;
 
@@ -204,6 +196,7 @@ type HistoricalConcept =
   | "council"
   | "create"
   | "data"
+  | "dark"
   | "device"
   | "error"
   | "explore"
@@ -222,6 +215,7 @@ type HistoricalConcept =
   | "offline"
   | "open"
   | "payment"
+  | "password"
   | "permission"
   | "private"
   | "proof"
@@ -280,6 +274,7 @@ const HISTORICAL_CONCEPTS: Record<
     council: EGYPTIAN.council,
     create: EGYPTIAN.create,
     data: "𓏞𓏛",
+    dark: EGYPTIAN.dark,
     device: "𓌳𓏏𓏛",
     error: EGYPTIAN.error,
     explore: EGYPTIAN.explore,
@@ -298,6 +293,7 @@ const HISTORICAL_CONCEPTS: Record<
     offline: EGYPTIAN.offline,
     open: EGYPTIAN.open,
     payment: EGYPTIAN.money,
+    password: `${EGYPTIAN.private} ${EGYPTIAN.language}`, // Modern calque: secret words.
     permission: EGYPTIAN.council,
     private: EGYPTIAN.private,
     proof: "𓐍𓂋𓏏𓏛",
@@ -347,6 +343,7 @@ const HISTORICAL_CONCEPTS: Record<
     council: AKKADIAN.council,
     create: AKKADIAN.create,
     data: "𒁾",
+    dark: AKKADIAN.dark,
     device: "𒄑",
     error: AKKADIAN.error,
     explore: AKKADIAN.explore,
@@ -365,6 +362,7 @@ const HISTORICAL_CONCEPTS: Record<
     offline: AKKADIAN.offline,
     open: AKKADIAN.open,
     payment: AKKADIAN.wallet,
+    password: `𒁍𒊻𒊒𒌝 ${AKKADIAN.language}`,
     permission: "𒈗",
     private: "𒆗",
     proof: "𒄿𒈾",
@@ -628,7 +626,9 @@ const CONCEPT_ALIASES: Readonly<
   grow: ["grow", "increase", "reward", "yield"],
   health: ["health", "healthy", "life", "status"],
   language: ["language", "speech"],
-  light: ["dark", "light", "mode", "theme"],
+  dark: ["dark"],
+  light: ["light", "mode", "theme"],
+  password: ["password"],
   link: ["invite", "link", "signal", "signaling"],
   meeting: ["call", "conference", "meeting"],
   message: [
@@ -732,6 +732,7 @@ const CONCEPT_ALIASES: Readonly<
   ],
   service: ["deployment", "job", "plan", "service", "work"],
   settings: [
+    "appearance",
     "configure",
     "default",
     "edit",
@@ -906,7 +907,10 @@ export const isHistoricalTechnicalToken = (token: string): boolean => {
   return (
     /^https?:\/\//u.test(token) ||
     /^\/v\d+\//u.test(token) ||
-    /^[a-z]+(?:[A-Z][A-Za-z0-9]*)+$/u.test(token) ||
+    /^[A-Z][A-Z0-9_-]{1,}$/u.test(token) ||
+    /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/u.test(token) ||
+    /^[A-Za-z0-9@._-]+\/[A-Za-z0-9@._/-]+$/u.test(token) ||
+    /^[A-Za-z]+(?:[A-Z][A-Za-z0-9]*)+$/u.test(token) ||
     /^[A-Za-z][A-Za-z0-9]*(?:Id|ID|Url|URL|Hash|Key|Bytes)$/u.test(token) ||
     /^[A-Za-z0-9_-]+\.(?:json|wasm|js|mjs|ts|rs)$/u.test(token) ||
     /^[A-Za-z0-9_.-]+#[A-Za-z0-9_.-]+$/u.test(token) ||
@@ -938,6 +942,10 @@ export const composeHistoricalTranslation = (
   locale: HistoricalLocale,
   english: string,
 ): string => {
+  if (locale === "akk-Xsux") {
+    return composeOldAkkadianTranslation(english, isHistoricalTechnicalToken);
+  }
+
   const vocabulary = HISTORICAL_CONCEPTS[locale];
   const parts: string[] = [];
   const append = (value: string) => {
@@ -968,6 +976,10 @@ export const composeHistoricalTranslation = (
 
   return parts.join(" ") || vocabulary.data;
 };
+
+/** Natural-language tokens that would miss the reviewed Old Akkadian lexicon. */
+export const getUntranslatedOldAkkadianTokens = (english: string): string[] =>
+  untranslatedOldAkkadianTokens(english, isHistoricalTechnicalToken);
 
 /** Materializes every English UI entry so no historical locale can fall back. */
 export const buildHistoricalTranslationTable = (
@@ -1137,151 +1149,48 @@ export const EGYPTIAN_TRANSLATIONS = {
 } satisfies Readonly<Record<string, string>>;
 
 export const OLD_AKKADIAN_TRANSLATIONS = {
-  Navigate: AKKADIAN.open,
-  Daily: AKKADIAN.daily,
-  Grow: AKKADIAN.stake,
-  Services: AKKADIAN.services,
-  Settings: AKKADIAN.settings,
-  "Endpoint and app preferences": AKKADIAN.settings,
-  Advanced: AKKADIAN.settings,
-  "Advanced settings": AKKADIAN.settings,
-  "Network and developer settings": `${AKKADIAN.network} ${AKKADIAN.settings}`,
-  "Saved Wallets": `${AKKADIAN.save} ${AKKADIAN.wallet}`,
-  "Create, restore, or switch wallets": `${AKKADIAN.create} · ${AKKADIAN.restore} · ${AKKADIAN.network} ${AKKADIAN.wallet}`,
   Wallet: AKKADIAN.wallet,
   "Iroha Wallet": `Iroha ${AKKADIAN.wallet}`,
-  "Open wallet": `${AKKADIAN.open} ${AKKADIAN.wallet}`,
-  "Balance, funding, and activity": `${AKKADIAN.balance} · ${AKKADIAN.wallet} · ${AKKADIAN.active}`,
   Send: AKKADIAN.send,
-  "Pay with a QR or account": `${AKKADIAN.send} · QR · ${AKKADIAN.account}`,
   Receive: AKKADIAN.receive,
-  "Show a payment QR": `${AKKADIAN.receive} · QR`,
   Staking: AKKADIAN.stake,
-  "Stake XOR": `${AKKADIAN.stake} XOR`,
-  "Choose a validator and manage stake": `${AKKADIAN.stake} · ${AKKADIAN.settings}`,
-  Governance: AKKADIAN.council,
-  "Bond citizenship and vote in governance referenda": `${AKKADIAN.stake} ${AKKADIAN.council}`,
-  "Citizenship, referenda, ballots, and council status": AKKADIAN.council,
+  Governance: composeHistoricalTranslation("akk-Xsux", "Governance"),
   Subscriptions: AKKADIAN.subscriptions,
-  "Recurring payments": AKKADIAN.subscriptions,
   Stats: AKKADIAN.stats,
-  "Network health": `${AKKADIAN.network} ${AKKADIAN.active}`,
-  "Supply, activity, and explorer signals": `${AKKADIAN.total} · ${AKKADIAN.active} · ${AKKADIAN.explore}`,
   Explore: AKKADIAN.explore,
   Explorer: AKKADIAN.explore,
-  "Explorer QR and network status": `${AKKADIAN.explore} · QR · ${AKKADIAN.network}`,
-  SoraCloud: "SoraCloud",
-  "Launch and monitor live services": `${AKKADIAN.active} ${AKKADIAN.services}`,
-  VPN: `VPN · ${AKKADIAN.network}`,
-  "Sora VPN": `Sora VPN · ${AKKADIAN.network}`,
-  "Private network connection": AKKADIAN.network,
-  Kaigi: "Kaigi",
-  "Wallet-based meeting links": `${AKKADIAN.wallet} · ${AKKADIAN.council} · ${AKKADIAN.network}`,
   Offline: AKKADIAN.offline,
-  "Device payments and invoices": `${AKKADIAN.offline} ${AKKADIAN.wallet}`,
-  "SCCP Bridge": `SCCP ${AKKADIAN.bridge}`,
-  "TAIRA, TRON, and BSC XOR bridge": `TAIRA · TRON · BSC · XOR · ${AKKADIAN.bridge}`,
   Network: AKKADIAN.network,
   Connection: AKKADIAN.network,
   Language: AKKADIAN.language,
-  "Switch to light": AKKADIAN.light,
-  "Switch to dark": AKKADIAN.dark,
   Account: AKKADIAN.account,
-  "Active account": `${AKKADIAN.active} ${AKKADIAN.account}`,
-  "No active wallet": AKKADIAN.wallet,
-  "Select account": AKKADIAN.account,
-  "Wallet name": AKKADIAN.account,
-  "Wallet identity": `${AKKADIAN.wallet} ${AKKADIAN.account}`,
-  "Wallet details": `${AKKADIAN.wallet} ${AKKADIAN.account}`,
-  "Wallet technical details": `${AKKADIAN.wallet} ${AKKADIAN.account}`,
-  "Wallet status": `${AKKADIAN.wallet} ${AKKADIAN.active}`,
-  "Create wallet": `${AKKADIAN.create} ${AKKADIAN.wallet}`,
-  "Add another wallet": `${AKKADIAN.create} ${AKKADIAN.wallet}`,
-  "Restore wallet": `${AKKADIAN.restore} ${AKKADIAN.wallet}`,
-  "Restore from recovery phrase": AKKADIAN.restore,
-  "Generate recovery phrase": AKKADIAN.create,
-  "Recovery Phrase": AKKADIAN.save,
-  "Recovery phrase": AKKADIAN.save,
-  "Save identity": `${AKKADIAN.save} ${AKKADIAN.account}`,
-  "Save wallet": `${AKKADIAN.save} ${AKKADIAN.wallet}`,
-  Saved: AKKADIAN.save,
   Save: AKKADIAN.save,
-  "Back up recovery phrase": AKKADIAN.save,
   "Copy phrase": AKKADIAN.copy,
-  "Secure backup": AKKADIAN.save,
   Create: AKKADIAN.create,
   Restore: AKKADIAN.restore,
   Review: AKKADIAN.explore,
   Back: AKKADIAN.restore,
   Next: AKKADIAN.send,
   Close: AKKADIAN.close,
-  "Close navigation": `${AKKADIAN.close} ${AKKADIAN.open}`,
   Copy: AKKADIAN.copy,
-  "Copy address": AKKADIAN.copy,
   Share: AKKADIAN.share,
-  "Share QR": `${AKKADIAN.share} QR`,
   Reset: AKKADIAN.restore,
-  "Reset to default": AKKADIAN.restore,
   Refresh: AKKADIAN.restore,
-  "Check & Save": `${AKKADIAN.explore} · ${AKKADIAN.save}`,
-  "Save without checking": AKKADIAN.save,
-  Approve: AKKADIAN.save,
-  Reject: AKKADIAN.close,
+  Approve: composeHistoricalTranslation("akk-Xsux", "Approve"),
+  Reject: composeHistoricalTranslation("akk-Xsux", "Reject"),
   Active: AKKADIAN.active,
   Ready: AKKADIAN.ready,
-  Unavailable: AKKADIAN.error,
-  "Action failed.": AKKADIAN.error,
-  "Transaction failed.": AKKADIAN.error,
-  "Loading…": `${AKKADIAN.stats}…`,
-  "Refreshing…": `${AKKADIAN.restore}…`,
+  Unavailable: composeHistoricalTranslation("akk-Xsux", "Unavailable"),
   Search: AKKADIAN.explore,
   Balance: AKKADIAN.balance,
   Balances: AKKADIAN.balance,
-  "Available balance": AKKADIAN.balance,
-  "Standard balance": AKKADIAN.balance,
-  "Private balance": AKKADIAN.balance,
-  "Create private balance": `${AKKADIAN.create} ${AKKADIAN.balance}`,
-  "Move to private balance": `${AKKADIAN.send} ${AKKADIAN.balance}`,
-  "Latest Transactions": `${AKKADIAN.active} ${AKKADIAN.send}`,
-  "No transfers recorded yet.": AKKADIAN.send,
-  Amount: AKKADIAN.wallet,
-  Asset: AKKADIAN.wallet,
-  "Asset ID": AKKADIAN.account,
-  Recipient: AKKADIAN.account,
-  From: AKKADIAN.account,
-  To: AKKADIAN.account,
-  Standard: AKKADIAN.balance,
-  Private: AKKADIAN.close,
-  "Send mode": AKKADIAN.send,
-  "Send privately": AKKADIAN.send,
-  "Payment details": `${AKKADIAN.wallet} ${AKKADIAN.account}`,
-  "Private address": AKKADIAN.account,
-  "Scan payment QR": `${AKKADIAN.explore} QR`,
-  "Upload QR image": `${AKKADIAN.receive} QR`,
-  "Show a fresh QR for this wallet.": `${AKKADIAN.wallet} QR`,
-  "QR ready.": `${AKKADIAN.ready} QR`,
-  "QR shared.": `${AKKADIAN.share} QR`,
-  "QR decoded successfully.": `${AKKADIAN.ready} QR`,
-  "QR payload is invalid.": `${AKKADIAN.error} QR`,
-  "Current endpoint": AKKADIAN.network,
-  "Default endpoint": AKKADIAN.network,
-  "Custom endpoint": AKKADIAN.network,
-  Endpoint: AKKADIAN.network,
-  "Torii endpoint": `Torii · ${AKKADIAN.network}`,
-  "Check health": `${AKKADIAN.explore} ${AKKADIAN.active}`,
-  "Network ready": `${AKKADIAN.network} ${AKKADIAN.ready}`,
-  "Stake Token Balance": `${AKKADIAN.stake} ${AKKADIAN.balance}`,
-  "Available to stake": `${AKKADIAN.balance} ${AKKADIAN.stake}`,
-  "Staking position": `${AKKADIAN.stake} ${AKKADIAN.workspace}`,
-  Vote: AKKADIAN.council,
-  Aye: AKKADIAN.save,
-  Nay: AKKADIAN.close,
-  Abstain: AKKADIAN.offline,
-  Citizenship: AKKADIAN.council,
-  "Not a citizen yet": `${AKKADIAN.error} ${AKKADIAN.council}`,
-  "Bond citizenship to vote": `${AKKADIAN.stake} ${AKKADIAN.council}`,
-  "Request XOR": `${AKKADIAN.receive} XOR`,
-  "Service status": `${AKKADIAN.services} ${AKKADIAN.active}`,
+  Amount: composeHistoricalTranslation("akk-Xsux", "Amount"),
+  Asset: composeHistoricalTranslation("akk-Xsux", "Asset"),
+  Private: composeHistoricalTranslation("akk-Xsux", "Private"),
+  Vote: composeHistoricalTranslation("akk-Xsux", "Vote"),
+  Aye: composeHistoricalTranslation("akk-Xsux", "Aye"),
+  Nay: composeHistoricalTranslation("akk-Xsux", "Nay"),
+  Abstain: composeHistoricalTranslation("akk-Xsux", "Abstain"),
 } satisfies Readonly<Record<string, string>>;
 
 export const EGYPTIAN_QUIET_SAKURA_TRANSLATIONS = {
@@ -1303,19 +1212,55 @@ export const EGYPTIAN_QUIET_SAKURA_TRANSLATIONS = {
 } as const;
 
 export const OLD_AKKADIAN_QUIET_SAKURA_TRANSLATIONS = {
-  "Active subscriptions": `${AKKADIAN.active} ${AKKADIAN.subscriptions}`,
-  "Camera preview": AKKADIAN.explore,
-  "Choose a destination": `${AKKADIAN.explore} ${AKKADIAN.workspace}`,
-  "Close navigation": `${AKKADIAN.close} ${AKKADIAN.open}`,
-  "Create, restore, or switch wallets": `${AKKADIAN.create} · ${AKKADIAN.restore} · ${AKKADIAN.network} ${AKKADIAN.wallet}`,
-  "Loading subscriptions…": `${AKKADIAN.subscriptions}…`,
-  "Meeting link": `${AKKADIAN.network} ${AKKADIAN.council}`,
-  "No subscriptions yet": `${AKKADIAN.error} ${AKKADIAN.subscriptions}`,
-  "Preview appears here": `${AKKADIAN.explore} ${AKKADIAN.workspace}`,
-  "Reading live plans and wallet records.": `${AKKADIAN.stats} ${AKKADIAN.active} ${AKKADIAN.account}`,
-  "Service status": `${AKKADIAN.services} ${AKKADIAN.active}`,
-  "SoraCloud workspace": `SoraCloud ${AKKADIAN.workspace}`,
-  "Staking position": `${AKKADIAN.stake} ${AKKADIAN.workspace}`,
-  "Subscription workspace": `${AKKADIAN.subscriptions} ${AKKADIAN.workspace}`,
-  "Wallet technical details": `${AKKADIAN.wallet} ${AKKADIAN.account}`,
+  "Active subscriptions": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Active subscriptions",
+  ),
+  "Camera preview": composeHistoricalTranslation("akk-Xsux", "Camera preview"),
+  "Choose a destination": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Choose a destination",
+  ),
+  "Close navigation": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Close navigation",
+  ),
+  "Create, restore, or switch wallets": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Create, restore, or switch wallets",
+  ),
+  "Loading subscriptions…": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Loading subscriptions…",
+  ),
+  "Meeting link": composeHistoricalTranslation("akk-Xsux", "Meeting link"),
+  "No subscriptions yet": composeHistoricalTranslation(
+    "akk-Xsux",
+    "No subscriptions yet",
+  ),
+  "Preview appears here": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Preview appears here",
+  ),
+  "Reading live plans and wallet records.": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Reading live plans and wallet records.",
+  ),
+  "Service status": composeHistoricalTranslation("akk-Xsux", "Service status"),
+  "SoraCloud workspace": composeHistoricalTranslation(
+    "akk-Xsux",
+    "SoraCloud workspace",
+  ),
+  "Staking position": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Staking position",
+  ),
+  "Subscription workspace": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Subscription workspace",
+  ),
+  "Wallet technical details": composeHistoricalTranslation(
+    "akk-Xsux",
+    "Wallet technical details",
+  ),
 } as const;

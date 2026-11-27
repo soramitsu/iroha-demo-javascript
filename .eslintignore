@@ -2,5 +2,12 @@ dist/
 coverage/
 output/
 node_modules/
+src/i18n/runtime/
 public/sccp-bsc/taira-bsc-xor-groth16-backend.js
 public/sccp-ton/*.js
+# Deterministic generated locale catalogs are validated by the i18n tests and
+# TypeScript build; parsing their multi-megabyte tables in ESLint is redundant.
+src/i18n/*Auto.ts
+src/i18n/completeUiTranslationDelta.ts
+src/i18n/completeUiTranslations.ts
+src/i18n/runtime/

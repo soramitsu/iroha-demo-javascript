@@ -11,6 +11,9 @@ const TERMINAL_FAILURE_KINDS = new Set(["Rejected", "Expired"]);
 
 type JsonRecord = Record<string, unknown>;
 
+const hasOwn = (value: JsonRecord, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(value, key);
+
 export type TransactionFinalityProof = {
   status: "finalized";
   transactionHash: string;
@@ -61,14 +64,75 @@ class TransactionFinalityPendingError extends Error {
 }
 
 const requireRecord = (value: unknown, label: string): JsonRecord => {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    (Object.getPrototypeOf(value) !== Object.prototype &&
+      Object.getPrototypeOf(value) !== null)
+  ) {
     throw new TransactionFinalityIntegrityError(`${label} must be an object.`);
   }
   return value as JsonRecord;
 };
 
+const requireExactKeys = (
+  value: JsonRecord,
+  expectedKeys: readonly string[],
+  label: string,
+): void => {
+  const actualKeys = Object.keys(value);
+  if (
+    actualKeys.length !== expectedKeys.length ||
+    expectedKeys.some((key) => !hasOwn(value, key))
+  ) {
+    throw new TransactionFinalityIntegrityError(
+      `${label} must contain exactly: ${expectedKeys.join(", ")}.`,
+    );
+  }
+};
+
+const requireString = (value: unknown, label: string): string => {
+  if (typeof value !== "string") {
+    throw new TransactionFinalityIntegrityError(`${label} must be a string.`);
+  }
+  return value;
+};
+
+const requireJsonValue = (value: unknown, label: string): void => {
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) {
+      throw new TransactionFinalityIntegrityError(
+        `${label} must be a finite JSON number.`,
+      );
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) =>
+      requireJsonValue(entry, `${label}[${index}]`),
+    );
+    return;
+  }
+  const record = requireRecord(value, label);
+  for (const [key, entry] of Object.entries(record)) {
+    requireJsonValue(entry, `${label}.${key}`);
+  }
+};
+
 const requireCanonicalHash = (value: unknown, label: string): string => {
-  if (typeof value !== "string" || !CANONICAL_HASH_HEX.test(value)) {
+  if (
+    typeof value !== "string" ||
+    value.length !== 64 ||
+    !CANONICAL_HASH_HEX.test(value)
+  ) {
     throw new TransactionFinalityIntegrityError(
       `${label} must be a canonical lowercase 32-byte hash.`,
     );
@@ -98,13 +162,182 @@ const requireNonNegativeSafeInteger = (
 };
 
 const normalizeExpectedHash = (value: string): string => {
-  const normalized = value.trim();
-  if (!CANONICAL_HASH_HEX.test(normalized)) {
+  if (value.length !== 64 || !CANONICAL_HASH_HEX.test(value)) {
     throw new TransactionFinalityIntegrityError(
       "Expected transaction hash must be a canonical lowercase 32-byte hash.",
     );
   }
-  return normalized;
+  return value;
+};
+
+/** Decode only the current typed Hash JSON wire literal into its explicit digest projection. */
+export const explorerHashHex = (value: unknown, label: string): string => {
+  const match =
+    typeof value === "string"
+      ? /^hash:([0-9A-F]{64})#([0-9A-F]{4})$/u.exec(value)
+      : null;
+  if (
+    !match ||
+    match[0] !== value ||
+    (Number.parseInt(match[1].slice(-2), 16) & 1) !== 1
+  ) {
+    throw new TransactionFinalityIntegrityError(
+      `${label} must be a canonical marked Iroha Hash literal.`,
+    );
+  }
+  // Native Hash::FastJsonWrite uses CRC16-CCITT-FALSE over this exact tag/body.
+  let crc = 0xffff;
+  for (const byte of Buffer.from(`hash:${match[1]}`, "ascii")) {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc =
+        (crc & 0x8000) !== 0
+          ? ((crc << 1) ^ 0x1021) & 0xffff
+          : (crc << 1) & 0xffff;
+    }
+  }
+  if (crc.toString(16).toUpperCase().padStart(4, "0") !== match[2]) {
+    throw new TransactionFinalityIntegrityError(
+      `${label} has an invalid Hash checksum.`,
+    );
+  }
+  return match[1].toLowerCase();
+};
+
+const requireNullableExplorerHash = (value: unknown, label: string): void => {
+  if (value !== null) explorerHashHex(value, label);
+};
+
+const requireExplorerDuration = (value: unknown, label: string): void => {
+  const duration = requireRecord(value, label);
+  requireExactKeys(duration, ["ms"], label);
+  requireNonNegativeSafeInteger(duration.ms, `${label}.ms`);
+};
+
+const requireNullableExplorerDuration = (
+  value: unknown,
+  label: string,
+): void => {
+  if (value !== null) {
+    requireExplorerDuration(value, label);
+  }
+};
+
+export const assertExplorerTransactionDetail = (value: unknown): JsonRecord => {
+  const transaction = requireRecord(value, "Explorer transaction");
+  requireExactKeys(
+    transaction,
+    [
+      "authority",
+      "hash",
+      "block",
+      "created_at",
+      "executable",
+      "status",
+      "rejection_reason",
+      "executable_payload",
+      "metadata",
+      "nonce",
+      "signature",
+      "time_to_live",
+    ],
+    "Explorer transaction",
+  );
+  requireString(transaction.authority, "Explorer transaction.authority");
+  explorerHashHex(transaction.hash, "Explorer transaction.hash");
+  requirePositiveSafeInteger(transaction.block, "Explorer transaction.block");
+  requireString(transaction.created_at, "Explorer transaction.created_at");
+  requireString(transaction.executable, "Explorer transaction.executable");
+  requireString(transaction.status, "Explorer transaction.status");
+  if (transaction.rejection_reason !== null) {
+    const rejection = requireRecord(
+      transaction.rejection_reason,
+      "Explorer transaction.rejection_reason",
+    );
+    requireExactKeys(
+      rejection,
+      ["reason", "message"],
+      "Explorer transaction.rejection_reason",
+    );
+    requireString(
+      rejection.reason,
+      "Explorer transaction.rejection_reason.reason",
+    );
+    requireString(
+      rejection.message,
+      "Explorer transaction.rejection_reason.message",
+    );
+  }
+  requireJsonValue(
+    transaction.executable_payload,
+    "Explorer transaction.executable_payload",
+  );
+  requireJsonValue(transaction.metadata, "Explorer transaction.metadata");
+  if (transaction.nonce !== null) {
+    requireNonNegativeSafeInteger(
+      transaction.nonce,
+      "Explorer transaction.nonce",
+    );
+  }
+  requireString(transaction.signature, "Explorer transaction.signature");
+  requireNullableExplorerDuration(
+    transaction.time_to_live,
+    "Explorer transaction.time_to_live",
+  );
+  return transaction;
+};
+
+export const extractExplorerTransactionRejectionReason = (
+  value: unknown,
+): string | null => {
+  const transaction = assertExplorerTransactionDetail(value);
+  if (transaction.rejection_reason === null) {
+    return null;
+  }
+  return requireString(
+    requireRecord(
+      transaction.rejection_reason,
+      "Explorer transaction.rejection_reason",
+    ).message,
+    "Explorer transaction.rejection_reason.message",
+  );
+};
+
+const assertExplorerBlock = (value: unknown): JsonRecord => {
+  const block = requireRecord(value, "Explorer block");
+  requireExactKeys(
+    block,
+    [
+      "hash",
+      "height",
+      "created_at",
+      "prev_block_hash",
+      "transactions_hash",
+      "transactions_rejected",
+      "transactions_total",
+    ],
+    "Explorer block",
+  );
+  explorerHashHex(block.hash, "Explorer block.hash");
+  requirePositiveSafeInteger(block.height, "Explorer block.height");
+  requireString(block.created_at, "Explorer block.created_at");
+  requireNullableExplorerHash(
+    block.prev_block_hash,
+    "Explorer block.prev_block_hash",
+  );
+  requireNullableExplorerHash(
+    block.transactions_hash,
+    "Explorer block.transactions_hash",
+  );
+  requireNonNegativeSafeInteger(
+    block.transactions_rejected,
+    "Explorer block.transactions_rejected",
+  );
+  requireNonNegativeSafeInteger(
+    block.transactions_total,
+    "Explorer block.transactions_total",
+  );
+  return block;
 };
 
 export const assertTransactionFinalityProof = (
@@ -113,6 +346,17 @@ export const assertTransactionFinalityProof = (
 ): TransactionFinalityProof => {
   const expectedHash = normalizeExpectedHash(expectedHashHex);
   const proof = requireRecord(value, "Transaction finality proof");
+  requireExactKeys(
+    proof,
+    [
+      "status",
+      "transactionHash",
+      "blockHeight",
+      "blockHash",
+      "finalizedBlockHeight",
+    ],
+    "Transaction finality proof",
+  );
   if (proof.status !== "finalized") {
     throw new TransactionFinalityIntegrityError(
       "Transaction finality proof.status must be finalized.",
@@ -159,6 +403,11 @@ export const parseGlobalPipelineStatus = (
 ): ParsedPipelineStatus => {
   const expectedHash = normalizeExpectedHash(expectedHashHex);
   const record = requireRecord(payload, "Global pipeline status");
+  requireExactKeys(
+    record,
+    ["hash", "status", "scope", "resolved_from"],
+    "Global pipeline status",
+  );
   const hash = requireCanonicalHash(record.hash, "Global pipeline status.hash");
   if (hash !== expectedHash) {
     throw new TransactionFinalityIntegrityError(
@@ -180,6 +429,11 @@ export const parseGlobalPipelineStatus = (
     );
   }
   const status = requireRecord(record.status, "Global pipeline status.status");
+  requireExactKeys(
+    status,
+    hasOwn(status, "block_height") ? ["kind", "block_height"] : ["kind"],
+    "Global pipeline status.status",
+  );
   if (
     typeof status.kind !== "string" ||
     !PIPELINE_STATUS_KINDS.has(status.kind)
@@ -188,13 +442,12 @@ export const parseGlobalPipelineStatus = (
       "Global pipeline status kind is not a first-release status.",
     );
   }
-  const blockHeight =
-    status.block_height === undefined || status.block_height === null
-      ? null
-      : requirePositiveSafeInteger(
-          status.block_height,
-          "Global pipeline status.status.block_height",
-        );
+  const blockHeight = hasOwn(status, "block_height")
+    ? requirePositiveSafeInteger(
+        status.block_height,
+        "Global pipeline status.status.block_height",
+      )
+    : null;
   if (status.kind === "Applied") {
     if (record.resolved_from !== "state") {
       throw new TransactionFinalityIntegrityError(
@@ -221,7 +474,7 @@ export const assertFinalizedTransactionEvidence = (input: {
   confirmationStatus: ParsedPipelineStatus;
   transactionPayload: unknown;
   blockPayload: unknown;
-  metricsPayload: unknown;
+  confirmationBlockPayload: unknown;
 }): TransactionFinalityProof => {
   const expectedHash = normalizeExpectedHash(input.expectedHashHex);
   if (
@@ -251,11 +504,8 @@ export const assertFinalizedTransactionEvidence = (input: {
   }
   const blockHeight = input.appliedStatus.blockHeight;
 
-  const transaction = requireRecord(
-    input.transactionPayload,
-    "Explorer transaction",
-  );
-  const transactionHash = requireCanonicalHash(
+  const transaction = assertExplorerTransactionDetail(input.transactionPayload);
+  const transactionHash = explorerHashHex(
     transaction.hash,
     "Explorer transaction.hash",
   );
@@ -278,9 +528,14 @@ export const assertFinalizedTransactionEvidence = (input: {
       "Explorer transaction is not a successful committed transaction.",
     );
   }
+  if (transaction.rejection_reason !== null) {
+    throw new TransactionFinalityIntegrityError(
+      "A committed explorer transaction must not carry a rejection reason.",
+    );
+  }
 
-  const block = requireRecord(input.blockPayload, "Explorer block");
-  const blockHash = requireCanonicalHash(block.hash, "Explorer block.hash");
+  const block = assertExplorerBlock(input.blockPayload);
+  const blockHash = explorerHashHex(block.hash, "Explorer block.hash");
   const indexedBlockHeight = requirePositiveSafeInteger(
     block.height,
     "Explorer block.height",
@@ -299,30 +554,21 @@ export const assertFinalizedTransactionEvidence = (input: {
       "The transaction block reports no external transactions.",
     );
   }
-  requireCanonicalHash(
-    block.transactions_hash,
-    "Explorer block.transactions_hash",
-  );
+  explorerHashHex(block.transactions_hash, "Explorer block.transactions_hash");
 
-  const metrics = requireRecord(input.metricsPayload, "Explorer metrics");
-  const currentBlockHeight = requireNonNegativeSafeInteger(
-    metrics.block,
-    "Explorer metrics.block",
-  );
-  const finalizedBlockHeight = requireNonNegativeSafeInteger(
-    metrics.finalized_block,
-    "Explorer metrics.finalized_block",
-  );
-  if (currentBlockHeight < blockHeight) {
+  const confirmationBlock = assertExplorerBlock(input.confirmationBlockPayload);
+  if (Object.keys(block).some((key) => confirmationBlock[key] !== block[key])) {
     throw new TransactionFinalityIntegrityError(
-      "Explorer metrics current block is behind the indexed transaction block.",
+      "The transaction block changed across authoritative Applied confirmations.",
     );
   }
-  if (finalizedBlockHeight < blockHeight) {
-    throw new TransactionFinalityPendingError(
-      `Transaction block ${blockHeight} is not finalized yet (finalized height ${finalizedBlockHeight}).`,
-    );
-  }
+  // The current SDK's global, state-resolved Applied contract is the finality
+  // authority. Bind it to this exact transaction and an unchanged containing
+  // block. Global metrics require a genesis-only ledger-reader permission and
+  // are neither necessary for this contract nor an independent finality proof.
+  // This result reports the peer's confirmed transaction height, not its tip or
+  // a locally authenticated consensus certificate.
+  const finalizedBlockHeight = blockHeight;
 
   return {
     status: "finalized",
@@ -340,7 +586,6 @@ export const waitForFinalizedTransaction = async (input: {
   getGlobalStatus: () => Promise<unknown>;
   getExplorerTransaction: () => Promise<unknown>;
   getExplorerBlock: (blockHeight: number) => Promise<unknown>;
-  getExplorerMetrics: () => Promise<unknown>;
   wait: (delayMs: number) => Promise<void>;
   now?: () => number;
   buildTerminalFailure?: (
@@ -388,12 +633,10 @@ export const waitForFinalizedTransaction = async (input: {
 
     if (status?.kind === "Applied" && status.blockHeight !== null) {
       try {
-        const [transactionPayload, blockPayload, metricsPayload] =
-          await Promise.all([
-            input.getExplorerTransaction(),
-            input.getExplorerBlock(status.blockHeight),
-            input.getExplorerMetrics(),
-          ]);
+        const [transactionPayload, blockPayload] = await Promise.all([
+          input.getExplorerTransaction(),
+          input.getExplorerBlock(status.blockHeight),
+        ]);
         const confirmationPayload = await input.getGlobalStatus();
         if (confirmationPayload === null || confirmationPayload === undefined) {
           throw new TransactionFinalityPendingError(
@@ -405,25 +648,22 @@ export const waitForFinalizedTransaction = async (input: {
           hashHex,
         );
         if (TERMINAL_FAILURE_KINDS.has(confirmationStatus.kind)) {
-          if (input.buildTerminalFailure) {
-            throw await input.buildTerminalFailure(
-              confirmationStatus.kind,
-              confirmationStatus.payload,
-            );
-          }
           throw new TransactionFinalityTerminalError(
             hashHex,
             confirmationStatus.kind,
             confirmationStatus.payload,
           );
         }
+        const confirmationBlockPayload = await input.getExplorerBlock(
+          status.blockHeight,
+        );
         const proof = assertFinalizedTransactionEvidence({
           expectedHashHex: hashHex,
           appliedStatus: status,
           confirmationStatus,
           transactionPayload,
           blockPayload,
-          metricsPayload,
+          confirmationBlockPayload,
         });
         return {
           proof,
@@ -434,10 +674,16 @@ export const waitForFinalizedTransaction = async (input: {
           ),
         };
       } catch (error) {
-        if (
-          error instanceof TransactionFinalityIntegrityError ||
-          error instanceof TransactionFinalityTerminalError
-        ) {
+        if (error instanceof TransactionFinalityTerminalError) {
+          if (input.buildTerminalFailure) {
+            throw await input.buildTerminalFailure(
+              error.statusKind,
+              error.payload,
+            );
+          }
+          throw error;
+        }
+        if (error instanceof TransactionFinalityIntegrityError) {
           throw error;
         }
         lastEvidenceError = error;

@@ -1,96 +1,72 @@
+// @vitest-environment node
+import { NetworkId } from "@iroha/iroha-js";
 import { describe, expect, it, vi } from "vitest";
 import {
-  EndpointFeatureOperationUnsupportedError,
   EndpointWriteBlockedError,
-  assertEndpointFaucetChallengeAvailable,
-  assertEndpointFeatureOperationSupported,
   assertEndpointFeatureSupported,
+  assertEndpointFeatureOperationSupported,
   assertEndpointWriteAuthorized,
-  canAttemptFaucetIdentityChallenge,
   getTrustedEndpointIdentityScope,
   inspectEndpoint,
-  isEndpointFeatureOperationSupported,
 } from "../electron/endpointInspector";
+import {
+  GOVERNANCE_BODY_KEYS,
+  GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
+  GOVERNANCE_SUPPORTED_ROUTES,
+} from "../electron/governanceCapabilities";
 
-const TAIRA_CHAIN_ID = "fc56984b-2be7-431d-840e-21514d1883f0";
-const ARCHIVED_TAIRA_CHAIN_ID = "809574f5-fee7-5e69-bfcf-52451e42d50f";
-const ARCHIVED_TAIRA_GENESIS =
-  "cc62233ac63ec4131207a35c28b84d5fb22f0c954bd7b2d0f2edc50541117121";
+const networkId = NetworkId.fromBytes(new Uint8Array(32).fill(9)).literal;
+const otherNetworkId = NetworkId.fromBytes(new Uint8Array(32).fill(11)).literal;
+const chainId = "fc56984b-2be7-431d-840e-21514d1883f0";
+const archivedGenesis =
+  "hash:CC62233AC63EC4131207A35C28B84D5FB22F0C954BD7B2D0F2EDC50541117121#1C42";
+const escrow = "testuﾛ1NrﾑﾛﾔﾎRﾓMNｹEﾔﾙﾗdｶrﾎuﾑﾚcﾔKfﾆyﾓｸjVﾌTﾙﾖｾﾋｷGK5P4K";
 
 const network = {
   toriiUrl: "https://taira.sora.org",
-  chainId: TAIRA_CHAIN_ID,
+  chainId,
+  networkId,
   networkPrefix: 369,
 };
 
-const capBoundSoraCloudSchemas = {
-  SoracloudHfDeployDraftV1: {
-    "x-iroha-soracloud-hf-deploy-contract": "cap-bound-local-signing-v1",
-    additionalProperties: false,
-    required: ["ok", "authority", "signed_by", "tx_instructions"],
-    properties: {
-      tx_instructions: {
-        type: "array",
-        minItems: 1,
-        maxItems: 3,
-      },
-    },
-  },
-  SoracloudTxInstruction: {
-    additionalProperties: false,
-    required: ["wire_id", "payload_hex"],
-    properties: {
-      payload_hex: {
-        type: "string",
-        pattern: "^(?:[0-9a-f]{2})+$",
-      },
-    },
-  },
-};
+const governanceCapabilities = (id = networkId) => ({
+  schema: "iroha.governance.capabilities.v1",
+  version: 1,
+  network_id: id,
+  current_height: "42000",
+  network_prefix: "369",
+  abi_version: "1",
+  data_model_version: "4",
+  proposal_backed_referendum_ballots_supported: false,
+  standalone_plain_ballots_supported: true,
+  standalone_zk_ballots_supported: false,
+  citizenship_asset_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+  citizenship_bond_amount: "10000",
+  citizenship_escrow_account: escrow,
+  voting_asset_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+  min_bond_amount: "150",
+  bond_escrow_account: escrow,
+  min_enactment_delay: "600",
+  invitation_phase_blocks: "10",
+  target_body_sizes: Object.fromEntries(
+    GOVERNANCE_BODY_KEYS.map((body) => [body, "3"]),
+  ),
+  supported_proposal_kinds: [...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS],
+  supported_routes: [...GOVERNANCE_SUPPORTED_ROUTES],
+});
 
-const finalizedTransactionEvidencePaths = {
-  "/v1/pipeline/transactions/status": { get: {} },
-  "/v1/explorer/transactions/{hash}": { get: {} },
-  "/v1/explorer/blocks/{identifier}": { get: {} },
-  "/v1/explorer/metrics": { get: {} },
-};
-
-const faucetClaimPaths = {
-  "/v1/accounts/faucet/puzzle": { get: {} },
-  "/v1/accounts/faucet": { post: {} },
-  "/v1/sumeragi/status": { get: {} },
-  ...finalizedTransactionEvidencePaths,
-};
-
-const capBoundSoraCloudDeployOperation = {
-  "x-iroha-soracloud-hf-deploy-contract": "cap-bound-local-signing-v1",
-  responses: {
-    "200": {
-      content: {
-        "application/json": {
-          schema: {
-            $ref: "#/components/schemas/SoracloudHfDeployDraftV1",
-          },
-        },
-      },
-    },
-  },
-};
+const accountCapabilities = (id = networkId, prefix = 369) => ({
+  schema_version: 1,
+  network_id: id,
+  network_prefix: prefix,
+  allowed_signing: ["ed25519", "secp256k1"],
+  future_metadata: { ignored: true },
+});
 
 const jsonResponse = (payload: unknown, status = 200) =>
   new Response(JSON.stringify(payload), {
     status,
     headers: { "Content-Type": "application/json" },
-  });
-
-const headerIdentityResponse = () =>
-  new Response(JSON.stringify({}), {
-    status: 200,
-    headers: {
-      "Content-Type": "application/json",
-      "x-iroha-chain-id": TAIRA_CHAIN_ID,
-      "x-iroha-network-prefix": "369",
-    },
   });
 
 const routeFetch = (
@@ -99,534 +75,325 @@ const routeFetch = (
   vi.fn(async (input: Parameters<typeof fetch>[0]) => {
     const path = new URL(String(input)).pathname;
     const route = routes[path];
-    if (!route) {
-      return jsonResponse({ code: "route_not_found" }, 404);
-    }
+    if (!route) return jsonResponse({ code: "route_not_found" }, 404);
     return typeof route === "function" ? await route() : route.clone();
   });
 
+const governanceRequestInit = {
+  method: "GET",
+  headers: {},
+  redirect: "error",
+} as const;
+const genesis = { hash: networkId, height: 1, prev_block_hash: null };
+
 describe("endpoint inspector", () => {
-  it("classifies the archived public Taira deployment as mismatched read-only", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/explorer/blocks/1": jsonResponse({
-        hash: ARCHIVED_TAIRA_GENESIS,
-        height: 1,
-        prev_block_hash: null,
+  it("cannot authorize from governance and genesis without public account identity", async () => {
+    await expect(
+      assertEndpointWriteAuthorized(network, {
+        governanceRequestInit,
+        fetchImpl: routeFetch({
+          "/v1/gov/capabilities": jsonResponse(governanceCapabilities()),
+          "/v1/explorer/blocks/1": jsonResponse(genesis),
+        }),
       }),
-    });
-
-    const inspection = await inspectEndpoint(network, {
-      fetchImpl,
-      now: () => 123,
-    });
-
-    expect(inspection).toMatchObject({
-      identityStatus: "mismatched",
-      accessMode: "read-only",
-      checkedAtMs: 123,
-      expected: {
-        chainId: TAIRA_CHAIN_ID,
-        networkPrefix: 369,
-      },
-      observed: {
-        chainId: ARCHIVED_TAIRA_CHAIN_ID,
-        networkPrefix: 369,
-        genesisHash: ARCHIVED_TAIRA_GENESIS,
-      },
-      diagnostic: {
-        code: "endpoint_identity_mismatch",
-      },
-    });
+    ).rejects.toMatchObject({ code: "endpoint_identity_unverified" });
   });
 
-  it("authorizes a complete matching metadata response", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-    });
-
+  it("authorizes from public account capabilities when governance capabilities break", async () => {
     const inspection = await assertEndpointWriteAuthorized(network, {
-      fetchImpl,
+      governanceRequestInit,
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+        "/v1/explorer/blocks/1": jsonResponse(genesis),
+        "/v1/gov/capabilities": jsonResponse({
+          ...governanceCapabilities(),
+          future_governance_field: "added by a network upgrade",
+        }),
+      }),
     });
-
-    expect(inspection.identityStatus).toBe("matched");
-    expect(inspection.accessMode).toBe("read-write");
+    expect(inspection).toMatchObject({
+      identityStatus: "matched",
+      accessMode: "read-write",
+      observed: { networkId, networkPrefix: 369 },
+    });
+    expect(inspection.evidence.map((entry) => entry.source)).toEqual([
+      "account-capabilities-v1",
+    ]);
+    expect(getTrustedEndpointIdentityScope(inspection)).toMatchObject({
+      observedNetworkId: networkId,
+      observedNetworkPrefix: 369,
+    });
   });
 
-  it("retries a rate-limited identity probe before classifying the endpoint", async () => {
-    let metadataCalls = 0;
+  it("obtains a cross-checked public identity before an account exists", async () => {
     const fetchImpl = routeFetch({
-      "/v1/chain/metadata": () => {
-        metadataCalls += 1;
-        if (metadataCalls === 1) {
-          return new Response(
-            JSON.stringify({ code: "preauth_rate_limited" }),
-            {
-              status: 429,
-              headers: {
-                "Content-Type": "application/json",
-                "Retry-After": "0",
-              },
-            },
-          );
-        }
-        return jsonResponse({
-          chain_id: TAIRA_CHAIN_ID,
-          network_prefix: 369,
-        });
+      "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+      "/v1/explorer/blocks/1": jsonResponse(genesis),
+    });
+    const inspection = await inspectEndpoint(network, { fetchImpl });
+    expect(inspection).toMatchObject({
+      identityStatus: "matched",
+      accessMode: "read-write",
+      observed: {
+        networkId,
+        networkPrefix: 369,
+        genesisHash: networkId.slice(5, 69).toLowerCase(),
       },
     });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(metadataCalls).toBe(2);
-    expect(inspection.identityStatus).toBe("matched");
-  });
-
-  it("fails closed after bounded rate-limit retries are exhausted", async () => {
-    let metadataCalls = 0;
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": () => {
-        metadataCalls += 1;
-        return new Response(JSON.stringify({ code: "preauth_rate_limited" }), {
-          status: 429,
-          headers: {
-            "Content-Type": "application/json",
-            "Retry-After": "0",
-          },
-        });
-      },
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(metadataCalls).toBe(3);
-    expect(inspection.identityStatus).toBe("unverified");
-    expect(inspection.accessMode).toBe("read-only");
-    expect(inspection.observed).toBeNull();
-  });
-
-  it("limits concurrent identity probes to avoid admission bursts", async () => {
-    let active = 0;
-    let maximumActive = 0;
-    const fetchImpl = vi.fn(async () => {
-      active += 1;
-      maximumActive = Math.max(maximumActive, active);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      active -= 1;
-      return jsonResponse({ code: "route_not_found" }, 404);
-    });
-
-    await inspectEndpoint(network, { fetchImpl });
-
-    expect(fetchImpl).toHaveBeenCalledTimes(4);
-    expect(maximumActive).toBeLessThanOrEqual(2);
-  });
-
-  it("never authorizes the archived deployment fingerprint as a write target", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/explorer/blocks/1": jsonResponse({
-        hash: ARCHIVED_TAIRA_GENESIS,
-        height: 1,
-      }),
-    });
-
-    const inspection = await inspectEndpoint(
-      {
-        ...network,
-        chainId: ARCHIVED_TAIRA_CHAIN_ID,
-      },
-      { fetchImpl },
-    );
-
-    expect(inspection.identityStatus).toBe("blocked");
-    expect(inspection.accessMode).toBe("read-only");
-    expect(inspection.diagnostic.code).toBe("endpoint_deployment_blocked");
-  });
-
-  it("never authorizes the archived chain identity when its genesis probe is unavailable", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: ARCHIVED_TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-    });
-
-    const inspection = await inspectEndpoint(
-      {
-        ...network,
-        chainId: ARCHIVED_TAIRA_CHAIN_ID,
-      },
-      { fetchImpl },
-    );
-
-    expect(inspection.identityStatus).toBe("blocked");
-    expect(inspection.accessMode).toBe("read-only");
-    expect(inspection.diagnostic.code).toBe("endpoint_deployment_blocked");
-  });
-
-  it("does not infer identity from the hostname or a reachable endpoint", async () => {
-    const fetchImpl = routeFetch({});
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.identityStatus).toBe("unverified");
-    expect(inspection.observed).toBeNull();
-    expect(inspection.accessMode).toBe("read-only");
-  });
-
-  it("allows only the faucet identity challenge on an otherwise unverified endpoint with the exact advertised surface", async () => {
-    const fetchImpl = routeFetch({
-      "/openapi.json": jsonResponse({
-        paths: faucetClaimPaths,
-      }),
-    });
-
-    const inspection = await assertEndpointFaucetChallengeAvailable(network, {
-      fetchImpl,
-    });
-
-    expect(inspection.identityStatus).toBe("unverified");
-    expect(inspection.accessMode).toBe("read-only");
-    expect(canAttemptFaucetIdentityChallenge(inspection)).toBe(true);
-    await expect(
-      assertEndpointWriteAuthorized(network, { fetchImpl }),
-    ).rejects.toMatchObject({
-      code: "endpoint_identity_unverified",
-    });
-  });
-
-  it("does not attempt the faucet identity challenge unless OpenAPI advertises its puzzle, claim, liveness, and finality evidence routes", async () => {
-    const fetchImpl = routeFetch({
-      "/openapi.json": jsonResponse({
-        paths: {
-          ...faucetClaimPaths,
-          "/v1/accounts/faucet/puzzle": undefined,
-        },
-      }),
-    });
-
-    await expect(
-      assertEndpointFaucetChallengeAvailable(network, { fetchImpl }),
-    ).rejects.toMatchObject({
-      code: "endpoint_feature_unsupported",
-      feature: "faucetClaim",
-      inspection: {
-        identityStatus: "unverified",
-        features: {
-          faucetClaim: {
-            supported: false,
-            missingOperations: ["GET /v1/accounts/faucet/puzzle"],
-          },
-        },
-      },
-    });
-  });
-
-  it("rejects mismatched identity evidence before the faucet challenge even when the full faucet surface is advertised", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/explorer/blocks/1": jsonResponse({
-        hash: ARCHIVED_TAIRA_GENESIS,
-        height: 1,
-      }),
-      "/openapi.json": jsonResponse({
-        paths: faucetClaimPaths,
-      }),
-    });
-
-    await expect(
-      assertEndpointFaucetChallengeAvailable(network, { fetchImpl }),
-    ).rejects.toMatchObject({
-      code: "endpoint_identity_mismatch",
-      inspection: {
-        identityStatus: "mismatched",
-        features: {
-          faucetClaim: {
-            supported: true,
-          },
-        },
-      },
-    });
-  });
-
-  it("keeps one matching response-header observation unverified", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": headerIdentityResponse(),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.evidence).toHaveLength(1);
-    expect(inspection.evidence[0]?.source).toBe("response-headers");
-    expect(inspection.identityStatus).toBe("unverified");
-    expect(inspection.accessMode).toBe("read-only");
-    expect(getTrustedEndpointIdentityScope(inspection)).toBeNull();
-  });
-
-  it("never authorizes matching response headers without an exact body", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": headerIdentityResponse(),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.evidence).toHaveLength(1);
-    expect(inspection.evidence[0]?.source).toBe("response-headers");
-    expect(inspection.identityStatus).toBe("unverified");
-    expect(inspection.accessMode).toBe("read-only");
-    expect(getTrustedEndpointIdentityScope(inspection)).toBeNull();
-  });
-
-  it("builds feature availability from advertised OpenAPI write routes", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-      "/openapi.json": jsonResponse({
-        paths: {
-          "/v1/fees/quote": { post: {} },
-          "/v1/pipeline/transactions": { post: {} },
-          ...finalizedTransactionEvidencePaths,
-          "/v1/soracloud/hf/deploy": {
-            post: capBoundSoraCloudDeployOperation,
-          },
-          "/v1/vpn/quotes": { post: {} },
-          "/v1/vpn/sessions": { post: {} },
-          "/v1/vpn/sessions/{id}": { delete: {} },
-        },
-        components: { schemas: capBoundSoraCloudSchemas },
-      }),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.features.soraCloudDeploy.supported).toBe(true);
-    expect(inspection.features.vpnSessions.supported).toBe(true);
-    expect(inspection.features.subscriptionWrites.supported).toBe(false);
-    expect(() =>
-      assertEndpointFeatureSupported(inspection, "subscriptionWrites"),
-    ).toThrowError(
-      expect.objectContaining({
-        code: "endpoint_feature_unsupported",
-        feature: "subscriptionWrites",
-      }),
-    );
-  });
-
-  it("does not authorize an older SoraCloud deploy route without the cap-bound draft contract", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-      "/openapi.json": jsonResponse({
-        paths: {
-          "/v1/soracloud/hf/deploy": { post: {} },
-        },
-      }),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.features.soraCloudDeploy.supported).toBe(false);
-    expect(inspection.features.soraCloudDeploy.missingOperations).toContain(
-      "CONTRACT /v1/soracloud/hf/deploy cap-bound-local-signing-v1",
-    );
-  });
-
-  it("checks subscription write routes independently", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-      "/openapi.json": jsonResponse({
-        paths: {
-          "/v1/subscriptions": { post: {} },
-          "/v1/subscriptions/{id}/pause": { post: {} },
-          "/v1/subscriptions/{id}/resume": { post: {} },
-          "/v1/subscriptions/{id}/cancel": { post: {} },
-          "/v1/subscriptions/{id}/keep": { post: {} },
-        },
-      }),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.features.subscriptionWrites.supported).toBe(false);
     expect(
-      isEndpointFeatureOperationSupported(
-        inspection,
-        "subscriptionWrites",
-        "POST /v1/subscriptions",
-      ),
-    ).toBe(true);
-    expect(
-      isEndpointFeatureOperationSupported(
-        inspection,
-        "subscriptionWrites",
-        "POST /v1/subscriptions/{subscription_id}/pause",
-      ),
-    ).toBe(true);
-    expect(() =>
-      assertEndpointFeatureOperationSupported(
-        inspection,
-        "subscriptionWrites",
-        "POST /v1/subscriptions/{subscription_id}/charge-now",
-      ),
-    ).toThrowError(
-      expect.objectContaining({
-        code: "endpoint_feature_operation_unsupported",
-        feature: "subscriptionWrites",
-        operation: "POST /v1/subscriptions/{subscription_id}/charge-now",
-      }) satisfies Partial<EndpointFeatureOperationUnsupportedError>,
-    );
-  });
-
-  it("does not advertise signing features when the fee quote route is missing", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-      "/openapi.json": jsonResponse({
-        paths: {
-          "/v1/pipeline/transactions": { post: {} },
-        },
-      }),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.features.accountRegistration.supported).toBe(false);
-    expect(inspection.features.assetTransfers.supported).toBe(false);
-    expect(inspection.features.assetTransfers.missingOperations).toContain(
-      "POST /v1/fees/quote",
-    );
-  });
-
-  it("does not treat empty OpenAPI method placeholders as write routes", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-      "/openapi.json": jsonResponse({
-        paths: {
-          "/v1/fees/quote": { post: null },
-          "/v1/pipeline/transactions": { post: "unresolved" },
-        },
-      }),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.features.assetTransfers.supported).toBe(false);
-    expect(inspection.features.assetTransfers.missingOperations).toEqual([
-      "POST /v1/fees/quote",
-      "POST /v1/pipeline/transactions",
-      "GET /v1/pipeline/transactions/status",
-      "GET /v1/explorer/transactions/{hash}",
-      "GET /v1/explorer/blocks/{identifier}",
-      "GET /v1/explorer/metrics",
+      fetchImpl.mock.calls
+        .map(([input]) => new URL(String(input)).pathname)
+        .sort(),
+    ).toEqual([
+      "/openapi.json",
+      "/v1/accounts/capabilities",
+      "/v1/explorer/blocks/1",
     ]);
   });
 
-  it("requires the complete first-release write-route contract for every feature", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
+  it.each([
+    null,
+    { ...genesis, height: 2 },
+    { ...genesis, prev_block_hash: otherNetworkId },
+    { hash: networkId },
+  ])("requires a genesis block at height one", async (block) => {
+    await expect(
+      assertEndpointWriteAuthorized(network, {
+        fetchImpl: routeFetch({
+          "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+          "/v1/explorer/blocks/1": jsonResponse(block, block ? 200 : 404),
+        }),
       }),
-      "/openapi.json": jsonResponse({
-        paths: {
-          "/v1/fees/quote": { post: {} },
-          "/v1/accounts/onboard": { post: {} },
-          ...faucetClaimPaths,
-          "/v1/pipeline/transactions": { post: {} },
-          "/v1/pipeline/transaction-entrypoints": { post: {} },
-          "/v1/zk/roots": { post: {} },
-          "/v1/confidential/relay/submit": { post: {} },
-          "/v1/gov/citizens/draft": { post: {} },
-          "/v1/validation-fee/proposals/draft": { post: {} },
-          "/v1/validation-fee/proposals/{id}/plain-ballot/draft": {
-            post: {},
-          },
-          "/v1/gov/ballots/plain": { post: {} },
-          "/v1/gov/parliament/ballots": { post: {} },
-          "/v1/subscriptions": { post: {} },
-          "/v1/subscriptions/{id}/pause": { post: {} },
-          "/v1/subscriptions/{id}/resume": { post: {} },
-          "/v1/subscriptions/{id}/cancel": { post: {} },
-          "/v1/subscriptions/{id}/keep": { post: {} },
-          "/v1/subscriptions/{id}/charge-now": { post: {} },
-          "/v1/soracloud/hf/deploy": {
-            post: capBoundSoraCloudDeployOperation,
-          },
-          "/v1/vpn/quotes": { post: {} },
-          "/v1/vpn/sessions": { post: {} },
-          "/v1/vpn/sessions/{id}": { delete: {} },
-          "/v1/connect/session": { post: {} },
-          "/v1/zk/ivm/derive": { post: {} },
-          "/v1/zk/ivm/prove": { post: {} },
-          "/v1/zk/ivm/prove/{id}": { delete: {} },
-        },
-        components: { schemas: capBoundSoraCloudSchemas },
-      }),
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(
-      Object.values(inspection.features).every((feature) => feature.supported),
-    ).toBe(true);
+    ).rejects.toMatchObject({ code: "endpoint_identity_unverified" });
   });
 
-  it("fails closed when authoritative endpoint sources conflict", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/chain/metadata": jsonResponse({
-        chain_id: TAIRA_CHAIN_ID,
-        network_prefix: 369,
-      }),
-      "/v1/explorer/blocks/1": jsonResponse({
-        hash: ARCHIVED_TAIRA_GENESIS,
-        height: 1,
+  it("keeps feature prerequisites independent of upgraded governance inventory", async () => {
+    const inspection = await assertEndpointWriteAuthorized(network, {
+      governanceRequestInit,
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+        "/v1/explorer/blocks/1": jsonResponse(genesis),
+        "/v1/gov/capabilities": jsonResponse({
+          ...governanceCapabilities(),
+          supported_routes: [...GOVERNANCE_SUPPORTED_ROUTES, "/v1/gov/new"],
+          supported_proposal_kinds: [
+            ...GOVERNANCE_SUPPORTED_PROPOSAL_KINDS,
+            "FUTURE_KIND",
+          ],
+        }),
+        "/openapi.json": jsonResponse({
+          paths: {
+            "/v1/fees/quote": { post: {} },
+            "/v1/pipeline/transactions": { post: {} },
+            "/v1/pipeline/transactions/status": { get: {} },
+            "/v1/explorer/transactions/{hash}": { get: {} },
+            "/v1/explorer/blocks/{identifier}": { get: {} },
+          },
+        }),
       }),
     });
+    expect(inspection.evidence.map((entry) => entry.source)).toEqual([
+      "account-capabilities-v1",
+      "governance-capabilities-v1",
+    ]);
+    assertEndpointFeatureSupported(inspection, "assetTransfers");
+    expect(() =>
+      assertEndpointFeatureSupported(inspection, "kaigiMeetings"),
+    ).toThrow(/signals/u);
+    expect(() =>
+      assertEndpointFeatureOperationSupported(
+        inspection,
+        "governanceWrites",
+        "POST /v1/gov/parliament/attempts/draft",
+      ),
+    ).toThrow(/attempts/u);
+  });
 
-    const inspection = await inspectEndpoint(network, { fetchImpl });
+  it("reports an unreadable operation inventory independently of a matched identity", async () => {
+    const inspection = await assertEndpointWriteAuthorized(network, {
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+        "/v1/explorer/blocks/1": jsonResponse(genesis),
+        "/openapi.json": jsonResponse({ paths: null }),
+      }),
+    });
+    expect(inspection.features.kaigiMeetings.source).toBe("unavailable");
+    expect(() =>
+      assertEndpointFeatureSupported(inspection, "kaigiMeetings"),
+    ).toThrow(/inventory is unavailable/);
+  });
 
+  it("blocks a governance draft advertised without its quote or finality operations", async () => {
+    const inspection = await assertEndpointWriteAuthorized(network, {
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+        "/v1/explorer/blocks/1": jsonResponse(genesis),
+        "/openapi.json": jsonResponse({
+          paths: { "/v1/gov/parliament/attempts/draft": { post: {} } },
+        }),
+      }),
+    });
+    expect(() =>
+      assertEndpointFeatureOperationSupported(
+        inspection,
+        "governanceWrites",
+        "POST /v1/gov/parliament/attempts/draft",
+      ),
+    ).toThrow(/endpoint_feature_operation_unsupported/);
+  });
+
+  it("requires the subscription draft, quote, submission, detail and finality routes for a pause", async () => {
+    const operations = [
+      ["post", "/v1/subscriptions/{subscription_id}/pause"],
+      ["post", "/v1/fees/quote"],
+      ["post", "/v1/pipeline/transactions"],
+      ["get", "/v1/subscriptions/{subscription_id}"],
+      ["get", "/v1/pipeline/transactions/status"],
+      ["get", "/v1/explorer/transactions/{hash}"],
+      ["get", "/v1/explorer/blocks/{identifier}"],
+    ] as const;
+    const pause = "POST /v1/subscriptions/{subscription_id}/pause";
+    for (const omitted of [null, ...operations]) {
+      const inspection = await assertEndpointWriteAuthorized(network, {
+        fetchImpl: routeFetch({
+          "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+          "/v1/explorer/blocks/1": jsonResponse(genesis),
+          "/openapi.json": jsonResponse({
+            paths: Object.fromEntries(
+              operations
+                .filter((op) => op !== omitted)
+                .map(([method, route]) => [route, { [method]: {} }]),
+            ),
+          }),
+        }),
+      });
+      const check = () =>
+        assertEndpointFeatureOperationSupported(
+          inspection,
+          "subscriptionWrites",
+          pause,
+        );
+      if (omitted)
+        expect(check).toThrow(/endpoint_feature_operation_unsupported/u);
+      else expect(check).not.toThrow();
+    }
+  });
+
+  it("keeps governance and account capabilities consistent when both verify", async () => {
+    const inspection = await inspectEndpoint(network, {
+      governanceRequestInit,
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+        "/v1/gov/capabilities": jsonResponse(
+          governanceCapabilities(otherNetworkId),
+        ),
+      }),
+    });
     expect(inspection.identityStatus).toBe("conflicting");
     expect(inspection.accessMode).toBe("read-only");
   });
 
-  it("distinguishes an unreachable endpoint from an unverified one", async () => {
-    const fetchImpl = vi.fn(async () => {
-      throw new Error("offline");
-    });
-
-    const inspection = await inspectEndpoint(network, { fetchImpl });
-
-    expect(inspection.identityStatus).toBe("unreachable");
-    expect(inspection.accessMode).toBe("offline");
-  });
-
-  it("throws a stable write-blocking error for a mismatched endpoint", async () => {
-    const fetchImpl = routeFetch({
-      "/v1/explorer/blocks/1": jsonResponse({
-        hash: ARCHIVED_TAIRA_GENESIS,
-        height: 1,
+  it("blocks when the genesis block contradicts account capabilities", async () => {
+    const inspection = await inspectEndpoint(network, {
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(accountCapabilities()),
+        "/v1/explorer/blocks/1": jsonResponse({
+          ...genesis,
+          hash: otherNetworkId,
+        }),
       }),
     });
+    expect(inspection.identityStatus).toBe("conflicting");
+    expect(inspection.diagnostic.code).toBe("endpoint_identity_conflict");
+  });
 
+  it.each([
+    ["NetworkId", accountCapabilities(otherNetworkId)],
+    ["network prefix", accountCapabilities(networkId, 753)],
+  ])("blocks a mismatched account capabilities %s", async (_label, payload) => {
+    const inspection = await inspectEndpoint(network, {
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(payload),
+      }),
+    });
+    expect(inspection.identityStatus).toBe("mismatched");
+    expect(inspection.accessMode).toBe("read-only");
+  });
+
+  it("does not accept account capabilities missing required fields", async () => {
+    const { network_prefix: _omitted, ...incomplete } = accountCapabilities();
+    void _omitted;
+    const inspection = await inspectEndpoint(network, {
+      fetchImpl: routeFetch({
+        "/v1/accounts/capabilities": jsonResponse(incomplete),
+      }),
+    });
+    expect(inspection.identityStatus).toBe("unverified");
+    expect(inspection.evidence).toEqual([]);
+  });
+
+  it("blocks a mismatched NetworkId", async () => {
     await expect(
-      assertEndpointWriteAuthorized(network, { fetchImpl }),
-    ).rejects.toMatchObject({
-      name: "EndpointWriteBlockedError",
-      code: "endpoint_identity_mismatch",
-    } satisfies Partial<EndpointWriteBlockedError>);
+      assertEndpointWriteAuthorized(network, {
+        fetchImpl: routeFetch({
+          "/v1/accounts/capabilities": jsonResponse(
+            accountCapabilities(otherNetworkId),
+          ),
+          "/v1/explorer/blocks/1": jsonResponse({
+            ...genesis,
+            hash: otherNetworkId,
+          }),
+        }),
+      }),
+    ).rejects.toBeInstanceOf(EndpointWriteBlockedError);
+  });
+
+  it("keeps reachable endpoints without public account identity read-only", async () => {
+    const inspection = await inspectEndpoint(network, {
+      fetchImpl: routeFetch({}),
+    });
+    expect(inspection.identityStatus).toBe("unverified");
+    expect(inspection.observed).toBeNull();
+    expect(getTrustedEndpointIdentityScope(inspection)).toBeNull();
+  });
+
+  it("always blocks the archived deployment fingerprint", async () => {
+    const inspection = await inspectEndpoint(network, {
+      fetchImpl: routeFetch({
+        "/v1/explorer/blocks/1": jsonResponse({ hash: archivedGenesis }),
+      }),
+    });
+    expect(inspection.identityStatus).toBe("blocked");
+    expect(inspection.diagnostic.code).toBe("endpoint_deployment_blocked");
+  });
+
+  it.each([
+    archivedGenesis.slice(5, 69).toLowerCase(),
+    archivedGenesis.replace("#1C42", "#0000"),
+    `${archivedGenesis}\n`,
+  ])("rejects a noncanonical genesis hash: %s", async (hash) => {
+    const inspection = await inspectEndpoint(network, {
+      fetchImpl: routeFetch({
+        "/v1/explorer/blocks/1": jsonResponse({ hash }),
+      }),
+    });
+    expect(inspection.identityStatus).toBe("unverified");
+    expect(inspection.accessMode).toBe("read-only");
+    expect(inspection.evidence).toEqual([]);
+  });
+
+  it("limits concurrent probes", async () => {
+    let active = 0;
+    let maximum = 0;
+    const fetchImpl = vi.fn(async () => {
+      active += 1;
+      maximum = Math.max(maximum, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      return jsonResponse({ code: "route_not_found" }, 404);
+    });
+    await inspectEndpoint(network, { fetchImpl, governanceRequestInit });
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    expect(maximum).toBeLessThanOrEqual(2);
   });
 });

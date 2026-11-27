@@ -1,732 +1,477 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { useSessionStore, SESSION_STORAGE_KEY } from "@/stores/session";
+import { accountAddressBridge } from "./helpers/accountAddressBridge";
+import {
+  SESSION_STORAGE_KEY,
+  SESSION_STORAGE_SCHEMA,
+  useSessionStore,
+} from "@/stores/session";
 import {
   DEFAULT_CHAIN_PRESET,
   MINAMOTO_CHAIN_PRESET,
   TAIRA_CHAIN_PRESET,
 } from "@/constants/chains";
 
+vi.mock("@iroha/iroha-js/browser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@iroha/iroha-js/browser")>()),
+  AccountAddress: {
+    fromAccount: () => {
+      throw new Error("Native binding is unavailable in the renderer.");
+    },
+    parseEncoded: () => {
+      throw new Error("Native binding is unavailable in the renderer.");
+    },
+  },
+}));
+
+const ALICE_PUBLIC_KEY =
+  "8A88E3DD7409F195FD52DB2D3CBA5D72CA6709BF1D94121BF3748801B40F6F5C";
+const BOB_PUBLIC_KEY =
+  "8139770EA87D175F56A35466C34C7ECCCB8D8A91B4EE37A25DF60F5B8FC9B394";
+const accountIdFor = (publicKeyHex: string) =>
+  accountAddressBridge.deriveAccountAddress({
+    publicKeyHex,
+    signingAlgorithm: "ed25519",
+    networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+  }).accountId;
+const ALICE_ACCOUNT_ID = accountIdFor(ALICE_PUBLIC_KEY);
+const BOB_ACCOUNT_ID = accountIdFor(BOB_PUBLIC_KEY);
 const snapshot = () =>
   JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
 
-describe("session store", () => {
+describe("session store v1", () => {
   beforeEach(() => {
     localStorage.clear();
-    delete (window as any).iroha;
+    (window as { iroha?: unknown }).iroha = { ...accountAddressBridge };
     setActivePinia(createPinia());
   });
 
-  it("initialises with defaults", () => {
+  it("initializes with the exact default chain and NetworkId", () => {
     const store = useSessionStore();
-    expect(store.connection.networkPrefix).toBe(
-      DEFAULT_CHAIN_PRESET.connection.networkPrefix,
-    );
-    expect(store.connection.toriiUrl).toBe(
-      DEFAULT_CHAIN_PRESET.connection.toriiUrl,
-    );
-    expect(store.connection.chainId).toBe(
-      DEFAULT_CHAIN_PRESET.connection.chainId,
-    );
-    expect(store.accounts.length).toBe(0);
+
+    expect(store.connection).toEqual(DEFAULT_CHAIN_PRESET.connection);
+    expect(store.accounts).toEqual([]);
     expect(store.activeAccount).toBeNull();
     expect(store.hasAccount).toBe(false);
-    expect(store.customChains.length).toBe(0);
   });
 
-  it("adds accounts, switches active account, and persists", () => {
+  it("skips secure-vault IPC when there are no saved account identities", async () => {
+    const isSecureVaultAvailable = vi.fn(async () => true);
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable,
+    };
     const store = useSessionStore();
-    store.updateConnection({ toriiUrl: "http://torii", chainId: "dev" });
+
+    await store.syncStoredSecrets();
+
+    expect(store.secretsHydrated).toBe(true);
+    expect(isSecureVaultAvailable).not.toHaveBeenCalled();
+  });
+
+  it("persists canonical accounts without renderer-held secrets", () => {
+    const store = useSessionStore();
     store.addAccount({
       displayName: "Alice",
-      domain: "wonderland",
-      accountId: "ed0120@wonderland",
-      publicKeyHex: "pub",
-      privateKeyHex: "aa",
+      domain: "default",
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
       hasStoredSecret: true,
       localOnly: false,
     });
     store.addAccount({
       displayName: "Bob",
-      domain: "wonderland",
-      accountId: "ed0999@wonderland",
-      publicKeyHex: "pub2",
-      privateKeyHex: "bb",
+      domain: "default",
+      accountId: BOB_ACCOUNT_ID,
+      publicKeyHex: BOB_PUBLIC_KEY,
       hasStoredSecret: true,
-      localOnly: false,
+      localOnly: true,
     });
-    store.setActiveAccount("ed0999@wonderland");
-    store.updateAuthority({ accountId: "authority@wonderland" });
+    store.setActiveAccount(ALICE_ACCOUNT_ID);
+    store.updateAuthority({
+      accountId: ALICE_ACCOUNT_ID,
+      hasStoredSecret: true,
+    });
     store.persistState();
 
-    const persisted = snapshot();
-    expect(persisted.connection.toriiUrl).toBe("http://torii");
-    expect(persisted.connection.chainId).toBe("dev");
-    expect(persisted.accounts[0].accountId).toBe("ed0120@wonderland");
-    expect(persisted.activeAccountId).toBe("ed0999@wonderland");
+    expect(store.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
     expect(store.hasAccount).toBe(true);
-    expect(store.activeAccount?.accountId).toBe("ed0999@wonderland");
-  });
-
-  it("hydrates from saved snapshot", () => {
-    const payload = {
-      connection: {
-        toriiUrl: "https://torii",
-        chainId: "chain",
-        assetDefinitionId: "norito:abcdef0123456789",
-        networkPrefix: 10,
-      },
+    expect(snapshot()).toMatchObject({
+      schema: SESSION_STORAGE_SCHEMA,
+      activeAccountId: ALICE_ACCOUNT_ID,
       accounts: [
-        {
-          displayName: "Alice",
-          domain: "wonderland",
-          accountId: "abc@wonderland",
-          publicKeyHex: "abc",
-          privateKeyHex: "def",
-          hasStoredSecret: true,
-          ih58: "IH58",
-          compressed: "snx1x",
-          compressedWarning: "",
-        },
+        { accountId: ALICE_ACCOUNT_ID },
+        { accountId: BOB_ACCOUNT_ID },
       ],
-      activeAccountId: "abc@wonderland",
-      authority: {
-        accountId: "authority@wonderland",
-        privateKeyHex: "deadbeef",
-      },
-      customChains: [
-        {
-          id: "nexus",
-          label: "Nexus",
-          toriiUrl: "https://nexus",
-          chainId: "nexus",
-          assetDefinitionId: "asset#nexus",
-          networkPrefix: 24,
-        },
-      ],
-    };
-    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
-
-    const store = useSessionStore();
-    store.hydrate();
-
-    expect(store.connection.toriiUrl).toBe("https://torii");
-    expect(store.connection.chainId).toBe("chain");
-    expect(store.connection.networkPrefix).toBe(10);
-    expect(store.connection.assetDefinitionId).toBe("norito:abcdef0123456789");
-    expect(store.activeAccount?.displayName).toBe("Alice");
-    expect(store.hasAccount).toBe(true);
-    expect(store.customChains).toHaveLength(0);
+      authority: { accountId: ALICE_ACCOUNT_ID },
+    });
+    expect(JSON.stringify(snapshot())).not.toContain("privateKeyHex");
   });
 
-  it("normalizes signing algorithm metadata on hydrate and persist", () => {
+  it("derives and rehydrates through preload when browser address operations are unavailable", async () => {
+    const derive = vi.spyOn(window.iroha, "deriveAccountAddress");
+    const normalize = vi.spyOn(window.iroha, "normalizeAccountId");
+    const store = useSessionStore();
+    store.addAccount({
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+      hasStoredSecret: true,
+    });
+    store.persistState();
+
+    setActivePinia(createPinia());
+    const restored = useSessionStore();
+    await restored.hydrate();
+
+    expect(restored.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(restored.accounts).toHaveLength(1);
+    expect(derive).toHaveBeenCalledWith({
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+      networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+    });
+    expect(normalize).toHaveBeenCalledWith({
+      accountId: ALICE_ACCOUNT_ID,
+      networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
+    });
+  });
+
+  it("keeps the selected identity when its network prefix changes through preload", () => {
+    const store = useSessionStore();
+    store.addAccount({
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+    });
+    store.updateAuthority({ accountId: ALICE_ACCOUNT_ID });
+    const nextPrefix = 753;
+    const expected = accountAddressBridge.deriveAccountAddress({
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      networkPrefix: nextPrefix,
+      signingAlgorithm: "ed25519",
+    }).accountId;
+
+    expect(store.syncChainNetworkPrefix(nextPrefix)).toBe(true);
+
+    expect(store.activeAccount?.accountId).toBe(expected);
+    expect(store.authority.accountId).toBe(expected);
+    expect(store.accounts).toHaveLength(1);
+  });
+
+  it("does not insert an empty account when preload cannot derive its identity", () => {
+    const store = useSessionStore();
+    vi.spyOn(window.iroha, "deriveAccountAddress").mockImplementation(() => {
+      throw new Error("Native address admission failed.");
+    });
+
+    expect(() =>
+      store.addAccount({
+        accountId: ALICE_ACCOUNT_ID,
+        publicKeyHex: ALICE_PUBLIC_KEY,
+      }),
+    ).toThrow("Native address admission failed.");
+
+    expect(store.accounts).toEqual([]);
+    expect(store.activeAccountId).toBeNull();
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it("does not overwrite an active account with an absent or invalid canonical identity", () => {
+    const store = useSessionStore();
+    store.addAccount({
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+    });
+    const original = { ...store.activeAccount };
+
+    for (const accountId of ["", "alice@wonderland", "not-an-account"]) {
+      expect(() =>
+        store.updateActiveAccount({ accountId, publicKeyHex: "" }),
+      ).toThrow("A canonical account identity is required.");
+      expect(store.activeAccount).toEqual(original);
+      expect(store.accounts).toHaveLength(1);
+    }
+  });
+
+  it("rejects an empty derived identity before adding it", () => {
+    const store = useSessionStore();
+    vi.spyOn(window.iroha, "deriveAccountAddress").mockReturnValue({
+      accountId: "",
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      signingAlgorithm: "ed25519",
+    });
+
+    expect(() => store.addAccount({ publicKeyHex: ALICE_PUBLIC_KEY })).toThrow(
+      "The account identity is not canonical for this network.",
+    );
+    expect(store.accounts).toEqual([]);
+    expect(store.activeAccountId).toBeNull();
+  });
+
+  it("hydrates only the exact v1 schema and NetworkId-bearing connection", async () => {
     localStorage.setItem(
       SESSION_STORAGE_KEY,
       JSON.stringify({
+        schema: SESSION_STORAGE_SCHEMA,
+        connection: TAIRA_CHAIN_PRESET.connection,
+        authority: {
+          accountId: ALICE_ACCOUNT_ID,
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: true,
+        },
         accounts: [
           {
             displayName: "Alice",
-            domain: "wonderland",
-            accountId: "abc@wonderland",
-            publicKeyHex: "abc",
-            signingAlgorithm: "  Secp256K1  ",
+            domain: "default",
+            accountId: ALICE_ACCOUNT_ID,
+            publicKeyHex: ALICE_PUBLIC_KEY,
+            signingAlgorithm: "ed25519",
             hasStoredSecret: true,
-          },
-          {
-            displayName: "Mallory",
-            domain: "wonderland",
-            accountId: "mallory@wonderland",
-            publicKeyHex: "def",
-            signingAlgorithm: { nested: "ml-dsa" },
-            hasStoredSecret: true,
+            localOnly: false,
           },
         ],
-        activeAccountId: "abc@wonderland",
+        activeAccountId: ALICE_ACCOUNT_ID,
+      }),
+    );
+
+    const store = useSessionStore();
+    await store.hydrate();
+
+    expect(store.connection).toEqual(TAIRA_CHAIN_PRESET.connection);
+    expect(store.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(store.authority.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(store.secretsHydrated).toBe(false);
+    expect(store.hasAccount).toBe(false);
+  });
+
+  it("hydrates local session state without waiting for the secure vault", async () => {
+    const isSecureVaultAvailable = vi.fn(
+      () => new Promise<boolean>(() => undefined),
+    );
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable,
+    };
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        schema: SESSION_STORAGE_SCHEMA,
+        connection: TAIRA_CHAIN_PRESET.connection,
         authority: {
-          accountId: "authority@wonderland",
-          signingAlgorithm: "ml-dsa\ned25519",
+          accountId: ALICE_ACCOUNT_ID,
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: true,
         },
+        accounts: [
+          {
+            displayName: "Alice",
+            domain: "default",
+            accountId: ALICE_ACCOUNT_ID,
+            publicKeyHex: ALICE_PUBLIC_KEY,
+            signingAlgorithm: "ed25519",
+            hasStoredSecret: true,
+            localOnly: false,
+          },
+        ],
+        activeAccountId: ALICE_ACCOUNT_ID,
       }),
     );
 
     const store = useSessionStore();
-    store.hydrate();
-    store.persistState();
+    await store.hydrate();
 
-    expect(store.accounts[0]?.signingAlgorithm).toBe("secp256k1");
-    expect(store.accounts[1]?.signingAlgorithm).toBe("ed25519");
-    expect(store.authority.signingAlgorithm).toBe("ed25519");
-    expect(snapshot().accounts[0].signingAlgorithm).toBe("secp256k1");
-    expect(snapshot().accounts[1].signingAlgorithm).toBe("ed25519");
-    expect(snapshot().authority.signingAlgorithm).toBe("ed25519");
+    expect(store.hydrated).toBe(true);
+    expect(store.activeAccount?.accountId).toBe(ALICE_ACCOUNT_ID);
+    expect(store.hasAccount).toBe(false);
+    expect(isSecureVaultAvailable).not.toHaveBeenCalled();
   });
 
-  it("does not rewrite persisted preset identity metadata", () => {
+  it("rejects secret-bearing session payloads instead of migrating them", async () => {
     localStorage.setItem(
       SESSION_STORAGE_KEY,
       JSON.stringify({
-        connection: {
-          ...MINAMOTO_CHAIN_PRESET.connection,
-          chainId: "sora nexus main net",
-          assetDefinitionId: "xor#universal",
+        schema: SESSION_STORAGE_SCHEMA,
+        connection: TAIRA_CHAIN_PRESET.connection,
+        authority: {
+          accountId: "",
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: false,
         },
+        accounts: [
+          {
+            displayName: "Alice",
+            domain: "default",
+            accountId: ALICE_ACCOUNT_ID,
+            publicKeyHex: ALICE_PUBLIC_KEY,
+            signingAlgorithm: "ed25519",
+            privateKeyHex: "11".repeat(32),
+            hasStoredSecret: true,
+            localOnly: false,
+          },
+        ],
+        activeAccountId: ALICE_ACCOUNT_ID,
       }),
     );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     const store = useSessionStore();
-    store.hydrate();
+    await store.hydrate();
 
-    expect(store.connection.toriiUrl).toBe(
-      MINAMOTO_CHAIN_PRESET.connection.toriiUrl,
-    );
-    expect(store.connection.chainId).toBe("sora nexus main net");
-    expect(store.connection.networkPrefix).toBe(
-      MINAMOTO_CHAIN_PRESET.connection.networkPrefix,
-    );
-    expect(store.connection.assetDefinitionId).toBe("xor#universal");
+    expect(store.accounts).toEqual([]);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    warn.mockRestore();
   });
 
-  it("preserves saved TAIRA faucet asset buckets on hydrate", () => {
-    const fundedAssetDefinitionId = "61CtjvNd9T3THAR65GsMVHr82Bjc";
+  it("discards unsupported session schemas instead of migrating them", async () => {
     localStorage.setItem(
       SESSION_STORAGE_KEY,
       JSON.stringify({
-        connection: {
-          ...TAIRA_CHAIN_PRESET.connection,
-          assetDefinitionId: fundedAssetDefinitionId,
-        },
+        connection: TAIRA_CHAIN_PRESET.connection,
+        account: { accountId: ALICE_ACCOUNT_ID },
       }),
     );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     const store = useSessionStore();
-    store.hydrate();
+    await store.hydrate();
 
-    expect(store.connection.toriiUrl).toBe(
-      TAIRA_CHAIN_PRESET.connection.toriiUrl,
-    );
-    expect(store.connection.chainId).toBe(
-      TAIRA_CHAIN_PRESET.connection.chainId,
-    );
-    expect(store.connection.networkPrefix).toBe(
-      TAIRA_CHAIN_PRESET.connection.networkPrefix,
-    );
-    expect(store.connection.assetDefinitionId).toBe(fundedAssetDefinitionId);
+    expect(store.connection).toEqual(DEFAULT_CHAIN_PRESET.connection);
+    expect(store.accounts).toEqual([]);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    warn.mockRestore();
   });
 
-  it("refreshes known preset asset metadata when endpoint metadata is saved", () => {
-    const store = useSessionStore();
-    store.$patch({
-      connection: {
-        ...TAIRA_CHAIN_PRESET.connection,
-        assetDefinitionId: "61CtjvNd9T3THAR65GsMVHr82Bjc",
+  it("rejects current-schema identities that need coercion or remapping", async () => {
+    const current = {
+      schema: SESSION_STORAGE_SCHEMA,
+      connection: TAIRA_CHAIN_PRESET.connection,
+      authority: {
+        accountId: "",
+        signingAlgorithm: "ed25519",
+        hasStoredSecret: false,
       },
-    });
+      accounts: [
+        {
+          displayName: "Alice",
+          domain: "default",
+          accountId: ALICE_ACCOUNT_ID,
+          publicKeyHex: ALICE_PUBLIC_KEY,
+          signingAlgorithm: "ed25519",
+          hasStoredSecret: true,
+          localOnly: false,
+        },
+      ],
+      activeAccountId: ALICE_ACCOUNT_ID,
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    for (const payload of [
+      {
+        ...current,
+        accounts: [{ ...current.accounts[0], accountId: BOB_ACCOUNT_ID }],
+      },
+      {
+        ...current,
+        accounts: [
+          {
+            ...current.accounts[0],
+            publicKeyHex: ALICE_PUBLIC_KEY.toLowerCase(),
+          },
+        ],
+      },
+      {
+        ...current,
+        accounts: [{ ...current.accounts[0], hasStoredSecret: 1 }],
+      },
+      { ...current, activeAccountId: BOB_ACCOUNT_ID },
+    ]) {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+      setActivePinia(createPinia());
+      const store = useSessionStore();
+      await store.hydrate();
+      expect(store.accounts).toEqual([]);
+      expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+    }
+    warn.mockRestore();
+  });
+
+  it("selecting a preset endpoint applies its exact chain identity", () => {
+    const store = useSessionStore();
 
     store.updateConnection({
       toriiUrl: MINAMOTO_CHAIN_PRESET.connection.toriiUrl,
-      chainId: MINAMOTO_CHAIN_PRESET.connection.chainId,
-      networkPrefix: MINAMOTO_CHAIN_PRESET.connection.networkPrefix,
     });
 
-    expect(store.connection.assetDefinitionId).toBe(
-      MINAMOTO_CHAIN_PRESET.connection.assetDefinitionId,
-    );
+    expect(store.connection).toEqual(MINAMOTO_CHAIN_PRESET.connection);
   });
 
-  it("preserves saved TAIRA faucet asset buckets during checked endpoint saves", () => {
-    const fundedAssetDefinitionId = "61CtjvNd9T3THAR65GsMVHr82Bjc";
+  it("refreshes secret flags from the secure vault", async () => {
     const store = useSessionStore();
-    store.$patch({
-      connection: {
-        ...TAIRA_CHAIN_PRESET.connection,
-        assetDefinitionId: fundedAssetDefinitionId,
-      },
-    });
-
-    store.updateConnection({
-      toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
-      chainId: TAIRA_CHAIN_PRESET.connection.chainId,
-      networkPrefix: TAIRA_CHAIN_PRESET.connection.networkPrefix,
-    });
-
-    expect(store.connection.assetDefinitionId).toBe(fundedAssetDefinitionId);
-  });
-
-  it("clears saved TAIRA faucet assets when the endpoint preset is explicit", () => {
-    const store = useSessionStore();
-    store.$patch({
-      connection: {
-        ...TAIRA_CHAIN_PRESET.connection,
-        assetDefinitionId: "61CtjvNd9T3THAR65GsMVHr82Bjc",
-      },
-    });
-
-    store.updateConnection(TAIRA_CHAIN_PRESET.connection);
-
-    expect(store.connection.assetDefinitionId).toBe("");
-  });
-
-  it("migrates legacy single-user snapshots", () => {
-    const legacy = {
-      connection: {
-        toriiUrl: "https://legacy-torii",
-        chainId: "legacy",
-        networkPrefix: 369,
-      },
-      user: {
-        displayName: "Legacy",
-        domain: "wonderland",
-        accountId: "legacy@wonderland",
-        publicKeyHex: "pub",
-        privateKeyHex: "priv",
-        hasStoredSecret: true,
-        ih58: "ih58",
-        compressed: "cmp",
-        compressedWarning: "",
-      },
-      authority: {
-        accountId: "auth@wonderland",
-        privateKeyHex: "beef",
-      },
-    };
-    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(legacy));
-
-    const store = useSessionStore();
-    store.hydrate();
-
-    expect(store.activeAccount?.accountId).toBe("legacy@wonderland");
-    expect(store.accounts).toHaveLength(1);
-    expect(store.connection.chainId).toBe("legacy");
-    expect(store.connection.toriiUrl).toBe("https://legacy-torii");
-  });
-
-  it("upgrades legacy account ids from stored canonical literals", () => {
-    const canonical = "testu1234567890abcdef1234567890";
-    const payload = {
-      connection: {
-        toriiUrl: "https://legacy-torii",
-        chainId: "legacy",
-        networkPrefix: 369,
-      },
-      accounts: [
-        {
-          displayName: "Alice",
-          domain: "wonderland",
-          accountId: "alice@wonderland",
-          publicKeyHex: "pub",
-          privateKeyHex: "priv",
-          hasStoredSecret: true,
-          ih58: canonical,
-          compressed: "",
-          compressedWarning: "",
-        },
-      ],
-      activeAccountId: "alice@wonderland",
-      authority: {
-        accountId: "alice@wonderland",
-        privateKeyHex: "beef",
-      },
-    };
-    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
-
-    const store = useSessionStore();
-    store.hydrate();
-
-    expect(store.accounts).toHaveLength(1);
-    expect(store.accounts[0]?.accountId).toBe(canonical);
-    expect(store.activeAccountId).toBe(canonical);
-    expect(store.authority.accountId).toBe(canonical);
-  });
-
-  it("derives canonical account ids from stored key material when bridge is available", () => {
-    const canonical = "testuDerivedFromPublicKey1234567890";
-    (window as any).iroha = {
-      deriveAccountAddress: () => ({
-        accountId: canonical,
-        i105AccountId: "testuDerivedVisible1234567890",
-        i105DefaultAccountId: "sorauDerivedDefault1234567890",
-        publicKeyHex: "ab".repeat(32),
-        accountIdWarning: "",
-      }),
-    };
-
-    const payload = {
-      connection: {
-        toriiUrl: "https://legacy-torii",
-        chainId: "legacy",
-        networkPrefix: 369,
-      },
-      accounts: [
-        {
-          displayName: "Legacy",
-          domain: "wonderland",
-          accountId: "legacy@wonderland",
-          publicKeyHex: "ab".repeat(32),
-          privateKeyHex: "priv",
-          hasStoredSecret: true,
-          ih58: "",
-          compressed: "",
-          compressedWarning: "",
-        },
-      ],
-      activeAccountId: "legacy@wonderland",
-    };
-    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
-
-    const store = useSessionStore();
-    store.hydrate();
-
-    expect(store.accounts[0]?.accountId).toBe(canonical);
-    expect(store.accounts[0]?.i105AccountId).toBe(
-      "testuDerivedVisible1234567890",
-    );
-    expect(store.activeAccountId).toBe(canonical);
-  });
-
-  it("rewrites stored native i105 ids back to the compatibility accountId field", () => {
-    (window as any).iroha = {
-      deriveAccountAddress: () => ({
-        accountId: "URpZvCompatAccountId1234567890",
-        i105AccountId: "testuVisibleNativeAccountId1234567890",
-        i105DefaultAccountId: "sorauDefaultNativeAccountId1234567890",
-        publicKeyHex: "ab".repeat(32),
-        accountIdWarning: "",
-      }),
-    };
-
-    const payload = {
-      connection: {
-        toriiUrl: "https://legacy-torii",
-        chainId: "legacy",
-        networkPrefix: 369,
-      },
-      accounts: [
-        {
-          displayName: "Native",
-          domain: "default",
-          accountId: "testuVisibleNativeAccountId1234567890",
-          publicKeyHex: "ab".repeat(32),
-          privateKeyHex: "priv",
-          hasStoredSecret: true,
-        },
-      ],
-      activeAccountId: "testuVisibleNativeAccountId1234567890",
-    };
-    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
-
-    const store = useSessionStore();
-    store.hydrate();
-
-    expect(store.accounts[0]?.accountId).toBe("URpZvCompatAccountId1234567890");
-    expect(store.accounts[0]?.i105AccountId).toBe(
-      "testuVisibleNativeAccountId1234567890",
-    );
-    expect(store.activeAccountId).toBe("URpZvCompatAccountId1234567890");
-  });
-
-  it("adopts a chain-reported network prefix and re-derives stored account literals", () => {
-    (window as any).iroha = {
-      deriveAccountAddress: ({ networkPrefix }: { networkPrefix: number }) => ({
-        accountId:
-          networkPrefix === 369
-            ? "testuAliceCompat1234567890"
-            : "n42uAliceCompat1234567890",
-        i105AccountId:
-          networkPrefix === 369
-            ? "testuAliceCompat1234567890"
-            : "n42uAliceCompat1234567890",
-        i105DefaultAccountId: "sorauAliceDefault1234567890",
-        publicKeyHex: "ab".repeat(32),
-        accountIdWarning: "",
-      }),
-    };
-
-    const store = useSessionStore();
-    store.$patch({
-      connection: {
-        ...store.connection,
-        networkPrefix: 42,
-      },
-      accounts: [
-        {
-          displayName: "Alice",
-          domain: "default",
-          accountId: "n42uAliceCompat1234567890",
-          publicKeyHex: "ab".repeat(32),
-          privateKeyHex: "cd".repeat(32),
-          hasStoredSecret: true,
-          localOnly: false,
-        },
-      ],
-      activeAccountId: "n42uAliceCompat1234567890",
-      authority: {
-        accountId: "n42uAliceCompat1234567890",
-        privateKeyHex: "deadbeef",
-      },
-    });
-
-    expect(store.syncChainNetworkPrefix(369)).toBe(true);
-
-    expect(store.connection.networkPrefix).toBe(369);
-    expect(store.accounts[0]?.accountId).toBe("testuAliceCompat1234567890");
-    expect(store.accounts[0]?.i105AccountId).toBe("testuAliceCompat1234567890");
-    expect(store.activeAccountId).toBe("testuAliceCompat1234567890");
-    expect(store.authority.accountId).toBe("testuAliceCompat1234567890");
-  });
-
-  it("re-derives stored account literals when connection metadata changes", () => {
-    (window as any).iroha = {
-      deriveAccountAddress: ({ networkPrefix }: { networkPrefix: number }) => ({
-        accountId:
-          networkPrefix === 42
-            ? "n42uAliceCompat1234567890"
-            : "testuAliceCompat1234567890",
-        i105AccountId:
-          networkPrefix === 42
-            ? "n42uAliceCompat1234567890"
-            : "testuAliceCompat1234567890",
-        i105DefaultAccountId: "sorauAliceDefault1234567890",
-        publicKeyHex: "ab".repeat(32),
-        accountIdWarning: "",
-      }),
-    };
-
-    const store = useSessionStore();
-    store.$patch({
-      accounts: [
-        {
-          displayName: "Alice",
-          domain: "default",
-          accountId: "testuAliceCompat1234567890",
-          publicKeyHex: "ab".repeat(32),
-          privateKeyHex: "cd".repeat(32),
-          hasStoredSecret: true,
-          localOnly: false,
-        },
-      ],
-      activeAccountId: "testuAliceCompat1234567890",
-      authority: {
-        accountId: "testuAliceCompat1234567890",
-        privateKeyHex: "deadbeef",
-      },
-    });
-
-    store.updateConnection({
-      toriiUrl: "http://localhost:8080",
-      chainId: "local-chain",
-      networkPrefix: 42,
-    });
-
-    expect(store.connection.chainId).toBe("local-chain");
-    expect(store.connection.networkPrefix).toBe(42);
-    expect(store.accounts[0]?.accountId).toBe("n42uAliceCompat1234567890");
-    expect(store.activeAccountId).toBe("n42uAliceCompat1234567890");
-    expect(store.authority.accountId).toBe("n42uAliceCompat1234567890");
-  });
-
-  it("ignores invalid chain-reported network prefixes", () => {
-    const store = useSessionStore();
-    const before = store.connection.networkPrefix;
-
-    expect(store.syncChainNetworkPrefix(16384)).toBe(false);
-    expect(store.connection.networkPrefix).toBe(before);
-  });
-
-  it("updates the active account in place", () => {
-    const store = useSessionStore();
-    store.addAccount({
-      displayName: "First",
-      domain: "wonderland",
-      accountId: "first@wonderland",
-      publicKeyHex: "pub",
-      privateKeyHex: "priv",
-      hasStoredSecret: true,
-      localOnly: false,
-    });
-
-    store.updateActiveAccount({ displayName: "Renamed" });
-
-    expect(store.activeAccount?.displayName).toBe("Renamed");
-    expect(store.activeAccount?.accountId).toBe("first@wonderland");
-  });
-
-  it("normalizes the legacy wonderland example domain to default for canonical accounts", () => {
-    const store = useSessionStore();
-    store.addAccount({
-      displayName: "Alice",
-      domain: "wonderland",
-      accountId: "6cmzPVPX8AmHxBYtL9tbVfEPntBHMDWKCn8NRwxRXGDMjz5QWhdyboK",
-      publicKeyHex: "pub",
-      privateKeyHex: "priv",
-      localOnly: true,
-    });
-
-    expect(store.activeAccount?.domain).toBe("default");
-  });
-
-  it("rewrites stored SORA-native account literals onto the TAIRA prefix", () => {
-    const store = useSessionStore();
-    store.updateConnection(TAIRA_CHAIN_PRESET.connection);
     store.addAccount({
       displayName: "Alice",
       domain: "default",
-      accountId: "sorauLegacyVisibleAccount1234567890",
-      i105AccountId: "",
-      i105DefaultAccountId: "sorauLegacyVisibleAccount1234567890",
-      publicKeyHex: "",
-      privateKeyHex: "priv",
-      localOnly: true,
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      hasStoredSecret: false,
+      localOnly: false,
     });
+    store.updateAuthority({ accountId: ALICE_ACCOUNT_ID });
+    const listAccountSecretFlags = vi.fn(async () => ({
+      [ALICE_ACCOUNT_ID]: true,
+    }));
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable: vi.fn(async () => true),
+      listAccountSecretFlags,
+    };
 
-    expect(store.activeAccount?.accountId).toBe(
-      "testuLegacyVisibleAccount1234567890",
-    );
-    expect(store.activeAccount?.i105AccountId).toBe(
-      "testuLegacyVisibleAccount1234567890",
-    );
-    expect(store.activeAccount?.i105DefaultAccountId).toBe(
-      "sorauLegacyVisibleAccount1234567890",
+    await store.syncStoredSecrets();
+
+    expect(listAccountSecretFlags).toHaveBeenCalledTimes(1);
+    expect(listAccountSecretFlags).toHaveBeenCalledWith({
+      accountIds: [ALICE_ACCOUNT_ID],
+    });
+    expect(store.activeAccount?.hasStoredSecret).toBe(true);
+    expect(store.authority.hasStoredSecret).toBe(true);
+    expect(store.secretsHydrated).toBe(true);
+    expect(store.hasAccount).toBe(true);
+    expect(snapshot().connection.networkId).toBe(
+      DEFAULT_CHAIN_PRESET.connection.networkId,
     );
   });
 
-  it("rewrites stored TAIRA-native account literals onto the mainnet prefix", () => {
+  it("deduplicates concurrent vault synchronization", async () => {
     const store = useSessionStore();
-    store.$patch({
-      connection: {
-        ...TAIRA_CHAIN_PRESET.connection,
-      },
-      accounts: [
-        {
-          displayName: "Alice",
-          domain: "default",
-          accountId: "testuLegacyVisibleAccount1234567890",
-          i105AccountId: "testuLegacyVisibleAccount1234567890",
-          i105DefaultAccountId: "",
-          publicKeyHex: "",
-          privateKeyHex: "priv",
-          localOnly: true,
-        },
-      ],
-      activeAccountId: "testuLegacyVisibleAccount1234567890",
-      authority: {
-        accountId: "testuLegacyVisibleAccount1234567890",
-        privateKeyHex: "beef",
-      },
+    store.addAccount({
+      displayName: "Alice",
+      domain: "default",
+      accountId: ALICE_ACCOUNT_ID,
+      publicKeyHex: ALICE_PUBLIC_KEY,
+      hasStoredSecret: false,
+      localOnly: false,
     });
-
-    store.updateConnection(MINAMOTO_CHAIN_PRESET.connection);
-
-    expect(store.connection.networkPrefix).toBe(753);
-    expect(store.activeAccount?.accountId).toBe(
-      "sorauLegacyVisibleAccount1234567890",
+    let resolveFlags: ((flags: Record<string, boolean>) => void) | undefined;
+    const listAccountSecretFlags = vi.fn(
+      () =>
+        new Promise<Record<string, boolean>>((resolve) => {
+          resolveFlags = resolve;
+        }),
     );
-    expect(store.activeAccount?.i105AccountId).toBe(
-      "sorauLegacyVisibleAccount1234567890",
-    );
-    expect(store.activeAccountId).toBe("sorauLegacyVisibleAccount1234567890");
-    expect(store.authority.accountId).toBe(
-      "sorauLegacyVisibleAccount1234567890",
-    );
-  });
+    (window as { iroha?: unknown }).iroha = {
+      ...accountAddressBridge,
+      isSecureVaultAvailable: vi.fn(async () => true),
+      listAccountSecretFlags,
+    };
 
-  it("keeps custom chain profiles disabled while preserving the active connection", () => {
-    const store = useSessionStore();
-    store.updateConnection({
-      toriiUrl: "http://127.0.0.1:8080",
-      chainId: "testus",
-      networkPrefix: 99,
-    });
-    store.addCustomChain({
-      label: "Local devnet",
-      chainId: "ignored-chain",
-      toriiUrl: "http://127.0.0.1:9090",
-      assetDefinitionId: "asset#local",
-      networkPrefix: 123,
-    });
-    expect(store.customChains).toHaveLength(0);
-    expect(store.connection.chainId).toBe("testus");
-    expect(store.connection.toriiUrl).toBe("http://127.0.0.1:8080");
-    expect(store.connection.networkPrefix).toBe(99);
-    expect(store.connection.assetDefinitionId).toBe("asset#local");
+    const first = store.syncStoredSecrets();
+    const second = store.syncStoredSecrets();
+    await Promise.resolve();
+    await Promise.resolve();
 
-    store.persistState();
-    const persisted = snapshot();
-    expect(persisted.customChains).toHaveLength(0);
-
-    store.removeCustomChain("local-devnet");
-    expect(store.customChains).toHaveLength(0);
-  });
-
-  it("normalizes custom Torii endpoints and accepts loaded chain metadata", () => {
-    const store = useSessionStore();
-
-    store.updateConnection({
-      toriiUrl: " http://127.0.0.1:8080/ ",
-      chainId: "custom-chain",
-      networkPrefix: 99,
-    });
-
-    expect(store.connection.toriiUrl).toBe("http://127.0.0.1:8080");
-    expect(store.connection.chainId).toBe("custom-chain");
-    expect(store.connection.networkPrefix).toBe(99);
-  });
-
-  it("applies known preset metadata when only the endpoint changes", () => {
-    const store = useSessionStore();
-    store.updateConnection({
-      toriiUrl: "http://127.0.0.1:8080",
-      chainId: "00000000-0000-0000-0000-000000000000",
-      networkPrefix: 1,
-    });
-
-    store.updateConnection({
-      toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
-    });
-
-    expect(store.connection.toriiUrl).toBe(
-      TAIRA_CHAIN_PRESET.connection.toriiUrl,
-    );
-    expect(store.connection.chainId).toBe(
-      TAIRA_CHAIN_PRESET.connection.chainId,
-    );
-    expect(store.connection.networkPrefix).toBe(
-      TAIRA_CHAIN_PRESET.connection.networkPrefix,
-    );
-  });
-
-  it("keeps checked metadata when a preset endpoint reports different values", () => {
-    const store = useSessionStore();
-
-    store.updateConnection({
-      toriiUrl: TAIRA_CHAIN_PRESET.connection.toriiUrl,
-      chainId: "checked-live-chain",
-      networkPrefix: 42,
-    });
-
-    expect(store.connection.toriiUrl).toBe(
-      TAIRA_CHAIN_PRESET.connection.toriiUrl,
-    );
-    expect(store.connection.chainId).toBe("checked-live-chain");
-    expect(store.connection.networkPrefix).toBe(42);
-  });
-
-  it("preserves an invalid saved endpoint so it fails closed", () => {
-    localStorage.setItem(
-      SESSION_STORAGE_KEY,
-      JSON.stringify({
-        connection: {
-          toriiUrl: "ftp://not-supported",
-          chainId: "custom-chain",
-          networkPrefix: 99,
-        },
-      }),
-    );
-
-    const store = useSessionStore();
-    store.hydrate();
-
-    expect(store.connection.toriiUrl).toBe("ftp://not-supported");
-    expect(store.connection.chainId).toBe("custom-chain");
-    expect(store.connection.networkPrefix).toBe(99);
+    expect(listAccountSecretFlags).toHaveBeenCalledTimes(1);
+    resolveFlags?.({ [ALICE_ACCOUNT_ID]: true });
+    await Promise.all([first, second]);
+    expect(store.activeAccount?.hasStoredSecret).toBe(true);
   });
 });

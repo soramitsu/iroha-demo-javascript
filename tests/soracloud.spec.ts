@@ -1,339 +1,208 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildSoraCloudHfStatusQuery,
-  deriveSoraCloudModelName,
-  deriveSoraCloudPublicUrls,
-  deriveSoraCloudServiceName,
-  missingSoraCloudHfStatus,
-  normalizeSoraCloudHfStatusPayload,
-  normalizeSoraCloudStatusPayload,
-  sortSoraCloudDeployments,
-  soraCloudStatusTone,
-  summarizeSoraCloudDeployments,
-  unavailableSoraCloudStatus,
+  buildSoraCloudHfLeaseStatusQuery,
+  isActiveSoraCloudHfLeaseMember,
+  normalizeSoraCloudHfLeaseSelector,
+  normalizeSoraCloudHfLeaseStatusPayload,
+  SORACLOUD_HF_LEASE_CLIENT_CAPABILITIES,
+  validateSoraCloudBaseFee,
   validateSoraCloudLeaseAssetDefinitionId,
   validateSoraCloudServiceName,
-  type SoraCloudDeployment,
 } from "@/utils/soracloud";
 
-const deployment = (
-  status: SoraCloudDeployment["status"],
-  updatedAtMs: number | null,
-  monthlyXor: number | null,
-): SoraCloudDeployment => ({
-  id: `${status}-${updatedAtMs ?? "pending"}`,
-  name: `${status} deployment`,
-  status,
-  replicas: null,
-  targetReplicas: null,
-  requestsPerMinute: null,
-  monthlyXor,
-  updatedAtMs,
-  services: [],
-  events: [],
+const checksum = (body: string): string => {
+  let crc = 0xffff;
+  const consume = (byte: number) => {
+    crc ^= byte << 8;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc =
+        (crc & 0x8000) !== 0
+          ? ((crc << 1) ^ 0x1021) & 0xffff
+          : (crc << 1) & 0xffff;
+    }
+  };
+  for (const byte of new TextEncoder().encode(`hash:${body}`)) consume(byte);
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+};
+
+const canonicalHash = (byte: string): string => {
+  const body = `${byte.repeat(31)}${Number.parseInt(byte, 16) % 2 ? byte : "01"}`;
+  return `hash:${body}#${checksum(body)}`;
+};
+
+const SOURCE_ID = canonicalHash("11");
+const POOL_ID = canonicalHash("21");
+const ACCOUNT_ID = "testu4soracloudwallet";
+const ASSET_ID = "61CtjvNd9T3THAR65GsMVHr82Bjc";
+const REVISION = "0123456789abcdef0123456789abcdef01234567";
+
+const statusFixture = () => ({
+  schema_version: 1,
+  source: {
+    schema_version: 1,
+    source_id: SOURCE_ID,
+    repo_id: "openai/gpt-oss",
+    resolved_revision: REVISION,
+    created_at_ms: 1_760_000_000_000,
+    updated_at_ms: 1_760_000_001_000,
+  },
+  pool: {
+    schema_version: 1,
+    pool_id: POOL_ID,
+    source_id: SOURCE_ID,
+    storage_class: "warm",
+    lease_asset_definition_id: ASSET_ID,
+    base_fee: "1.25",
+    lease_term_ms: 604_800_000,
+    window_started_at_ms: 1_760_000_000_000,
+    window_expires_at_ms: 1_760_604_800_000,
+    active_member_count: 1,
+    status: { status: "Active", value: null },
+    queued_next_window: null,
+  },
+  member: {
+    schema_version: 1,
+    pool_id: POOL_ID,
+    source_id: SOURCE_ID,
+    account_id: ACCOUNT_ID,
+    status: { status: "Active", value: null },
+    joined_at_ms: 1_760_000_000_000,
+    updated_at_ms: 1_760_000_001_000,
+    total_paid: "1.25",
+    total_refunded: "0",
+    last_charge: "1.25",
+    service_bindings: ["gpt_oss_service"],
+    apartment_bindings: [],
+  },
+  latest_audit_event: {
+    schema_version: 1,
+    sequence: 9,
+    action: { action: "CreateWindow", value: null },
+    pool_id: POOL_ID,
+    source_id: SOURCE_ID,
+    account_id: ACCOUNT_ID,
+    occurred_at_ms: 1_760_000_000_000,
+    active_member_count: 1,
+    charged: "1.25",
+    refunded: "0",
+    lease_expires_at_ms: 1_760_604_800_000,
+    service_name: "gpt_oss_service",
+    apartment_name: null,
+  },
+  audit_event_count: 9,
+  storage_base_fee: "1.25",
 });
 
-describe("SoraCloud utilities", () => {
-  it("summarizes only live deployment records supplied by a caller", () => {
-    expect(
-      summarizeSoraCloudDeployments([
-        deployment("healthy", 100, 80),
-        deployment("deploying", 200, 120),
-        deployment("warning", 300, null),
-        deployment("failed", 400, 300),
-        deployment("paused", 500, Number.NaN),
-        deployment("unknown", null, 60),
-      ]),
-    ).toEqual({
-      total: 6,
-      healthy: 1,
-      deploying: 1,
-      attention: 2,
-      paused: 1,
-      monthlyXor: 560,
+describe("current SoraCloud HF shared-lease contract", () => {
+  it("builds the exact immutable status selector", () => {
+    const selector = normalizeSoraCloudHfLeaseSelector({
+      repoId: "openai/gpt-oss",
+      revision: REVISION,
+      storageClass: "warm",
+      leaseTermMs: 604_800_000,
+      accountId: ACCOUNT_ID,
     });
-  });
-
-  it("sorts deployments by operational risk and latest activity", () => {
-    expect(
-      sortSoraCloudDeployments([
-        deployment("paused", 500, 0),
-        deployment("healthy", 100, 0),
-        deployment("failed", 200, 0),
-        deployment("warning", 300, 0),
-        deployment("deploying", 400, 0),
-        deployment("unknown", null, 0),
-      ]).map((item) => item.status),
-    ).toEqual([
-      "failed",
-      "warning",
-      "deploying",
-      "healthy",
-      "paused",
-      "unknown",
-    ]);
-  });
-
-  it("maps statuses to existing pill tones", () => {
-    expect(soraCloudStatusTone("healthy")).toBe("positive");
-    expect(soraCloudStatusTone("deploying")).toBe("warning");
-    expect(soraCloudStatusTone("warning")).toBe("warning");
-    expect(soraCloudStatusTone("failed")).toBe("error");
-    expect(soraCloudStatusTone("paused")).toBe("muted");
-    expect(soraCloudStatusTone("unknown")).toBe("muted");
-  });
-
-  it("normalizes control-plane service snapshots from live status", () => {
-    const status = normalizeSoraCloudStatusPayload({
-      schema_version: 1,
-      control_plane: {
-        schema_version: 1,
-        service_count: 1,
-        audit_event_count: 2,
-        services: [
-          {
-            service_name: "demo-hf",
-            current_version: "hf-generated-v1",
-            revision_count: 1,
-            config_generation: 0,
-            secret_generation: 0,
-            config_entry_count: 0,
-            secret_entry_count: 0,
-            service_lease_status: { status: "Active" },
-            public_discovery_url: "https://demo.mon.taira.sora.org/",
-            latest_revision: {
-              sequence: 7,
-              service_version: "hf-generated-v1",
-              route_host: "demo",
-              signed_by: "ed25519:abc",
-            },
-          },
-        ],
-        recent_audit_events: [],
-      },
+    expect(selector).toEqual({
+      repoId: "openai/gpt-oss",
+      revision: REVISION,
+      storageClass: "warm",
+      leaseTermMs: 604_800_000,
+      accountId: ACCOUNT_ID,
     });
-
-    expect(status.available).toBe(true);
-    expect(status.serviceCount).toBe(1);
-    expect(status.auditEventCount).toBe(2);
-    expect(status.services[0]).toMatchObject({
-      name: "demo-hf",
-      status: "healthy",
-      currentVersion: "hf-generated-v1",
-      revisionCount: 1,
-      latestSequence: 7,
-    });
-    expect(status.services[0].publicUrls).toContain(
-      "https://demo.mon.taira.sora.org/",
+    expect(buildSoraCloudHfLeaseStatusQuery(selector).toString()).toBe(
+      `repo_id=openai%2Fgpt-oss&revision=${REVISION}&storage_class=warm&lease_term_ms=604800000&account_id=${ACCOUNT_ID}`,
     );
   });
 
-  it("normalizes current TAIRA service route and rollout fields", () => {
-    const status = normalizeSoraCloudStatusPayload({
-      schema_version: 1,
-      control_plane: {
-        schema_version: 1,
-        service_count: 1,
-        audit_event_count: 18,
-        services: [
-          {
-            service_name: "hayahi_live",
-            current_version: "0.1.6",
-            revision_count: 7,
-            config_generation: 0,
-            secret_generation: 0,
-            config_entry_count: 0,
-            secret_entry_count: 0,
-            service_lease_status: { status: "Active", value: null },
-            active_rollout: {
-              rollout_handle: "hayahi_live:rollout:17",
-              stage: { stage: "Canary", value: null },
-              traffic_percent: 20,
-            },
-            public_discovery_url:
-              "https://taira.sora.org/sorafs/cid/demo/index.json",
-            latest_revision: {
-              route_host: "taira.sora.org",
-              route_path_prefix: "/api/v1",
-              base_url: "https://taira.sora.org/api/v1/",
-              sequence: 17,
-              service_version: "0.1.6",
-              signed_by: "ed25519:abc",
-            },
-          },
-        ],
-        recent_audit_events: [],
-      },
-    });
-
-    expect(status.services[0]).toMatchObject({
-      name: "hayahi_live",
-      status: "deploying",
-      rolloutStage: "Canary",
-      rolloutPercent: 20,
-      routeHost: "taira.sora.org",
-      latestSequence: 17,
-    });
-    expect(status.services[0].publicUrls).toEqual([
-      "https://taira.sora.org/sorafs/cid/demo/index.json",
-      "https://taira.sora.org/api/v1/",
-    ]);
-  });
-
-  it("keeps unavailable endpoints distinct from empty live service lists", () => {
-    const unavailable = unavailableSoraCloudStatus(
-      "This Torii endpoint does not expose the SoraCloud API yet.",
-      404,
-    );
-    const empty = normalizeSoraCloudStatusPayload({
-      schema_version: 1,
-      control_plane: {
-        schema_version: 1,
-        services: [],
-        service_count: 0,
-        audit_event_count: 0,
-        recent_audit_events: [],
-      },
-    });
-
-    expect(unavailable.available).toBe(false);
-    expect(unavailable.statusCode).toBe(404);
-    expect(empty.available).toBe(true);
-    expect(empty.services).toEqual([]);
-  });
-
-  it("rejects malformed-200 status payloads instead of inventing an empty service list", () => {
-    expect(() => normalizeSoraCloudStatusPayload({})).toThrow("schema_version");
+  it("rejects mutable refs and ambiguous repositories", () => {
     expect(() =>
-      normalizeSoraCloudStatusPayload({
-        schemaVersion: 1,
-        controlPlane: {
-          schemaVersion: 1,
-          serviceCount: 0,
-          auditEventCount: 0,
-          services: [],
-          recentAuditEvents: [],
-        },
-      }),
-    ).toThrow("non-canonical fields");
-    expect(() =>
-      normalizeSoraCloudStatusPayload({
-        schema_version: 1,
-        control_plane: {
-          schema_version: 1,
-          service_count: 1,
-          audit_event_count: 0,
-          services: [],
-          recent_audit_events: [],
-        },
-      }),
-    ).toThrow("does not match");
-  });
-
-  it("rejects malformed service items instead of filtering or fabricating names", () => {
-    expect(() =>
-      normalizeSoraCloudStatusPayload({
-        schema_version: 1,
-        control_plane: {
-          schema_version: 1,
-          service_count: 1,
-          audit_event_count: 0,
-          services: [{ serviceName: "legacy-service" }],
-          recent_audit_events: [],
-        },
-      }),
-    ).toThrow("non-canonical fields");
-    expect(() =>
-      normalizeSoraCloudStatusPayload({
-        schema_version: 1,
-        control_plane: {
-          schema_version: 1,
-          service_count: 1,
-          audit_event_count: 0,
-          services: [null],
-          recent_audit_events: [],
-        },
-      }),
-    ).toThrow("must be an object");
-  });
-
-  it("builds the complete current HF status query", () => {
-    expect(
-      buildSoraCloudHfStatusQuery({
-        repoId: " OpenAI/Demo ",
-        revision: " main ",
+      normalizeSoraCloudHfLeaseSelector({
+        repoId: "gpt-oss",
+        revision: "main",
         storageClass: "warm",
-        leaseTermMs: 86_400_000,
-        accountId: " testuAlice ",
+        leaseTermMs: 1,
       }),
-    ).toEqual({
-      repo_id: "OpenAI/Demo",
-      revision: "main",
-      storage_class: "warm",
-      lease_term_ms: 86_400_000,
-      account_id: "testuAlice",
-    });
+    ).toThrow(/namespace\/repository/);
     expect(() =>
-      buildSoraCloudHfStatusQuery({
-        repoId: "",
+      normalizeSoraCloudHfLeaseSelector({
+        repoId: "openai/gpt-oss.git",
+        revision: REVISION,
         storageClass: "warm",
-        leaseTermMs: 86_400_000,
+        leaseTermMs: 1,
       }),
-    ).toThrow("Hugging Face repo is required");
+    ).toThrow(/namespace\/repository/);
   });
 
-  it("keeps HF source 404 distinct from API unavailability", () => {
-    expect(missingSoraCloudHfStatus("The source was not found.", 404)).toEqual({
-      found: false,
-      statusCode: 404,
-      message: "The source was not found.",
-      raw: null,
+  it("normalizes one exact closed V1 status response", () => {
+    const status = normalizeSoraCloudHfLeaseStatusPayload(statusFixture(), {
+      repoId: "openai/gpt-oss",
+      revision: REVISION,
+      storageClass: "warm",
+      leaseTermMs: 604_800_000,
+      accountId: ACCOUNT_ID,
     });
-    expect(normalizeSoraCloudHfStatusPayload({ state: "deploying" })).toEqual({
-      found: true,
-      raw: { state: "deploying" },
-    });
+    expect(status.source.source_id).toBe(SOURCE_ID);
+    expect(status.pool?.status).toEqual({ status: "Active", value: null });
+    expect(status.member?.service_bindings).toEqual(["gpt_oss_service"]);
+    expect(status.latest_audit_event?.action.action).toBe("CreateWindow");
+    expect(isActiveSoraCloudHfLeaseMember(status)).toBe(true);
   });
 
-  it("derives safe model and service names from a Hugging Face repo", () => {
-    expect(deriveSoraCloudModelName("OpenAI/Demo Model")).toBe("demo-model");
-    const serviceName = deriveSoraCloudServiceName(
-      "OpenAI/Demo Model",
-      "testu0123456789abcdef",
+  it("accepts a source without a pool or wallet membership", () => {
+    const fixture = statusFixture();
+    fixture.pool = null as never;
+    fixture.member = null as never;
+    fixture.latest_audit_event = null as never;
+    fixture.audit_event_count = 0;
+    fixture.storage_base_fee = "0";
+    const status = normalizeSoraCloudHfLeaseStatusPayload(fixture);
+    expect(status.pool).toBeNull();
+    expect(status.member).toBeNull();
+    expect(isActiveSoraCloudHfLeaseMember(status)).toBe(false);
+  });
+
+  it("rejects aliases, unexpected fields, identity drift, and bad hash CRCs", () => {
+    expect(() =>
+      normalizeSoraCloudHfLeaseStatusPayload({
+        ...statusFixture(),
+        deployments: [],
+      }),
+    ).toThrow(/unexpected deployments/);
+
+    const mismatched = statusFixture();
+    mismatched.member.source_id = canonicalHash("31");
+    expect(() => normalizeSoraCloudHfLeaseStatusPayload(mismatched)).toThrow(
+      /member identity/,
     );
-    expect(validateSoraCloudServiceName(serviceName)).toBe(true);
+
+    const badHash = statusFixture();
+    badHash.source.source_id = `${SOURCE_ID.slice(0, -4)}0000`;
+    expect(() => normalizeSoraCloudHfLeaseStatusPayload(badHash)).toThrow(
+      /canonical Norito hash/,
+    );
   });
 
-  it("accepts canonical lease asset ids and rejects aliases", () => {
-    expect(
-      validateSoraCloudLeaseAssetDefinitionId("61CtjvNd9T3THAR65GsMVHr82Bjc"),
-    ).toBe(true);
+  it("keeps leave and renew visibly unavailable without typed SDK codecs", () => {
+    expect(SORACLOUD_HF_LEASE_CLIENT_CAPABILITIES).toMatchObject({
+      status: true,
+      join: true,
+      leave: false,
+      renew: false,
+    });
+    expect(SORACLOUD_HF_LEASE_CLIENT_CAPABILITIES.unavailableReason).toContain(
+      "no typed HF lease leave/renew provenance and instruction codecs",
+    );
+  });
+
+  it("validates current join fields without accepting asset aliases", () => {
+    expect(validateSoraCloudServiceName("gpt_oss_service")).toBe(true);
+    expect(validateSoraCloudServiceName("gpt oss service")).toBe(false);
+    expect(validateSoraCloudLeaseAssetDefinitionId(ASSET_ID)).toBe(true);
     expect(validateSoraCloudLeaseAssetDefinitionId("xor#universal")).toBe(
       false,
     );
-  });
-
-  it("uses discovery and Mon gateway URLs without inventing Torii service paths", () => {
-    const urls = deriveSoraCloudPublicUrls({
-      latest_revision: {
-        route_host: "demo",
-        base_url: "https://edge.example.test/demo",
-      },
-    });
-
-    expect(urls).toContain("https://demo.mon.taira.sora.org/");
-    expect(urls).toContain("https://edge.example.test/demo");
-    expect(urls.some((url) => url.includes("taira.sora.org/demo"))).toBe(false);
-  });
-
-  it("does not append the Mon gateway suffix to full route hosts", () => {
-    const urls = deriveSoraCloudPublicUrls({
-      latest_revision: {
-        route_host: "taira.sora.org",
-        base_url: "https://taira.sora.org/api/v1/",
-      },
-    });
-
-    expect(urls).toEqual(["https://taira.sora.org/api/v1/"]);
+    expect(validateSoraCloudBaseFee("0.000000001")).toBe(true);
+    expect(validateSoraCloudBaseFee("0")).toBe(false);
+    expect(validateSoraCloudBaseFee("01")).toBe(false);
   });
 });

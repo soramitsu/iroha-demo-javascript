@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeChainMetadata,
   normalizeNetworkPrefixValue,
-  parseFirstReleaseChainMetadataPayload,
 } from "@/utils/chainMetadata";
 
 describe("chain metadata utilities", () => {
@@ -23,53 +22,15 @@ describe("chain metadata utilities", () => {
       "Torii endpoint did not expose a chain ID.",
     );
     expect(() =>
-      normalizeChainMetadata({ chainId: "chain-alpha", networkPrefix: 16384 }),
+      normalizeChainMetadata({ chainId: "chain-alpha", networkPrefix: 65536 }),
     ).toThrow("Torii endpoint did not expose a valid network prefix.");
-  });
-
-  it("parses the exact first-release endpoint payload", () => {
-    expect(
-      parseFirstReleaseChainMetadataPayload({
-        chain_id: "chain-alpha",
-        network_prefix: 369,
-      }),
-    ).toEqual({
-      chainId: "chain-alpha",
-      networkPrefix: 369,
-    });
-  });
-
-  it("rejects nested values, aliases, string prefixes, and unknown fields", () => {
-    expect(() =>
-      parseFirstReleaseChainMetadataPayload({
-        network: { chain_id: "chain-alpha", network_prefix: 369 },
-      }),
-    ).toThrow(/missing or unknown fields/u);
-    expect(() =>
-      parseFirstReleaseChainMetadataPayload({
-        chainId: "chain-alpha",
-        networkPrefix: 369,
-      }),
-    ).toThrow(/missing or unknown fields/u);
-    expect(() =>
-      parseFirstReleaseChainMetadataPayload({
-        chain_id: "chain-alpha",
-        network_prefix: "369",
-      }),
-    ).toThrow(/network_prefix/u);
-    expect(() =>
-      parseFirstReleaseChainMetadataPayload({
-        chain_id: "chain-alpha",
-        network_prefix: 369,
-        account_id: "testuCoincidental",
-      }),
-    ).toThrow(/missing or unknown fields/u);
   });
 
   it("normalizes only valid network prefix values", () => {
     expect(normalizeNetworkPrefixValue("369")).toBe(369);
     expect(normalizeNetworkPrefixValue("")).toBeNull();
     expect(normalizeNetworkPrefixValue("   ")).toBeNull();
-    expect(normalizeNetworkPrefixValue(16_384)).toBeNull();
+    expect(normalizeNetworkPrefixValue(65_535)).toBe(65_535);
+    expect(normalizeNetworkPrefixValue(65_536)).toBeNull();
   });
 });

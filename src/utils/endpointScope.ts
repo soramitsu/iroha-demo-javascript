@@ -1,17 +1,21 @@
 import { normalizeEndpointUrl } from "./endpoint";
-import type { EndpointInspection } from "../types/endpointInspection";
+import { normalizeNetworkIdLiteral } from "./networkId";
+import type {
+  EndpointIdentityEvidenceSource,
+  EndpointInspection,
+} from "../types/endpointInspection";
 
-export const ENDPOINT_DERIVED_STORAGE_VERSION = "v2";
+export const ENDPOINT_DERIVED_STORAGE_VERSION = "v3";
 
 export interface EndpointIdentityScopeInput {
   toriiUrl: string;
-  observedChainId: string;
+  observedNetworkId: string;
   observedNetworkPrefix: number;
 }
 
 export interface EndpointIdentityScope {
   origin: string;
-  chainId: string;
+  networkId: string;
   networkPrefix: number;
   storageSegment: string;
 }
@@ -34,29 +38,27 @@ export const buildEndpointIdentityScope = (
     );
   }
   const origin = endpoint.origin;
-  const chainId = input.observedChainId.trim();
-  if (!chainId) {
-    throw new Error(
-      "Observed chain ID is required for endpoint-derived storage.",
-    );
-  }
+  const networkId = normalizeNetworkIdLiteral(
+    input.observedNetworkId,
+    "Observed NetworkId",
+  );
   if (
     !Number.isInteger(input.observedNetworkPrefix) ||
     input.observedNetworkPrefix < 0 ||
-    input.observedNetworkPrefix > 0x3fff
+    input.observedNetworkPrefix > 0xffff
   ) {
     throw new Error(
-      "Observed network prefix must be an integer between 0 and 16383.",
+      "Observed network prefix must be an integer between 0 and 65535.",
     );
   }
   return {
     origin,
-    chainId,
+    networkId,
     networkPrefix: input.observedNetworkPrefix,
     storageSegment: [
       ENDPOINT_DERIVED_STORAGE_VERSION,
       encodeURIComponent(origin),
-      encodeURIComponent(chainId),
+      encodeURIComponent(networkId),
       String(input.observedNetworkPrefix),
     ].join(":"),
   };
@@ -78,18 +80,24 @@ export const buildEndpointDerivedStorageKey = (
   return [normalizedNamespace, scope.storageSegment, ...suffix].join(":");
 };
 
+// Only the public account bootstrap supplies the identity used to scope wallet data.
+export const isAuthoritativeEndpointIdentitySource = (
+  source: EndpointIdentityEvidenceSource,
+): boolean => source === "account-capabilities-v1";
+
 export const getTrustedEndpointIdentityScopeInput = (
   inspection: EndpointInspection,
 ): EndpointIdentityScopeInput | null => {
-  if (!inspection.observed || inspection.identityStatus === "conflicting") {
+  if (
+    !inspection.observed?.networkId ||
+    inspection.identityStatus !== "matched"
+  ) {
     return null;
   }
   const hasMatchingAuthoritativeEvidence = inspection.evidence.some(
     (entry) =>
-      (entry.source === "governance-capabilities-v1" ||
-        entry.source === "chain-metadata" ||
-        entry.source === "blocked-deployment-fingerprint") &&
-      entry.identity.chainId === inspection.observed?.chainId &&
+      isAuthoritativeEndpointIdentitySource(entry.source) &&
+      entry.identity.networkId === inspection.observed?.networkId &&
       entry.identity.networkPrefix === inspection.observed?.networkPrefix,
   );
   if (!hasMatchingAuthoritativeEvidence) {
@@ -97,7 +105,7 @@ export const getTrustedEndpointIdentityScopeInput = (
   }
   return {
     toriiUrl: inspection.toriiUrl,
-    observedChainId: inspection.observed.chainId,
+    observedNetworkId: inspection.observed.networkId,
     observedNetworkPrefix: inspection.observed.networkPrefix,
   };
 };

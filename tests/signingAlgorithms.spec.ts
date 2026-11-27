@@ -3,9 +3,17 @@ import {
   DEFAULT_SIGNING_ALGORITHM,
   normalizeStoredSigningAlgorithm,
   signingAlgorithmLabel,
+  walletSigningAlgorithms,
 } from "@/utils/signingAlgorithms";
 
 describe("signing algorithm metadata helpers", () => {
+  it("offers only algorithms supported by both the wallet flows and runtime", () => {
+    expect(walletSigningAlgorithms(["secp256k1", "ed25519", "ml-dsa"])).toEqual(
+      ["ed25519"],
+    );
+    expect(walletSigningAlgorithms(["secp256k1"])).toEqual([]);
+    expect(walletSigningAlgorithms([])).toEqual([]);
+  });
   it("normalizes stored printable identifiers without requiring Ed25519", () => {
     expect(normalizeStoredSigningAlgorithm("  Secp256K1  ")).toBe("secp256k1");
     expect(

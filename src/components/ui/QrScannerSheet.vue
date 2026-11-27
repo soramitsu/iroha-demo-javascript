@@ -21,7 +21,7 @@ withDefaults(
     description?: string;
     closeLabel?: string;
   }>(),
-  { description: "", closeLabel: "Close" },
+  { description: "", closeLabel: "" },
 );
 
 defineEmits<{ close: [] }>();
