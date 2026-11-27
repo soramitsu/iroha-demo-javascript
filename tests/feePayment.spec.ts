@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildAuthorityFeePaymentIntent,
@@ -79,5 +81,18 @@ describe("transaction fee-payment intents", () => {
     expect(() => extractIvmFeeContext(metadata, "SCCP burn record")).toThrow(
       "requires a positive safe-integer gas_limit from governed material",
     );
+  });
+
+  it("keeps retired fee keys out of every preload transaction's metadata", () => {
+    // The current data model refuses gas_asset_id, gas_limit and fee_sponsor in
+    // transaction metadata; the fee comes from the quoted fee_payment intent.
+    const preload = readFileSync(
+      resolve(__dirname, "../electron/preload.ts"),
+      "utf8",
+    );
+    for (const key of ["gas_asset_id", "gas_limit", "fee_sponsor"]) {
+      expect(preload).not.toMatch(new RegExp(`\\b${key}\\s*:`, "u"));
+    }
+    expect(preload).not.toContain("withRequiredGasAssetMetadata");
   });
 });

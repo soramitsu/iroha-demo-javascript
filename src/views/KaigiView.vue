@@ -114,6 +114,9 @@
     <p v-if="errorMessage" class="helper kaigi-error" role="alert">
       {{ errorMessage }}
     </p>
+    <InlineAlert v-if="hostSignalPollFailed" tone="warning">
+      {{ t("Connection error") }} · {{ t("Waiting for signal") }}
+    </InlineAlert>
 
     <section v-if="!showCallStage" class="card kaigi-overview-card">
       <header class="card-header kaigi-header">
@@ -697,7 +700,7 @@ import {
   watch,
 } from "vue";
 import { useAppI18n } from "@/composables/useAppI18n";
-import { AppDialog } from "@/components/ui";
+import { AppDialog, InlineAlert } from "@/components/ui";
 import {
   createKaigiMeeting,
   endKaigiMeeting,
@@ -909,6 +912,7 @@ const statusMessage = ref(
   t("Create a meeting link to invite another wallet user."),
 );
 const errorMessage = ref("");
+const hostSignalPollFailed = ref(false);
 const audioEnabled = ref(true);
 const videoEnabled = ref(true);
 const mediaBusy = ref(false);
@@ -1511,6 +1515,7 @@ const clearRemoteStream = () => {
 
 const clearHostSignalPolling = () => {
   hostSignalContextVersion += 1;
+  hostSignalPollFailed.value = false;
   if (hostSignalPollTimerId !== null) {
     window.clearInterval(hostSignalPollTimerId);
     hostSignalPollTimerId = null;
@@ -2025,6 +2030,8 @@ const startHostSignalWatch = async () => {
     }
     hostSignalPollBusy = true;
     pollAttempts += 1;
+    const afterTimestampMs =
+      hostLastSignalAtMs.value || hostMeetingCreatedAtMs.value;
     try {
       const signals = await pollKaigiMeetingSignals({
         toriiUrl,
@@ -2033,12 +2040,13 @@ const startHostSignalWatch = async () => {
         accountId: hostAccountId,
         callId,
         hostKaigiKeys,
-        afterTimestampMs:
-          hostLastSignalAtMs.value || hostMeetingCreatedAtMs.value || undefined,
+        // The exact IPC schema refuses a present-but-undefined field.
+        ...(afterTimestampMs ? { afterTimestampMs } : {}),
       });
       if (!contextIsActive()) {
         return;
       }
+      hostSignalPollFailed.value = false;
       const nextSignal = signals.find(
         (signal) => !seenHostSignalHashes.has(signal.entrypointHash),
       );
@@ -2054,8 +2062,10 @@ const startHostSignalWatch = async () => {
       if (contextIsActive()) {
         clearHostSignalPolling();
       }
-    } catch (_error) {
-      // The bounded interval retries temporary indexing and transport failures.
+    } catch {
+      if (contextIsActive()) {
+        hostSignalPollFailed.value = true;
+      }
     } finally {
       if (contextVersion === hostSignalContextVersion) {
         hostSignalPollBusy = false;
@@ -2086,6 +2096,9 @@ const startHostSignalWatch = async () => {
       watchId = await watchKaigiCallEvents(
         {
           toriiUrl,
+          chainId: session.connection.chainId,
+          networkPrefix: session.connection.networkPrefix,
+          accountId: hostAccountId,
           callId,
         },
         async (event: KaigiCallEvent) => {
@@ -2125,6 +2138,14 @@ const startHostSignalWatch = async () => {
             return;
           }
           hostSignalReconnectAttempts = 0;
+          if (
+            event.kind === "relay_manifest_updated" ||
+            event.kind === "usage_updated"
+          ) {
+            // Browser-native 1:1 media uses no relay manifest and shows no
+            // usage billing: these only prove the stream is healthy.
+            return;
+          }
           await checkSignals();
         },
       );
@@ -2490,7 +2511,11 @@ const createMeetingLink = async () => {
         networkPrefix: session.connection.networkPrefix,
         hostAccountId: activeAccount.value.accountId,
         callId,
-        title: meetingTitle.value.trim() || undefined,
+        // The exact IPC schema refuses a present-but-undefined field, so an
+        // untitled meeting omits the optional title instead.
+        ...(meetingTitle.value.trim()
+          ? { title: meetingTitle.value.trim() }
+          : {}),
         scheduledStartMs,
         meetingCode,
         inviteSecretBase64Url,

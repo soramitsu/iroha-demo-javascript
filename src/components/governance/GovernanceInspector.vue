@@ -65,27 +65,17 @@
 
     <section class="inspector-section">
       <p class="inspector-kicker">{{ t("Strict contract verified") }}</p>
-      <h2>{{ t("Mandatory private Parliament") }}</h2>
+      <h2>{{ t("Capabilities") }}</h2>
       <dl>
         <div>
-          <dt>{{ t("Private ballot protocol") }}</dt>
-          <dd class="mono">{{ protocolLabel }}</dd>
+          <dt>{{ t("Observed height") }}</dt>
+          <dd>
+            {{ governance.capabilities?.currentHeight ?? t("Unavailable") }}
+          </dd>
         </div>
         <div>
           <dt>{{ t("Parliament bodies") }}</dt>
           <dd>{{ bodyCount }}</dd>
-        </div>
-        <div>
-          <dt>{{ t("Maximum retries") }}</dt>
-          <dd>
-            {{ governance.capabilities?.maxBallotRetries ?? t("Unavailable") }}
-          </dd>
-        </div>
-        <div>
-          <dt>{{ t("Corpus bound") }}</dt>
-          <dd>
-            {{ governance.capabilities?.maxCorpusEntries ?? t("Unavailable") }}
-          </dd>
         </div>
       </dl>
     </section>
@@ -129,9 +119,6 @@ const shortAccount = computed(() => {
     ? `${value.slice(0, 11)}…${value.slice(-7)}`
     : value || t("Not connected");
 });
-const protocolLabel = computed(
-  () => governance.capabilities?.privateBallotProtocol ?? t("Unavailable"),
-);
 const bodyCount = computed(() =>
   governance.capabilities
     ? Object.keys(governance.capabilities.targetBodySizes).length

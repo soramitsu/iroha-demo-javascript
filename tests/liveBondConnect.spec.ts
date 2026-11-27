@@ -19,6 +19,7 @@ import {
   type IrohaConnectConfirmation,
   type IrohaConnectWalletContext,
 } from "../electron/irohaConnectBoundary";
+import { walletRawSigningDependencies } from "./helpers/irohaConnectRawSigning";
 import {
   defaultConnectTransactionDecoder,
   reviewConnectTransactionPayload,
@@ -172,6 +173,9 @@ describe.skipIf(!LIVE)(
             signatureBase64: bytesToBase64(signature),
           };
         },
+        // This ephemeral account registers no off-chain signing key, so the
+        // boundary refuses raw requests; only transactions are signed here.
+        ...walletRawSigningDependencies({ accountPrivateKey: walletKey }),
       });
       boundary.setContext(context);
       await call("POST", "/api/admin/signing", { mode: "connect" });
@@ -215,7 +219,7 @@ describe.skipIf(!LIVE)(
               socket.send(base64ToBytes(approved.frameBase64));
               return;
             }
-            const processed = boundary.processFrame({
+            const processed = await boundary.processFrame({
               sessionToken,
               frameBase64: bytesToBase64(bytes),
             });

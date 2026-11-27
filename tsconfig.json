@@ -39,6 +39,9 @@
       ],
       "@iroha/iroha-js/transaction-codec": [
         "node_modules/.cache/iroha-sdk-compat/active/transaction-codec.d.ts"
+      ],
+      "@iroha/connect-widget/sakura": [
+        "../iroha/javascript/iroha_connect_widget/sakura.d.ts"
       ]
     }
   },

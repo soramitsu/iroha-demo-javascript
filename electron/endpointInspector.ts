@@ -1,8 +1,14 @@
-import { nodeFetch } from "./nodeFetch";
+import {
+  NODE_FETCH_MAX_RESPONSE_BYTES_CEILING,
+  nodeFetch,
+  type NodeFetchOptions,
+} from "./nodeFetch";
+import { rethrowNativeBindingError } from "./preload-utils";
 import { parseRetryAfterMs, withBoundedHttpGetRetry } from "./httpReadRetry";
 import { normalizeChainMetadata } from "../src/utils/chainMetadata";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import {
+  FINALIZED_TRANSACTION_OPERATIONS,
   canAttemptFaucetIdentityChallenge,
   isEndpointFeatureOperationSupported,
   normalizeEndpointOperation,
@@ -32,19 +38,24 @@ import {
   TAIRA_TORII_URL,
   isTairaTestnetEndpoint,
 } from "../src/utils/firstReleaseNetworkIdentity";
+import { GOVERNANCE_WRITE_FEATURE_OPERATIONS } from "../src/utils/governanceWriteActions";
 import {
   pinMatchesIdentity,
   type NetworkIdentityPin,
   type ObservedNetworkIdentity,
 } from "../src/utils/networkIdentity";
 import {
+  ENDPOINT_IDENTITY_TIMEOUT_MS,
   discoverEndpointNetworkIdentity,
   type NetworkIdentityDiscovery,
 } from "./networkIdentityDiscovery";
+import { readGovernanceCapabilitiesIdentityV1 } from "./governanceCapabilities";
+export { ENDPOINT_IDENTITY_TIMEOUT_MS } from "./networkIdentityDiscovery";
 
 type FetchLike = (
   input: Parameters<typeof fetch>[0],
   init?: RequestInit,
+  options?: NodeFetchOptions,
 ) => Promise<Response>;
 
 /**
@@ -59,11 +70,58 @@ export type EndpointIdentityPins = {
   ): Promise<NetworkIdentityPin>;
 };
 
+/**
+ * Canonically authenticated `GET /v1/gov/capabilities` request. Torii serves
+ * governance capabilities only to an authenticated account, so the caller
+ * builds the headers from signing material it holds; keys never reach the
+ * inspector.
+ */
+export type GovernanceCrossCheckRequestInit = Readonly<{
+  method: "GET";
+  headers: HeadersInit;
+  redirect: "error";
+}>;
+
+/** What a governance cross-check signer may bind its request to. */
+export type GovernanceCrossCheckContext = Readonly<{
+  toriiUrl: string;
+  /**
+   * Trusted NetworkId the endpoint's account capabilities report: the pinned
+   * identity, or the one both public sources agree on for first use and an
+   * official TAIRA reset.
+   */
+  networkId: string;
+  networkPrefix: number;
+  /**
+   * Whether the genesis block confirmed this identity in this inspection.
+   * Only then can a write be authorized, so write signers require it.
+   */
+  publicSourcesAgree: boolean;
+  features: EndpointFeatureMap;
+}>;
+
+/**
+ * Signs the governance cross-check on demand; keys stay with the signer.
+ * The inspector calls it only for a release write profile whose account
+ * capabilities report a trusted identity, so an endpoint without one never
+ * causes vault access. Returning `null` skips the cross-check.
+ */
+export type GovernanceCrossCheckRequestBuilder = (
+  context: GovernanceCrossCheckContext,
+) => Promise<GovernanceCrossCheckRequestInit | null>;
+
 export type EndpointInspectorOptions = {
   identityPins: EndpointIdentityPins;
   fetchImpl?: FetchLike;
   now?: () => number;
   timeoutMs?: number;
+  /**
+   * Enables the optional authenticated governance cross-check. Governance
+   * capabilities can only contradict the public account-capabilities identity
+   * (and then block writes); they are never an identity source, and an
+   * unavailable or upgraded governance contract leaves the identity untouched.
+   */
+  governanceRequestBuilder?: GovernanceCrossCheckRequestBuilder;
 };
 
 type ProbeResult = {
@@ -71,10 +129,15 @@ type ProbeResult = {
   openApiOperations?: string[];
 };
 
-const DEFAULT_TIMEOUT_MS = 5_000;
 const MAX_TIMEOUT_MS = 60_000;
-// The public Torii OpenAPI document is ~4 MiB and keeps growing.
-const MAX_ENDPOINT_INSPECTION_JSON_BYTES = 8 * 1024 * 1024;
+// The public Torii OpenAPI document is ~4 MiB and keeps growing, so it gets a
+// longer budget than the small identity reads.
+const OPENAPI_TIMEOUT_MS = 45_000;
+// The OpenAPI inventory gets its own transport and JSON budget; the identity
+// and governance reads keep their small limits.
+const MAX_OPENAPI_JSON_BYTES = NODE_FETCH_MAX_RESPONSE_BYTES_CEILING;
+const MAX_GOVERNANCE_CAPABILITIES_JSON_BYTES = 64 * 1024;
+const GOVERNANCE_CAPABILITIES_PATH = "/v1/gov/capabilities";
 const HTTP_DISCOVERY_METHODS = [
   "get",
   "post",
@@ -84,12 +147,10 @@ const HTTP_DISCOVERY_METHODS = [
 ] as const;
 const SORACLOUD_HF_SHARED_LEASE_CONTRACT_OPERATION =
   "CONTRACT /v1/soracloud/hf/lease exact-v1";
-const FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS = [
-  "GET /v1/pipeline/transactions/status",
-  "GET /v1/explorer/transactions/{hash}",
-  "GET /v1/explorer/blocks/{identifier}",
-  "GET /v1/explorer/metrics",
-] as const;
+const FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS =
+  FINALIZED_TRANSACTION_OPERATIONS.filter((operation) =>
+    operation.startsWith("GET "),
+  );
 
 /**
  * Only these exact HTTPS origin/profile pairs can become write-authorized.
@@ -119,17 +180,9 @@ const FEATURE_OPERATION_REQUIREMENTS: Record<
   EndpointFeature,
   readonly string[]
 > = {
-  accountRegistration: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
+  accountRegistration: FINALIZED_TRANSACTION_OPERATIONS,
   accountOnboarding: ["POST /v1/accounts/onboard"],
-  assetTransfers: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
+  assetTransfers: FINALIZED_TRANSACTION_OPERATIONS,
   faucetClaim: [
     "GET /v1/accounts/faucet/policy",
     "GET /v1/accounts/faucet/puzzle",
@@ -138,45 +191,28 @@ const FEATURE_OPERATION_REQUIREMENTS: Record<
     "GET /v1/pipeline/transactions/status",
   ],
   kaigiMeetings: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+    // Joining reads the call record and the host reads participant answers.
+    "GET /v1/kaigi/calls/{call_id}",
+    "GET /v1/kaigi/calls/{call_id}/signals",
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
   governanceWrites: [
-    "POST /v1/fees/quote",
-    "GET /v1/gov/capabilities",
-    "POST /v1/gov/citizens/draft",
-    "POST /v1/gov/parliament/attempts/draft",
-    "GET /v1/gov/parliament/attempts/{governance_attempt_id}",
-    "GET /v1/gov/parliament/ballots/{ballot_attempt_id}/casting-context",
-    "POST /v1/gov/parliament/ballots/{ballot_attempt_id}/casting-proof",
-    "GET /v1/gov/parliament/ballots/{ballot_attempt_id}/release-context",
-    "POST /v1/gov/parliament/ballots/{ballot_attempt_id}/partial-release",
-    "POST /v1/gov/parliament/transitions/draft",
-    "POST /v1/gov/ballots/plain",
-    "POST /v1/gov/ballots/zk-v1",
-    "POST /v1/gov/ballots/zk-v1/ballot-proof",
-    "GET /v1/validation-fee/proposals",
-    "GET /v1/validation-fee/proposals/{proposal_id}",
-    "POST /v1/validation-fee/proposals/draft",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+    // Only the citizen registration and validation-fee policy proposal the
+    // wallet implements; no ballot, attempt or transition route is requested.
+    ...GOVERNANCE_WRITE_FEATURE_OPERATIONS,
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
-  stakingWrites: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
-  ],
+  stakingWrites: FINALIZED_TRANSACTION_OPERATIONS,
   subscriptionWrites: [
-    "POST /v1/fees/quote",
-    "POST /v1/pipeline/transactions",
+    "GET /v1/subscriptions/plans",
+    "GET /v1/subscriptions/{subscription_id}",
     "POST /v1/subscriptions",
     "POST /v1/subscriptions/{subscription_id}/pause",
     "POST /v1/subscriptions/{subscription_id}/resume",
     "POST /v1/subscriptions/{subscription_id}/cancel",
     "POST /v1/subscriptions/{subscription_id}/keep",
     "POST /v1/subscriptions/{subscription_id}/charge-now",
-    ...FINALIZED_TRANSACTION_EVIDENCE_OPERATIONS,
+    ...FINALIZED_TRANSACTION_OPERATIONS,
   ],
   soraCloudHfSharedLease: [
     "POST /v1/soracloud/hf/lease/join",
@@ -197,6 +233,7 @@ const fetchWithTimeout = async (
   fetchImpl: FetchLike,
   endpoint: string,
   timeoutMs: number,
+  fetchOptions?: NodeFetchOptions,
 ): Promise<Response> => {
   const controller = new AbortController();
   const timeout = setTimeout(
@@ -208,11 +245,15 @@ const fetchWithTimeout = async (
     try {
       return await withBoundedHttpGetRetry(
         async () => {
-          const response = await fetchImpl(endpoint, {
-            method: "GET",
-            headers: { Accept: "application/json" },
-            signal: controller.signal,
-          });
+          const response = await fetchImpl(
+            endpoint,
+            {
+              method: "GET",
+              headers: { Accept: "application/json" },
+              signal: controller.signal,
+            },
+            fetchOptions,
+          );
           if (response.status !== 429) {
             return response;
           }
@@ -237,15 +278,15 @@ const fetchWithTimeout = async (
   }
 };
 
-const parseJsonResponse = async (response: Response): Promise<unknown> => {
+const parseOpenApiDocument = async (response: Response): Promise<unknown> => {
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().includes("json")) {
     return null;
   }
   try {
     return await readBoundedJsonResponse(response, {
-      label: "Endpoint inspection response",
-      maximumBytes: MAX_ENDPOINT_INSPECTION_JSON_BYTES,
+      label: "Endpoint OpenAPI document",
+      maximumBytes: MAX_OPENAPI_JSON_BYTES,
       requireApplicationJson: true,
     });
   } catch {
@@ -253,18 +294,20 @@ const parseJsonResponse = async (response: Response): Promise<unknown> => {
   }
 };
 
-const readOpenApiOperations = (payload: unknown): string[] => {
+// `undefined` means the document carries no readable operation inventory,
+// which is reported as unavailable instead of as an endpoint without routes.
+const readOpenApiOperations = (payload: unknown): string[] | undefined => {
   if (
     !payload ||
     typeof payload !== "object" ||
     Array.isArray(payload) ||
     !("paths" in payload)
   ) {
-    return [];
+    return undefined;
   }
   const paths = (payload as { paths?: unknown }).paths;
   if (!paths || typeof paths !== "object" || Array.isArray(paths)) {
-    return [];
+    return undefined;
   }
   const operations: string[] = [];
   for (const [path, pathItem] of Object.entries(paths)) {
@@ -808,6 +851,7 @@ const probeOpenApi = async (
       fetchImpl,
       `${baseUrl}/openapi.json`,
       timeoutMs,
+      { maxResponseBytes: MAX_OPENAPI_JSON_BYTES },
     );
     if (!response.ok) {
       return { reachedEndpoint: true };
@@ -815,11 +859,76 @@ const probeOpenApi = async (
     return {
       reachedEndpoint: true,
       openApiOperations: readOpenApiOperations(
-        await parseJsonResponse(response),
+        await parseOpenApiDocument(response),
       ),
     };
   } catch {
     return { reachedEndpoint: false };
+  }
+};
+
+type GovernanceCrossCheck = {
+  networkId: string;
+  networkPrefix: number;
+};
+
+/**
+ * Read the optional governance cross-check. Every way the endpoint can fail
+ * the read (no answer, 401/404, timeout, an unreadable document) yields
+ * `null`: endpoint identity never depends on governance capabilities. The
+ * observation needs no native binding, and a native binding fault is a wallet
+ * fault that is rethrown instead of being reported as an unavailable endpoint.
+ */
+const probeGovernanceCrossCheck = async (
+  baseUrl: string,
+  fetchImpl: FetchLike,
+  timeoutMs: number,
+  requestInit: GovernanceCrossCheckRequestInit,
+): Promise<GovernanceCrossCheck | null> => {
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(new Error("Endpoint probe timed out.")),
+    timeoutMs,
+  );
+  try {
+    // The canonical authentication nonce is single-use, so this is not retried.
+    const response = await fetchImpl(
+      `${baseUrl}${GOVERNANCE_CAPABILITIES_PATH}`,
+      {
+        method: requestInit.method,
+        headers: requestInit.headers,
+        redirect: requestInit.redirect,
+        signal: controller.signal,
+      },
+    );
+    if (!response.ok) {
+      return null;
+    }
+    return readGovernanceCapabilitiesIdentityV1(
+      await readBoundedJsonResponse(response, {
+        label: "Governance capabilities",
+        maximumBytes: MAX_GOVERNANCE_CAPABILITIES_JSON_BYTES,
+        requireApplicationJson: true,
+      }),
+    );
+  } catch (error) {
+    rethrowNativeBindingError(error);
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+};
+
+/** A signer that cannot sign skips the optional cross-check. */
+const buildGovernanceCrossCheckRequest = async (
+  builder: GovernanceCrossCheckRequestBuilder,
+  context: GovernanceCrossCheckContext,
+): Promise<GovernanceCrossCheckRequestInit | null> => {
+  try {
+    return await builder(context);
+  } catch (error) {
+    rethrowNativeBindingError(error);
+    return null;
   }
 };
 
@@ -859,6 +968,7 @@ const diagnosticFor = (input: {
   observed: EndpointChainIdentity | null;
   writeProfile: boolean;
   discovery: NetworkIdentityDiscovery | null;
+  governanceConflict: string | null;
   networkIdentity: EndpointNetworkIdentity;
   pinError: string | null;
 }): EndpointDiagnostic => {
@@ -885,7 +995,7 @@ const diagnosticFor = (input: {
       return {
         code: "endpoint_identity_conflict",
         message:
-          `Endpoint network identity sources disagree. ${input.discovery?.status === "conflicting" ? input.discovery.detail : ""} Reads remain available; writes are blocked.`.replace(
+          `Endpoint network identity sources disagree. ${input.discovery?.status === "conflicting" ? input.discovery.detail : (input.governanceConflict ?? "")} Reads remain available; writes are blocked.`.replace(
             /\s+/gu,
             " ",
           ),
@@ -913,6 +1023,7 @@ const diagnosticFor = (input: {
 
 const evidenceFromDiscovery = (
   discovery: NetworkIdentityDiscovery,
+  governance: GovernanceCrossCheck | null,
   expected: EndpointChainIdentity,
   observedAtMs: number,
 ): EndpointIdentityEvidence[] => {
@@ -939,6 +1050,17 @@ const evidenceFromDiscovery = (
         chainId: expected.chainId,
         networkPrefix: expected.networkPrefix,
         networkId: genesis.identity.networkId,
+      },
+      observedAtMs,
+    });
+  }
+  if (governance) {
+    evidence.push({
+      source: "governance-capabilities",
+      identity: {
+        chainId: expected.chainId,
+        networkPrefix: governance.networkPrefix,
+        networkId: governance.networkId,
       },
       observedAtMs,
     });
@@ -970,7 +1092,7 @@ export const inspectEndpoint = async (
   const now = options.now ?? Date.now;
   const observedAtMs = now();
   const fetchImpl = options.fetchImpl ?? nodeFetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? ENDPOINT_IDENTITY_TIMEOUT_MS;
   if (!options.identityPins) {
     throw new TypeError(
       "Endpoint inspection requires a network identity pin store.",
@@ -992,43 +1114,127 @@ export const inspectEndpoint = async (
   }
   const writeProfile = isFirstReleaseWriteProfile(toriiUrl, configuredExpected);
 
-  const [discovery, openApi] = await Promise.all([
-    discoverEndpointNetworkIdentity(toriiUrl, { fetchImpl, timeoutMs }),
-    probeOpenApi(toriiUrl, fetchImpl, timeoutMs),
-  ]);
+  const openApiProbe = probeOpenApi(
+    toriiUrl,
+    fetchImpl,
+    options.timeoutMs ?? OPENAPI_TIMEOUT_MS,
+  );
+  const discovery = await discoverEndpointNetworkIdentity(toriiUrl, {
+    fetchImpl,
+    timeoutMs,
+  });
+
+  // Identity comes from the public account capabilities, cross-checked against
+  // the genesis block. Governance capabilities can only contradict it.
+  const publicIdentity =
+    discovery.capabilities.reached && discovery.capabilities.identity
+      ? discovery.capabilities.identity
+      : null;
 
   let pin: NetworkIdentityPin | null = null;
   let pinError: string | null = null;
+  try {
+    pin = await options.identityPins.read(toriiUrl);
+  } catch (error) {
+    pinError = error instanceof Error ? error.message : String(error);
+  }
+  const candidate = discovery.status === "verified" ? discovery.identity : null;
+
+  // The cross-check binds canonical authentication to an exact, trusted
+  // NetworkId: the pinned identity the account capabilities still report, or
+  // the one both public sources agree on where the pin would adopt it (first
+  // use, official TAIRA reset). A missing genesis block does not hide a
+  // contradiction of an already trusted identity.
+  const releaseProfile =
+    writeProfile &&
+    pinError === null &&
+    publicIdentity?.networkPrefix === configuredExpected.networkPrefix &&
+    discovery.status !== "conflicting";
+  let crossCheckIdentity: { networkId: string; networkPrefix: number } | null =
+    null;
+  if (releaseProfile && publicIdentity) {
+    if (
+      candidate &&
+      (pin === null ||
+        pinMatchesIdentity(pin, candidate) ||
+        isTairaTestnetEndpoint(toriiUrl, candidate.networkPrefix))
+    ) {
+      crossCheckIdentity = candidate;
+    } else if (
+      pin &&
+      pin.networkId === publicIdentity.networkId &&
+      pin.networkPrefix === publicIdentity.networkPrefix
+    ) {
+      crossCheckIdentity = {
+        networkId: pin.networkId,
+        networkPrefix: pin.networkPrefix,
+      };
+    }
+  }
+
+  const openApi = await openApiProbe;
+  let governance: GovernanceCrossCheck | null = null;
+  const builder = options.governanceRequestBuilder;
+  if (builder && crossCheckIdentity) {
+    const requestInit = await buildGovernanceCrossCheckRequest(builder, {
+      toriiUrl,
+      networkId: crossCheckIdentity.networkId,
+      networkPrefix: crossCheckIdentity.networkPrefix,
+      publicSourcesAgree: candidate !== null,
+      features: featureMapFor(openApi.openApiOperations ?? null),
+    });
+    governance = requestInit
+      ? await probeGovernanceCrossCheck(
+          toriiUrl,
+          fetchImpl,
+          timeoutMs,
+          requestInit,
+        )
+      : null;
+  }
+  const governanceConflict =
+    governance &&
+    publicIdentity &&
+    (governance.networkId !== publicIdentity.networkId ||
+      (publicIdentity.networkPrefix !== undefined &&
+        governance.networkPrefix !== publicIdentity.networkPrefix))
+      ? `Governance capabilities report ${governance.networkId} (prefix ${governance.networkPrefix}) but account capabilities report ${publicIdentity.networkId} (prefix ${publicIdentity.networkPrefix ?? "unknown"}).`
+      : null;
+
   let identityState: EndpointNetworkIdentity["state"] = "unpinned";
-  const verified = discovery.status === "verified" ? discovery.identity : null;
+  // A contradicted identity is never pinned, refreshed or reported as observed.
+  const verified = candidate && !governanceConflict ? candidate : null;
   const prefixMatches =
     verified !== null &&
     verified.networkPrefix === configuredExpected.networkPrefix;
-  try {
-    pin = await options.identityPins.read(toriiUrl);
-    if (verified && prefixMatches && writeProfile) {
-      const hadPin = pin !== null;
-      if (
-        !pin ||
-        (isTairaTestnetEndpoint(toriiUrl, verified.networkPrefix) &&
-          !pinMatchesIdentity(pin, verified))
-      ) {
-        pin = await options.identityPins.pinFirstUse(toriiUrl, verified);
+  if (pinError === null) {
+    try {
+      if (verified && prefixMatches && writeProfile) {
+        const hadPin = pin !== null;
+        if (
+          !pin ||
+          (isTairaTestnetEndpoint(toriiUrl, verified.networkPrefix) &&
+            !pinMatchesIdentity(pin, verified))
+        ) {
+          pin = await options.identityPins.pinFirstUse(toriiUrl, verified);
+        }
+        identityState = pinMatchesIdentity(pin, verified)
+          ? hadPin
+            ? "matches-pin"
+            : "pinned-now"
+          : "changed";
+      } else if (pin) {
+        identityState =
+          verified && !pinMatchesIdentity(pin, verified)
+            ? "changed"
+            : "unpinned";
+        if (verified && pinMatchesIdentity(pin, verified)) {
+          identityState = "matches-pin";
+        }
       }
-      identityState = pinMatchesIdentity(pin, verified)
-        ? hadPin
-          ? "matches-pin"
-          : "pinned-now"
-        : "changed";
-    } else if (pin) {
-      identityState =
-        verified && !pinMatchesIdentity(pin, verified) ? "changed" : "unpinned";
-      if (verified && pinMatchesIdentity(pin, verified)) {
-        identityState = "matches-pin";
-      }
+    } catch (error) {
+      pinError = error instanceof Error ? error.message : String(error);
     }
-  } catch (error) {
-    pinError = error instanceof Error ? error.message : String(error);
   }
 
   const expected: EndpointChainIdentity = pin
@@ -1051,7 +1257,7 @@ export const inspectEndpoint = async (
   let identityStatus: EndpointInspection["identityStatus"];
   if (discovery.status === "unreachable" && !openApi.reachedEndpoint) {
     identityStatus = "unreachable";
-  } else if (discovery.status === "conflicting") {
+  } else if (discovery.status === "conflicting" || governanceConflict) {
     identityStatus = "conflicting";
   } else if (!verified) {
     identityStatus = "unverified";
@@ -1085,6 +1291,7 @@ export const inspectEndpoint = async (
     checkedAtMs: observedAtMs,
     evidence: evidenceFromDiscovery(
       discovery,
+      governance,
       configuredExpected,
       observedAtMs,
     ),
@@ -1096,6 +1303,7 @@ export const inspectEndpoint = async (
       observed,
       writeProfile,
       discovery,
+      governanceConflict,
       networkIdentity,
       pinError,
     }),
@@ -1206,7 +1414,9 @@ export class EndpointFeatureUnsupportedError extends Error {
     const availability = inspection.features[feature];
     const missing = availability.missingOperations.join(", ");
     super(
-      `[endpoint_feature_unsupported] Endpoint does not advertise the required ${feature} write operations${missing ? `: ${missing}` : "."}`,
+      availability.source === "unavailable"
+        ? `[endpoint_feature_unsupported] Endpoint operation inventory is unavailable for ${feature}.`
+        : `[endpoint_feature_unsupported] Endpoint does not advertise the required ${feature} write operations${missing ? `: ${missing}` : "."}`,
     );
     this.name = "EndpointFeatureUnsupportedError";
     this.feature = feature;
@@ -1226,7 +1436,9 @@ export class EndpointFeatureOperationUnsupportedError extends Error {
     operation: string,
   ) {
     super(
-      `[endpoint_feature_operation_unsupported] Endpoint does not advertise ${operation} for ${feature}.`,
+      inspection.features[feature].source === "unavailable"
+        ? `[endpoint_feature_operation_unsupported] Endpoint operation inventory is unavailable for ${operation}.`
+        : `[endpoint_feature_operation_unsupported] Endpoint does not advertise the required operations for ${operation} (${feature}).`,
     );
     this.name = "EndpointFeatureOperationUnsupportedError";
     this.feature = feature;
@@ -1267,6 +1479,77 @@ export const assertEndpointWriteAuthorized = async (
     throw new EndpointWriteBlockedError(inspection);
   }
   return inspection;
+};
+
+export type EndpointWriteRequest = EndpointNetworkContext & {
+  /** Every write names the feature whose contract it depends on. */
+  feature: EndpointFeature;
+  /** Exact operation, for features whose routes are advertised one by one. */
+  operation?: string;
+};
+
+export type EndpointWriteAuthorization = {
+  inspection: EndpointInspection;
+  /** Pinned, two-source-verified transaction-binding NetworkId literal. */
+  networkId: string;
+  endpointScope: EndpointIdentityScopeInput;
+};
+
+/**
+ * The one gate every wallet write passes: exact endpoint identity first, then
+ * the feature's own advertised operations. Identity never depends on a
+ * feature contract, and a feature never borrows support from another one.
+ */
+export const authorizeEndpointWrite = async (
+  input: EndpointWriteRequest,
+  options: EndpointInspectorOptions,
+): Promise<EndpointWriteAuthorization> => {
+  const builder = options.governanceRequestBuilder;
+  const inspection = await assertEndpointWriteAuthorized(
+    {
+      toriiUrl: input.toriiUrl,
+      chainId: input.chainId,
+      networkPrefix: input.networkPrefix,
+    },
+    builder
+      ? {
+          ...options,
+          // Sign the cross-check only for a write this endpoint can serve:
+          // verified by both public sources and advertising the operation.
+          governanceRequestBuilder: async (context) =>
+            context.publicSourcesAgree &&
+            (input.operation
+              ? isEndpointFeatureOperationSupported(
+                  context,
+                  input.feature,
+                  input.operation,
+                )
+              : context.features[input.feature].supported)
+              ? builder(context)
+              : null,
+        }
+      : options,
+  );
+  if (input.operation) {
+    assertEndpointFeatureOperationSupported(
+      inspection,
+      input.feature,
+      input.operation,
+    );
+  } else {
+    assertEndpointFeatureSupported(inspection, input.feature);
+  }
+  const endpointScope = getTrustedEndpointIdentityScope(inspection);
+  if (!endpointScope) {
+    throw new Error(
+      "Endpoint identity is not trusted for endpoint-derived storage.",
+    );
+  }
+  return {
+    inspection,
+    networkId: requireTrustedInspectionNetworkId(inspection),
+    endpointScope,
+  };
 };
 
 export const assertEndpointFaucetChallengeAvailable = async (

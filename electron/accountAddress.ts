@@ -6,6 +6,7 @@ import {
 import { DEFAULT_SIGNING_ALGORITHM } from "../src/utils/signingAlgorithms";
 import { getInstalledIrohaJsNativeBinding } from "./irohaJsNativeDir";
 import { FIRST_RELEASE_CRYPTO_KEY_MATERIAL_MAX_BYTES } from "./firstReleaseResourceLimits";
+import { rethrowNativeBindingError } from "./nativeBindingError";
 
 const SORA_NETWORK_PREFIX = 753;
 const LOCAL_DOMAIN_LABEL_MAX_BYTES = 256;
@@ -125,7 +126,8 @@ const parseCanonicalAccountId = (
   let address: InstanceType<typeof AccountAddress>;
   try {
     address = AccountAddress.parseEncoded(value, networkPrefix).address;
-  } catch {
+  } catch (error) {
+    rethrowNativeBindingError(error);
     throw new Error(
       `${label} must be a canonical I105 account ID for network prefix ${networkPrefix}.`,
     );

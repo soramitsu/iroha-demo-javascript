@@ -6,10 +6,17 @@ import {
   buildIrohaSdkAliases,
   resolveCompatibleIrohaSdkRoot,
 } from "./scripts/iroha-sdk-compat.mjs";
+import {
+  buildIrohaConnectWidgetAliases,
+  resolveCurrentIrohaConnectWidgetRoot,
+} from "./scripts/iroha-connect-widget-current.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const irohaSdkRoot = resolveCompatibleIrohaSdkRoot({ projectRoot: __dirname });
+const irohaConnectWidgetRoot = resolveCurrentIrohaConnectWidgetRoot({
+  projectRoot: __dirname,
+});
 
 export default defineConfig({
   plugins: [vue()],
@@ -27,6 +34,7 @@ export default defineConfig({
         ),
       },
       ...buildIrohaSdkAliases(irohaSdkRoot),
+      ...buildIrohaConnectWidgetAliases(irohaConnectWidgetRoot),
     ],
     dedupe: ["@noble/curves", "@noble/hashes"],
   },
@@ -34,6 +42,12 @@ export default defineConfig({
     environment: "jsdom",
     fileParallelism: false,
     globals: true,
+    // The first native SDK call in each file loads and checksums the 200+ MiB
+    // binding; a dirty-source debug build also spends up to 60s verifying the
+    // source tree. Keep that inside the test and hook budgets.
+    testTimeout: 75_000,
+    hookTimeout: 75_000,
+    globalSetup: ["./vitest.global-setup.ts"],
     setupFiles: ["./vitest.setup.ts"],
     exclude: [
       ...configDefaults.exclude,

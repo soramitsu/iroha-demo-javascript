@@ -387,12 +387,18 @@ const clearMessages = () => {
 const formatEndpointError = (error: unknown, fallback: string) =>
   t(toUserFacingErrorMessage(error, fallback));
 
+// The selected account is part of the context: an inspection signed for the
+// previous account's governance cross-check must not be adopted.
 const activeSessionEndpointContext = () =>
   JSON.stringify([
     session.connection.toriiUrl,
     session.connection.chainId,
     session.connection.networkPrefix,
+    session.activeAccountId,
   ]);
+
+const selectedAccountInspectionField = () =>
+  session.activeAccountId ? { accountId: session.activeAccountId } : {};
 
 const focusEndpointInput = () => {
   endpointInputRef.value?.focus();
@@ -473,6 +479,7 @@ const handleConfirmNetworkIdentity = async () => {
       toriiUrl: session.connection.toriiUrl,
       chainId: session.connection.chainId,
       networkPrefix: session.connection.networkPrefix,
+      ...selectedAccountInspectionField(),
     });
     statusMessage.value = result.confirmed
       ? t("Network identity trusted.")
@@ -512,7 +519,10 @@ const handleCheckAndSaveEndpoint = async () => {
   checkingEndpoint.value = true;
   try {
     const expected = expectedContextForEndpoint(endpoint);
-    const inspection = await inspectEndpoint(expected);
+    const inspection = await inspectEndpoint({
+      ...expected,
+      ...selectedAccountInspectionField(),
+    });
     if (!isCurrentCandidate()) return;
     if (inspection.identityStatus === "unreachable") {
       throw new Error(inspection.diagnostic.message);

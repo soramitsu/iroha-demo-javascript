@@ -1219,22 +1219,33 @@ export const normalizeFirstReleaseKaigiCallEvent = (
   );
   const response = requireRecord(payload, "Kaigi call event");
   const kind = response.kind;
-  if (kind !== "roster_updated" && kind !== "ended") {
+  // The four kinds of the current SDK decoder, each with its exact field set.
+  let required: readonly string[];
+  if (kind === "roster_updated") {
+    required = [
+      "kind",
+      "call",
+      "privacy_mode",
+      "participant_count",
+      "commitment_count",
+      "nullifier_count",
+    ];
+  } else if (kind === "ended") {
+    required = ["kind", "call", "status", "ended_at_ms"];
+  } else if (kind === "relay_manifest_updated") {
+    required = ["kind", "call", "hop_count", "expiry_ms"];
+  } else if (kind === "usage_updated") {
+    required = [
+      "kind",
+      "call",
+      "total_duration_ms",
+      "total_billed_gas",
+      "segments_recorded",
+    ];
+  } else {
     throw new Error("Kaigi call event.kind is unsupported.");
   }
-  const required =
-    kind === "ended"
-      ? (["kind", "call", "status", "ended_at_ms"] as const)
-      : ([
-          "kind",
-          "call",
-          "privacy_mode",
-          "participant_count",
-          "commitment_count",
-          "nullifier_count",
-        ] as const);
-  const optional = kind === "ended" ? ([] as const) : ([] as const);
-  requireExactKeys(response, required, optional, "Kaigi call event");
+  requireExactKeys(response, required, [], "Kaigi call event");
 
   const call = requireRecord(response.call, "Kaigi call event.call");
   requireExactKeys(
@@ -1260,6 +1271,37 @@ export const normalizeFirstReleaseKaigiCallEvent = (
       ended_at_ms: requireU64(
         response.ended_at_ms,
         "Kaigi call event.ended_at_ms",
+      ),
+    };
+  }
+
+  if (kind === "relay_manifest_updated") {
+    return {
+      kind,
+      call: identity,
+      hop_count: requireUint32(
+        response.hop_count,
+        "Kaigi call event.hop_count",
+      ),
+      expiry_ms: requireU64(response.expiry_ms, "Kaigi call event.expiry_ms"),
+    };
+  }
+
+  if (kind === "usage_updated") {
+    return {
+      kind,
+      call: identity,
+      total_duration_ms: requireU64(
+        response.total_duration_ms,
+        "Kaigi call event.total_duration_ms",
+      ),
+      total_billed_gas: requireU64(
+        response.total_billed_gas,
+        "Kaigi call event.total_billed_gas",
+      ),
+      segments_recorded: requireUint32(
+        response.segments_recorded,
+        "Kaigi call event.segments_recorded",
       ),
     };
   }

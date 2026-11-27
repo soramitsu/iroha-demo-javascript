@@ -1,12 +1,18 @@
 import type { KaigiCallEventPayload } from "@iroha/iroha-js";
+import {
+  buildCanonicalJsonRequest,
+  type NetworkId,
+} from "@iroha/iroha-js/canonical-request";
 
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
+import { streamFirstReleaseSseJson } from "./firstReleaseSse";
 import {
   KAIGI_SEALED_BOX_SCHEMA,
   KAIGI_SECRET_BOX_SCHEMA,
   type KaigiSealedBox,
   type KaigiSecretBox,
 } from "./kaigiCrypto";
+import { normalizeFirstReleaseKaigiCallEvent } from "./firstReleaseToriiResponses";
 import {
   deriveKaigiMeetingCode,
   requireKaigiCallId,
@@ -76,7 +82,25 @@ export type FirstReleaseKaigiChainSignalMetadata = {
 
 export type FirstReleaseKaigiUiEvent =
   | { kind: "roster_updated"; callId: string }
-  | { kind: "ended"; callId: string; endedAtMs: number };
+  | { kind: "ended"; callId: string; endedAtMs: number }
+  | {
+      kind: "relay_manifest_updated";
+      callId: string;
+      hopCount: number;
+      expiryMs: number;
+    }
+  | {
+      kind: "usage_updated";
+      callId: string;
+      totalDurationMs: number;
+      totalBilledGas: number;
+      segmentsRecorded: number;
+    };
+
+/** What a call watcher delivers: lifecycle events, then at most one close. */
+export type FirstReleaseKaigiWatchEvent =
+  | FirstReleaseKaigiUiEvent
+  | { kind: "stream_closed"; callId: string };
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -130,6 +154,25 @@ const requirePositiveSafeInteger = (value: unknown, label: string): number => {
     value <= 0
   ) {
     throw new Error(`${label} must be an exact positive safe integer.`);
+  }
+  return value;
+};
+
+const MAX_UINT32 = 0xffff_ffff;
+
+const requireUnsignedSafeInteger = (
+  value: unknown,
+  label: string,
+  maximum = Number.MAX_SAFE_INTEGER,
+): number => {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    Object.is(value, -0) ||
+    value < 0 ||
+    value > maximum
+  ) {
+    throw new Error(`${label} must be an exact bounded unsigned safe integer.`);
   }
   return value;
 };
@@ -557,6 +600,11 @@ export const normalizeFirstReleaseKaigiChainAnswerPayload = (
   };
 };
 
+/** Host clock skew tolerated after the call's committing block time. */
+export const KAIGI_OFFER_CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** Longest a sealed offer may precede the call's committing block. */
+export const KAIGI_OFFER_MAX_LEAD_MS = 60 * 60 * 1000;
+
 export const normalizeFirstReleaseKaigiCallOfferPayload = (
   value: unknown,
   input: Readonly<{
@@ -608,7 +656,13 @@ export const normalizeFirstReleaseKaigiCallOfferPayload = (
     record.createdAtMs,
     "Kaigi offer payload.createdAtMs",
   );
-  if (createdAtMs !== input.createdAtMs) {
+  // The call record's created_at_ms is the committing block's time, which the
+  // host cannot know when it seals the offer. Bind the sealed time to a bounded
+  // window around that block instead of exact equality.
+  if (
+    createdAtMs > input.createdAtMs + KAIGI_OFFER_CLOCK_SKEW_MS ||
+    input.createdAtMs - createdAtMs > KAIGI_OFFER_MAX_LEAD_MS
+  ) {
     throw new Error("Kaigi offer payload.createdAtMs is cross-wired.");
   }
   const description = requireRecord(
@@ -650,22 +704,226 @@ export const normalizeFirstReleaseKaigiCallOfferPayload = (
   };
 };
 
+const KAIGI_CALL_EVENT_FIELDS = new Map<string, readonly string[]>([
+  [
+    "roster_updated",
+    [
+      "kind",
+      "call",
+      "privacy_mode",
+      "participant_count",
+      "commitment_count",
+      "nullifier_count",
+    ],
+  ],
+  ["ended", ["kind", "call", "status", "ended_at_ms"]],
+  ["relay_manifest_updated", ["kind", "call", "hop_count", "expiry_ms"]],
+  [
+    "usage_updated",
+    [
+      "kind",
+      "call",
+      "total_duration_ms",
+      "total_billed_gas",
+      "segments_recorded",
+    ],
+  ],
+]);
+
+/**
+ * Project one decoded call event into the renderer shape. Every kind must
+ * carry exactly its own fields and name the watched call; only `ended` is
+ * terminal. Counters above the safe-integer range are rejected, not rounded.
+ */
 export const toFirstReleaseKaigiUiEvent = (
   event: KaigiCallEventPayload,
+  watchedCallId: string,
 ): FirstReleaseKaigiUiEvent => {
-  const callId = requireKaigiCallId(
-    event.call.call_id,
-    "Kaigi call event.callId",
+  const expectedCallId = requireKaigiCallId(
+    watchedCallId,
+    "Watched Kaigi call id",
   );
-  if (event.kind === "roster_updated") {
-    return { kind: "roster_updated", callId };
+  const record = requireRecord(event, "Kaigi call event");
+  const kind = record.kind;
+  const fields =
+    typeof kind === "string" ? KAIGI_CALL_EVENT_FIELDS.get(kind) : undefined;
+  if (!fields) {
+    throw new Error("Kaigi call event.kind is unsupported.");
   }
-  return {
-    kind: "ended",
-    callId,
-    endedAtMs: requirePositiveSafeInteger(
-      event.ended_at_ms,
-      "Kaigi call event.endedAtMs",
-    ),
-  };
+  requireExactKeys(record, fields, [], "Kaigi call event");
+  const call = requireRecord(record.call, "Kaigi call event.call");
+  requireExactKeys(
+    call,
+    ["call_id", "domain", "call_name"],
+    [],
+    "Kaigi call event.call",
+  );
+  const callId = requireKaigiCallId(call.call_id, "Kaigi call event.callId");
+  if (callId !== expectedCallId) {
+    throw new Error("Kaigi call event.callId is cross-wired.");
+  }
+  if (kind === "roster_updated") {
+    return { kind, callId };
+  }
+  if (kind === "ended") {
+    if (record.status !== "ended") {
+      throw new Error("Kaigi call event.status must be ended.");
+    }
+    return {
+      kind,
+      callId,
+      endedAtMs: requirePositiveSafeInteger(
+        record.ended_at_ms,
+        "Kaigi call event.endedAtMs",
+      ),
+    };
+  }
+  if (kind === "relay_manifest_updated") {
+    return {
+      kind,
+      callId,
+      hopCount: requireUnsignedSafeInteger(
+        record.hop_count,
+        "Kaigi call event.hopCount",
+        MAX_UINT32,
+      ),
+      expiryMs: requireUnsignedSafeInteger(
+        record.expiry_ms,
+        "Kaigi call event.expiryMs",
+      ),
+    };
+  }
+  if (kind === "usage_updated") {
+    return {
+      kind,
+      callId,
+      totalDurationMs: requireUnsignedSafeInteger(
+        record.total_duration_ms,
+        "Kaigi call event.totalDurationMs",
+      ),
+      totalBilledGas: requireUnsignedSafeInteger(
+        record.total_billed_gas,
+        "Kaigi call event.totalBilledGas",
+      ),
+      segmentsRecorded: requireUnsignedSafeInteger(
+        record.segments_recorded,
+        "Kaigi call event.segmentsRecorded",
+        MAX_UINT32,
+      ),
+    };
+  }
+  throw new Error("Kaigi call event.kind is unsupported.");
+};
+
+const CANONICAL_AUTH_HEADERS = [
+  "X-Iroha-Account",
+  "X-Iroha-Signature",
+  "X-Iroha-Timestamp-Ms",
+  "X-Iroha-Nonce",
+] as const;
+
+/**
+ * Sign one `GET /v1/kaigi/calls/{call_id}/events` as the watching account and
+ * return its event stream. Torii serves this stream only to a canonically
+ * authenticated account, so there is no unsigned form: a missing account, key
+ * or NetworkId rejects here, before any request exists. The signature is
+ * bound to the exact NetworkId and carries a fresh single-use nonce, so every
+ * (re)connection must call this again. Only the four signed headers are kept;
+ * the caller still owns and wipes the key. The request itself starts when the
+ * returned stream is first read.
+ */
+export const openFirstReleaseKaigiCallEventStream = async (
+  input: Readonly<{
+    /** Normalized Torii base URL. */
+    toriiUrl: string;
+    callId: string;
+    auth: Readonly<{
+      accountId: string;
+      networkId: NetworkId;
+      privateKey: Buffer;
+    }>;
+    signal?: AbortSignal;
+  }>,
+): Promise<AsyncGenerator<unknown, void, unknown>> => {
+  const callId = requireKaigiCallId(input.callId, "Watched Kaigi call id");
+  const { accountId, networkId, privateKey } = input.auth;
+  if (typeof accountId !== "string" || accountId.length === 0) {
+    throw new Error("Kaigi call event stream requires a watching account.");
+  }
+  if (!Buffer.isBuffer(privateKey) || privateKey.byteLength === 0) {
+    throw new Error(
+      "Kaigi call event stream requires the watching account's signing key.",
+    );
+  }
+  const baseUrl = input.toriiUrl.replace(/\/+$/u, "");
+  const path = `/v1/kaigi/calls/${encodeURIComponent(callId)}/events`;
+  const request = await buildCanonicalJsonRequest({
+    accountId,
+    networkId,
+    privateKey,
+    method: "GET",
+    path,
+    baseUrl,
+  });
+  const headers: Record<string, string> = {};
+  for (const name of CANONICAL_AUTH_HEADERS) {
+    const value = request.headers[name];
+    if (typeof value !== "string" || value.length === 0) {
+      throw new Error(
+        "Kaigi call event stream requires canonical request authentication.",
+      );
+    }
+    headers[name] = value;
+  }
+  return streamFirstReleaseSseJson({
+    url: `${baseUrl}${path}`,
+    signal: input.signal,
+    headers,
+  });
+};
+
+/**
+ * Deliver one call's lifecycle stream to its watcher. Each raw event is
+ * decoded against the watched call before it is delivered. Roster,
+ * relay-manifest and usage events keep the stream open; `ended` is the only
+ * terminal event and stops the read. Malformed data fails closed: nothing
+ * further is delivered from that stream and the watcher gets one
+ * `stream_closed`, exactly as when the transport ends without `ended`.
+ */
+export const deliverFirstReleaseKaigiCallEvents = async (
+  input: Readonly<{
+    callId: string;
+    events: AsyncIterable<unknown>;
+    signal: AbortSignal;
+    onEvent: (event: FirstReleaseKaigiWatchEvent) => void | Promise<void>;
+  }>,
+): Promise<void> => {
+  const callId = requireKaigiCallId(input.callId, "Watched Kaigi call id");
+  let terminalEventSeen = false;
+  try {
+    for await (const event of input.events) {
+      if (input.signal.aborted) {
+        break;
+      }
+      const uiEvent = toFirstReleaseKaigiUiEvent(
+        normalizeFirstReleaseKaigiCallEvent(event, callId),
+        callId,
+      );
+      terminalEventSeen = uiEvent.kind === "ended";
+      await input.onEvent(uiEvent);
+      if (terminalEventSeen) {
+        break;
+      }
+    }
+  } catch {
+    // The watcher receives stream_closed below and can reconnect.
+  } finally {
+    if (!input.signal.aborted && !terminalEventSeen) {
+      try {
+        await input.onEvent({ kind: "stream_closed", callId });
+      } catch {
+        // Renderer teardown can race with the final stream notification.
+      }
+    }
+  }
 };

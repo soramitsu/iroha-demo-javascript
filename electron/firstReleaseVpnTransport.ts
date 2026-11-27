@@ -12,6 +12,7 @@ import {
 } from "./firstReleaseFeeQuoteResponse";
 import type { FirstReleaseAuthorityTransactionDraft } from "./firstReleaseTransaction";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
+import { NETWORK_ID_BYTE_LENGTH } from "../src/utils/networkIdByteLength";
 import { withBoundedHttpGetFetchRetry } from "./httpReadRetry";
 import { nodeFetch } from "./nodeFetch";
 import {
@@ -326,7 +327,7 @@ const requireCanonicalAuth = (
   }
   const networkIdBytes = value.networkId.toBytes();
   if (
-    networkIdBytes.length !== NetworkId.BYTE_LENGTH ||
+    networkIdBytes.length !== NETWORK_ID_BYTE_LENGTH ||
     (networkIdBytes.at(-1)! & 1) === 0
   ) {
     throw new TypeError("VPN canonical auth NetworkId is not canonical.");

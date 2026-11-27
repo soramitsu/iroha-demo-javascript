@@ -13,9 +13,18 @@ import {
   isRtlLocale,
   SUPPORTED_LOCALES,
   translate,
+  type SupportedLocale,
 } from "@/i18n/messages";
 import { isHistoricalTechnicalToken } from "@/i18n/ancientTranslations";
 import { QUIET_SAKURA_TRANSLATION_KEYS } from "@/i18n/quietSakuraTranslations";
+import {
+  SHARED_TERM_CORRECTION_KEYS,
+  SHARED_TERM_CORRECTIONS,
+} from "@/i18n/sharedTermCorrections";
+import {
+  STAKING_TERM_CORRECTION_KEYS,
+  STAKING_TERM_CORRECTIONS,
+} from "@/i18n/stakingTermCorrections";
 import {
   LOCALE_SCHEMA,
   LOCALE_STORAGE_KEY,
@@ -190,12 +199,12 @@ describe("i18n messages", () => {
     );
   });
 
-  it("falls back to wallet-first copy for shared runtime status keys", () => {
+  it("keeps wallet-first copy for shared runtime status keys", () => {
     expect(translate("en-US", "Set up network and wallet first.")).toBe(
       "Set up network and wallet first.",
     );
     expect(translate("nl-NL", "Set up network and wallet first.")).toBe(
-      "Set up network and wallet first.",
+      "Stel eerst het netwerk en de wallet in.",
     );
     expect(translate("ja-JP", "Create on-chain account")).toBe(
       "Authority-only registration",
@@ -451,6 +460,185 @@ describe("i18n messages", () => {
         )
         .join("\n"),
     ).toEqual([]);
+  });
+});
+
+type ModernLocale = Exclude<SupportedLocale, "en-US" | "egy-Egyp" | "akk-Xsux">;
+
+const MODERN_LOCALES = SUPPORTED_LOCALES.filter(
+  (locale): locale is ModernLocale =>
+    locale !== "en-US" && locale !== "egy-Egyp" && locale !== "akk-Xsux",
+);
+
+const correctedTermLayers = (locale: ModernLocale): Array<[string, string]> => [
+  ...SHARED_TERM_CORRECTION_KEYS.map((key): [string, string] => [
+    key,
+    SHARED_TERM_CORRECTIONS[locale][key],
+  ]),
+  ...STAKING_TERM_CORRECTION_KEYS.map((key): [string, string] => [
+    key,
+    STAKING_TERM_CORRECTIONS[locale][key],
+  ]),
+];
+
+describe("term corrections", () => {
+  it("renders every corrected shared and staking term in every modern locale", () => {
+    expect(MODERN_LOCALES).toHaveLength(30);
+    for (const locale of MODERN_LOCALES) {
+      for (const [key, expected] of correctedTermLayers(locale)) {
+        const english = translate("en-US", key);
+        expect(hasLocaleTranslation(locale, key), `${locale}: ${key}`).toBe(
+          true,
+        );
+        expect(translate(locale, key), `${locale}: ${key}`).toBe(expected);
+        expect(
+          getTemplateParameters(expected),
+          `${locale} must preserve parameters for ${key}`,
+        ).toEqual(getTemplateParameters(english));
+        expect(expected, `${locale}: ${key}`).not.toMatch(/@PH_|@@|\.\.\./u);
+        expect(expected, `${locale}: ${key}`).not.toMatch(/["']/u);
+      }
+    }
+  });
+
+  it("keeps the historical scripts on their native renderings", () => {
+    for (const locale of HISTORICAL_LOCALES) {
+      expect(SHARED_TERM_CORRECTIONS[locale]).toEqual({});
+      expect(STAKING_TERM_CORRECTIONS[locale]).toEqual({});
+      for (const key of [
+        ...SHARED_TERM_CORRECTION_KEYS,
+        ...STAKING_TERM_CORRECTION_KEYS,
+      ]) {
+        expect(hasLocaleTranslation(locale, key), `${locale}: ${key}`).toBe(
+          true,
+        );
+      }
+    }
+  });
+
+  it("pins validator, staking, and shared terms that replaced wrong senses", () => {
+    const pinned: Array<[SupportedLocale, string, string]> = [
+      // fa-IR showed اعتبارسنجی (validation) where the screen means a validator.
+      [
+        "fa-IR",
+        "Connection, account, and validator are required.",
+        "اتصال به شبکه، حساب و اعتبارسنج لازم است.",
+      ],
+      [
+        "fa-IR",
+        "Connection, account, dataspace, and validator are required.",
+        "شبکه، کیف پول، فضای داده و اعتبارسنج باید مشخص باشند.",
+      ],
+      [
+        "fa-IR",
+        "Connection, account, validator, and staking policy are required.",
+        "شبکه، کیف پول، اعتبارسنج و سیاست استیکینگ باید مشخص باشند.",
+      ],
+      [
+        "fa-IR",
+        "No pending unbond requests for the selected validator.",
+        "درخواست معلقی برای لغو استیکینگ وجود ندارد.",
+      ],
+      ["fa-IR", "Active validators", "اعتبارسنج‌های فعال"],
+      ["fa-IR", "Selected validator", "اعتبارسنج انتخاب‌شده"],
+      ["fa-IR", "Lane", "مسیر اجرا"],
+      // fi-FI showed vahvistus (confirmation) and a betting sense for policy.
+      [
+        "fi-FI",
+        "Connection, account, validator, and staking policy are required.",
+        "Verkko, lompakko, validaattori ja staking-käytäntö on valittava.",
+      ],
+      // ru-RU showed политика ставок (betting policy).
+      [
+        "ru-RU",
+        "Connection, account, validator, and staking policy are required.",
+        "Необходимо выбрать сеть, кошелёк, валидатора и политику стейкинга.",
+      ],
+      // fa-IR dropped the label and leaked a machine placeholder.
+      [
+        "fa-IR",
+        "Amount exceeds available {label} ({amount} {symbol}).",
+        "مقدار واردشده از موجودی در دسترس بیشتر است ({label}: {amount} {symbol}).",
+      ],
+      // Refreshing… was a refreshing drink, Asset an inheritance, Lane a road.
+      ["de-DE", "Refreshing…", "Wird aktualisiert…"],
+      ["es-ES", "Refreshing…", "Actualizando…"],
+      ["fr-FR", "Refreshing…", "Actualisation…"],
+      ["ja-JP", "Refreshing…", "更新中…"],
+      ["zh-CN", "Refreshing…", "刷新中…"],
+      ["ko-KR", "Asset", "자산"],
+      ["de-DE", "Lane", "Lane"],
+      ["nl-NL", "Lane", "Lane"],
+      ["ru-RU", "Lane", "Лейн"],
+    ];
+    for (const [locale, key, expected] of pinned) {
+      expect(translate(locale, key), `${locale}: ${key}`).toBe(expected);
+    }
+  });
+
+  it("limits the corrections to Staking screen copy and the Kaigi signal warning", () => {
+    const stakingViewKeys = new Set(
+      [
+        ...fs
+          .readFileSync(
+            path.resolve(process.cwd(), "src/views/StakingView.vue"),
+            "utf8",
+          )
+          .matchAll(/\bt\(\s*["']([^"']+)["']/g),
+      ].map((match) => match[1]),
+    );
+    const kaigiWarningKeys = new Set([
+      "Connection error",
+      "Waiting for signal",
+    ]);
+    for (const key of SHARED_TERM_CORRECTION_KEYS) {
+      expect(
+        stakingViewKeys.has(key) || kaigiWarningKeys.has(key),
+        `${key} is not Staking or Kaigi warning copy`,
+      ).toBe(true);
+    }
+    for (const key of STAKING_TERM_CORRECTION_KEYS) {
+      expect(stakingViewKeys.has(key), `${key} is not Staking copy`).toBe(true);
+    }
+  });
+
+  it("keeps validation and betting senses out of the corrected staking copy", () => {
+    const wrongSense: Partial<Record<ModernLocale, RegExp>> = {
+      "cs-CZ": /sázk/iu,
+      "de-DE": /Absteck/iu,
+      "fa-IR": /اعتبار سنجی|شرط ?بندی|بازگرداندن اعتبار/u,
+      "fi-FI": /vahvistus|panostus/iu,
+      "fr-FR": /jalonnement/iu,
+      "he-IL": /הימור/u,
+      "hu-HU": /kockáztat/iu,
+      "pl-PL": /obstawi/iu,
+      "pt-PT": /piquetagem/iu,
+      "ru-RU": /ставок/iu,
+      "uk-UA": /ставок/iu,
+      "vi-VN": /đặt cược/iu,
+    };
+    for (const [locale, pattern] of Object.entries(wrongSense) as Array<
+      [ModernLocale, RegExp]
+    >) {
+      for (const key of STAKING_TERM_CORRECTION_KEYS) {
+        expect(translate(locale, key), `${locale}: ${key}`).not.toMatch(
+          pattern,
+        );
+      }
+    }
+  });
+
+  it("translates the Kaigi signal read warning in every non-English locale", () => {
+    for (const locale of SUPPORTED_LOCALES.filter(
+      (candidate) => candidate !== "en-US",
+    )) {
+      for (const key of ["Connection error", "Waiting for signal"]) {
+        expect(hasLocaleTranslation(locale, key), `${locale}: ${key}`).toBe(
+          true,
+        );
+        expect(translate(locale, key), `${locale}: ${key}`).not.toBe(key);
+      }
+    }
   });
 });
 

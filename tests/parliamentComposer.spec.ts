@@ -15,10 +15,19 @@ import {
   VALIDATION_FEE_COMPOSER_CLOCK_INTERVAL_MS,
 } from "@/stores/parliament";
 import { useSessionStore } from "@/stores/session";
+import type { GovernanceCapabilitiesV1 } from "@/types/iroha";
+import { FINALIZED_TRANSACTION_OPERATIONS } from "@/utils/endpointFeatures";
 import {
   TAIRA_CHAIN_ID,
   TAIRA_TORII_URL,
 } from "@/utils/firstReleaseNetworkIdentity";
+import { GOVERNANCE_WRITE_FEATURE_OPERATIONS } from "@/utils/governanceWriteActions";
+import {
+  CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS,
+  CURRENT_TORII_GOVERNANCE_ROUTES,
+  TEST_GOVERNANCE_ESCROW_ACCOUNT,
+  TEST_GOVERNANCE_XOR_ASSET_ID,
+} from "./helpers/governanceCapabilitiesFixture";
 import { TEST_TAIRA_NETWORK_ID } from "./helpers/networkIdentityFixture";
 import {
   EFFECTIVE_FROM_MS,
@@ -71,23 +80,56 @@ const policyView = (): GovernanceValidationFeePolicyView => ({
   },
 });
 
-const capabilities = () => ({
+// The decoded current Torii projection, as preload hands it to the renderer.
+const capabilities = (
+  overrides: Partial<GovernanceCapabilitiesV1> = {},
+): GovernanceCapabilitiesV1 => ({
   schema: "iroha.governance.capabilities.v1",
   version: 1,
   networkId: TEST_TAIRA_NETWORK_ID,
   currentHeight: "130000",
   networkPrefix: 369,
-  mandatoryPrivateBallots: true,
+  abiVersion: 1,
+  dataModelVersion: 4,
   proposalBackedReferendumBallotsSupported: false,
-  supportedProposalKinds: ["VALIDATION_FEE_POLICY"],
-  citizenshipAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
-  citizenshipBondAmount: "10000",
+  standalonePlainBallotsSupported: true,
+  standaloneZkBallotsSupported: false,
+  citizenshipAssetId: TEST_GOVERNANCE_XOR_ASSET_ID,
+  citizenshipBondAmount: "1000000",
+  citizenshipEscrowAccount: TEST_GOVERNANCE_ESCROW_ACCOUNT,
+  votingAssetId: TEST_GOVERNANCE_XOR_ASSET_ID,
+  minBondAmount: "150",
+  bondEscrowAccount: TEST_GOVERNANCE_ESCROW_ACCOUNT,
+  minEnactmentDelay: "50",
+  invitationPhaseBlocks: "300",
+  targetBodySizes: {
+    rules_committee: "5",
+    agenda_council: "5",
+    interest_panel: "5",
+    review_panel: "5",
+    coordination_council: "5",
+    mpc_committee: "5",
+    fma_committee: "5",
+    oversight_committee: "5",
+    policy_jury: "9",
+    confirmation_jury: "7",
+  },
+  supportedProposalKinds: [...CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS],
+  supportedRoutes: [...CURRENT_TORII_GOVERNANCE_ROUTES],
+  ...overrides,
 });
+
+const GOVERNANCE_WRITE_OPERATIONS = [
+  ...GOVERNANCE_WRITE_FEATURE_OPERATIONS,
+  ...FINALIZED_TRANSACTION_OPERATIONS,
+];
+const UNADVERTISED_WRITE =
+  "The active endpoint does not advertise governance write operations.";
 
 const mocked = <T extends (...args: never[]) => unknown>(value: T) =>
   vi.mocked(value);
 
-const setUpStores = () => {
+const setUpStores = (missingOperations: readonly string[] = []) => {
   const pinia = createPinia();
   setActivePinia(pinia);
   useSessionStore().$patch({
@@ -130,10 +172,10 @@ const setUpStores = () => {
       },
       features: {
         governanceWrites: {
-          supported: true,
+          supported: missingOperations.length === 0,
           source: "openapi",
-          requiredOperations: [],
-          missingOperations: [],
+          requiredOperations: GOVERNANCE_WRITE_OPERATIONS,
+          missingOperations: [...missingOperations],
         },
       },
     },
@@ -425,5 +467,222 @@ describe("validation-fee composer and parliament store wiring", () => {
         20 * DAY_MS +
         VALIDATION_FEE_COMPOSER_CLOCK_INTERVAL_MS * 3,
     );
+  });
+});
+
+describe("per-action governance write gates", () => {
+  const XOR_HOLDING = `${TEST_GOVERNANCE_XOR_ASSET_ID}#${PROPOSAL_OPERATOR}`;
+
+  const mockReads = (
+    loaded: GovernanceCapabilitiesV1,
+    citizenState: "citizen" | "not-citizen",
+  ) => {
+    mocked(services.getGovernanceCapabilities).mockResolvedValue(
+      loaded as never,
+    );
+    mocked(services.getGovernanceCitizenStatus).mockResolvedValue({
+      state: citizenState,
+    } as never);
+    mocked(services.getGovernanceCitizenCount).mockResolvedValue({
+      count: 1,
+    } as never);
+    mocked(services.getGovernanceCouncilCurrent).mockResolvedValue({
+      members: [],
+    } as never);
+    mocked(services.getGovernanceUnlockStats).mockResolvedValue({} as never);
+    mocked(services.getGovernanceCurrentValidationFeePolicy).mockImplementation(
+      async () => policyView(),
+    );
+    mocked(services.listGovernanceProposals).mockResolvedValue({
+      items: [],
+      nextCursor: null,
+      limit: 30,
+    } as never);
+    mocked(services.fetchAccountAssets).mockResolvedValue({
+      items: [{ asset_id: XOR_HOLDING, quantity: "2000000" }],
+      total: 1,
+    } as never);
+  };
+
+  const gates = async (
+    loaded: GovernanceCapabilitiesV1,
+    options: {
+      citizenState?: "citizen" | "not-citizen";
+      missingOperations?: readonly string[];
+    } = {},
+  ) => {
+    const citizenState = options.citizenState ?? "citizen";
+    mockReads(loaded, citizenState);
+    setUpStores(options.missingOperations);
+    return bootstrapStore();
+  };
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("offers both implemented writes for the current Torii contract", async () => {
+    const citizen = await gates(capabilities());
+    expect(citizen.canWrite).toBe(true);
+    expect(citizen.proposalGate).toEqual({ allowed: true, reason: "" });
+    expect(citizen.supportedComposerKinds).toEqual(["ValidationFeePolicy"]);
+
+    const applicant = await gates(capabilities(), {
+      citizenState: "not-citizen",
+    });
+    expect(applicant.citizenshipBondAmount).toBe("1000000");
+    expect(applicant.canBondCitizen).toBe(true);
+    expect(applicant.bondGate).toEqual({ allowed: true, reason: "" });
+  });
+
+  it("keeps both writes when a network upgrade extends the inventories", async () => {
+    const upgraded = capabilities({
+      supportedProposalKinds: [
+        ...CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS,
+        "FUTURE_PROPOSAL_KIND",
+      ],
+      supportedRoutes: [...CURRENT_TORII_GOVERNANCE_ROUTES, "/v1/gov/future"],
+    });
+    expect((await gates(upgraded)).proposalGate.allowed).toBe(true);
+    expect(
+      (await gates(upgraded, { citizenState: "not-citizen" })).canBondCitizen,
+    ).toBe(true);
+  });
+
+  it("closes only the write whose capability route is not advertised", async () => {
+    const withoutProposalDraft = capabilities({
+      supportedRoutes: CURRENT_TORII_GOVERNANCE_ROUTES.filter(
+        (route) => route !== "/v1/validation-fee/proposals/draft",
+      ),
+    });
+    const citizen = await gates(withoutProposalDraft);
+    expect(citizen.canWrite).toBe(true);
+    expect(citizen.proposalGate).toEqual({
+      allowed: false,
+      reason: UNADVERTISED_WRITE,
+    });
+    citizen.openComposer();
+    expect(citizen.composerOpen).toBe(false);
+    await citizen.prepareProposal();
+    expect(services.prepareGovernanceProposal).not.toHaveBeenCalled();
+    expect(
+      (await gates(withoutProposalDraft, { citizenState: "not-citizen" }))
+        .canBondCitizen,
+    ).toBe(true);
+
+    const withoutCitizenDraft = capabilities({
+      supportedRoutes: CURRENT_TORII_GOVERNANCE_ROUTES.filter(
+        (route) => route !== "/v1/gov/citizens/draft",
+      ),
+    });
+    const applicant = await gates(withoutCitizenDraft, {
+      citizenState: "not-citizen",
+    });
+    expect(applicant.canBondCitizen).toBe(false);
+    expect(applicant.bondGate).toEqual({
+      allowed: false,
+      reason: UNADVERTISED_WRITE,
+    });
+    await applicant.handleBondCitizen();
+    expect(
+      services.prepareGovernanceCitizenRegistration,
+    ).not.toHaveBeenCalled();
+    expect((await gates(withoutCitizenDraft)).proposalGate.allowed).toBe(true);
+  });
+
+  it("closes only the write whose OpenAPI operation is not advertised", async () => {
+    const applicant = await gates(capabilities(), {
+      citizenState: "not-citizen",
+      missingOperations: ["POST /v1/gov/citizens/draft"],
+    });
+    expect(applicant.canWrite).toBe(true);
+    expect(applicant.bondGate).toEqual({
+      allowed: false,
+      reason: UNADVERTISED_WRITE,
+    });
+    expect(
+      (
+        await gates(capabilities(), {
+          missingOperations: ["POST /v1/gov/citizens/draft"],
+        })
+      ).proposalGate.allowed,
+    ).toBe(true);
+
+    // A proposal also needs the proposer's citizenship read.
+    const citizen = await gates(capabilities(), {
+      missingOperations: ["GET /v1/gov/citizens/{account_id}"],
+    });
+    expect(citizen.proposalGate).toEqual({
+      allowed: false,
+      reason: UNADVERTISED_WRITE,
+    });
+
+    // Without any governance draft operation the workspace is read-only.
+    const readOnly = await gates(capabilities(), {
+      missingOperations: [
+        "POST /v1/gov/citizens/draft",
+        "POST /v1/validation-fee/proposals/draft",
+      ],
+    });
+    expect(readOnly.canWrite).toBe(false);
+    expect(readOnly.endpointGovernanceWriteError).toBe(UNADVERTISED_WRITE);
+  });
+
+  it("requires the proposal kind and a whole XOR citizenship bond", async () => {
+    const withoutPolicyKind = await gates(
+      capabilities({
+        supportedProposalKinds: CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS.filter(
+          (kind) => kind !== "VALIDATION_FEE_POLICY",
+        ),
+      }),
+    );
+    expect(withoutPolicyKind.proposalGate).toEqual({
+      allowed: false,
+      reason: "Taira advertises no writable proposal kinds.",
+    });
+
+    for (const bond of [
+      { citizenshipBondAmount: "0" },
+      { citizenshipBondAmount: "1000000.5" },
+      { citizenshipAssetId: "5PgFjEiWr1iqE2a7Wp1R2gB4eVEB" },
+    ]) {
+      const applicant = await gates(capabilities(bond), {
+        citizenState: "not-citizen",
+      });
+      expect(applicant.canBondCitizen, JSON.stringify(bond)).toBe(false);
+      expect(applicant.bondGate.reason).toBe(UNADVERTISED_WRITE);
+    }
+  });
+
+  it("exposes no ballot, attempt, transition or enactment action", async () => {
+    // Standalone plain voting enabled and ZK draft routes advertised: the
+    // store still offers nothing but citizen registration and the composer.
+    const governance = await gates(
+      capabilities({
+        standalonePlainBallotsSupported: true,
+        supportedRoutes: [
+          ...CURRENT_TORII_GOVERNANCE_ROUTES,
+          "/v1/gov/ballots/zk-v1",
+          "/v1/gov/ballots/zk-v1/ballot-proof",
+        ],
+      }),
+    );
+    expect(
+      Object.keys(governance).filter((key) =>
+        /ballot|vote|attempt|transition|enact|referendum/iu.test(key),
+      ),
+    ).toEqual([]);
+    expect(governance.supportedComposerKinds).toEqual(["ValidationFeePolicy"]);
+  });
+
+  it("stays closed when the bridge reports a standalone ZK ballot contract", async () => {
+    const governance = await gates(
+      capabilities({
+        standaloneZkBallotsSupported: true as unknown as false,
+      }),
+    );
+    expect(governance.capabilities).toBeNull();
+    expect(governance.canWrite).toBe(false);
+    expect(governance.proposalGate.allowed).toBe(false);
   });
 });

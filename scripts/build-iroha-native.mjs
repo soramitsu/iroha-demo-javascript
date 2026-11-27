@@ -13,7 +13,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PINNED_RUST_TOOLCHAIN = "1.93.1";
+const PINNED_RUST_TOOLCHAIN = "1.99.1";
 const DEFAULT_MACOSX_DEPLOYMENT_TARGET = "13.0";
 const NATIVE_BUILD_CARGO_LOCK_ENV = "IROHA_JS_CARGO_LOCKFILE_PATH";
 const NATIVE_BUILD_CARGO_PATH_ENV = "IROHA_JS_CARGO_PATH";

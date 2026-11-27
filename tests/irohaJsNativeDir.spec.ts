@@ -169,7 +169,7 @@ const compatibleNativeModule = () => ({
     return currentOperatorBoundPayoutFingerprint(...args);
   },
   connectNoritoBridgeAbiVersion() {
-    return 29;
+    return 33;
   },
   securePrivateFileAbiVersion() {
     return 1;
@@ -892,7 +892,7 @@ describe("hasRequiredIrohaJsNativeExports", () => {
     expect(hasRequiredIrohaJsNativeExports(nativeModule)).toBe(false);
   });
 
-  it("rejects a native Connect bridge ABI other than 29", () => {
+  it("rejects a native Connect bridge ABI other than 33", () => {
     const nativeModule = compatibleNativeModule();
     nativeModule.connectNoritoBridgeAbiVersion = () => 20;
 

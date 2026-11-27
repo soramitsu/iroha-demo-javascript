@@ -26,7 +26,7 @@ const makeFixture = () => {
   const repoRoot = join(root, "iroha");
   const sdkRoot = join(repoRoot, "javascript", "iroha_js");
   const target = join(root, "cargo-target");
-  const toolchainBin = join(root, "toolchains", "1.93.1-test", "bin");
+  const toolchainBin = join(root, "toolchains", "1.99.1-test", "bin");
   mkdirSync(projectRoot, { recursive: true });
   mkdirSync(sdkRoot, { recursive: true });
   mkdirSync(toolchainBin, { recursive: true });
@@ -34,7 +34,7 @@ const makeFixture = () => {
   writeFileSync(join(repoRoot, "Cargo.lock"), "version = 4\n", "utf8");
   writeFileSync(
     join(repoRoot, "rust-toolchain.toml"),
-    '[toolchain]\nchannel = "1.93.1"\n',
+    '[toolchain]\nchannel = "1.99.1"\n',
     "utf8",
   );
   const tools = Object.fromEntries(

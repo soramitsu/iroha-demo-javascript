@@ -278,6 +278,154 @@ describe("nodeFetch", () => {
     expect(response.destroy).toHaveBeenCalled();
   });
 
+  it("lets one request raise its response budget up to the ceiling", async () => {
+    const {
+      NODE_FETCH_MAX_BODY_BYTES,
+      NODE_FETCH_MAX_RESPONSE_BYTES_CEILING,
+      nodeFetch,
+    } = await import("../electron/nodeFetch");
+    const respondWith = (declaredLength: number) => {
+      const request = createMockRequest();
+      const response = createMockResponse({
+        statusCode: 200,
+        statusMessage: "OK",
+        headers: { "content-length": String(declaredLength) },
+      });
+      httpRequestMock.mockImplementation(
+        (
+          _url: URL,
+          _options: unknown,
+          callback: (value: MockResponse) => void,
+        ) => {
+          queueMicrotask(() => {
+            callback(response);
+            response.emit("data", Buffer.from("{}"));
+            response.emit("end");
+          });
+          return request;
+        },
+      );
+      return response;
+    };
+
+    // Above the default budget, within the raised one.
+    respondWith(NODE_FETCH_MAX_BODY_BYTES + 1);
+    const raised = await nodeFetch("http://127.0.0.1/openapi.json", undefined, {
+      maxResponseBytes: NODE_FETCH_MAX_RESPONSE_BYTES_CEILING,
+    });
+    await expect(raised.text()).resolves.toBe("{}");
+
+    // The default stays in force for every other request.
+    const defaulted = respondWith(NODE_FETCH_MAX_BODY_BYTES + 1);
+    await expect(nodeFetch("http://127.0.0.1/other")).rejects.toThrow(
+      `nodeFetch response body exceeds ${NODE_FETCH_MAX_BODY_BYTES} bytes.`,
+    );
+    expect(defaulted.destroy).toHaveBeenCalled();
+
+    // A raised budget is still a budget.
+    const oversized = respondWith(NODE_FETCH_MAX_RESPONSE_BYTES_CEILING + 1);
+    await expect(
+      nodeFetch("http://127.0.0.1/openapi.json", undefined, {
+        maxResponseBytes: NODE_FETCH_MAX_RESPONSE_BYTES_CEILING,
+      }),
+    ).rejects.toThrow("nodeFetch response body exceeds");
+    expect(oversized.destroy).toHaveBeenCalled();
+  });
+
+  it("rejects a response budget outside its bounds before opening a socket", async () => {
+    const { NODE_FETCH_MAX_RESPONSE_BYTES_CEILING, nodeFetch } = await import(
+      "../electron/nodeFetch"
+    );
+    for (const maxResponseBytes of [
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      NODE_FETCH_MAX_RESPONSE_BYTES_CEILING + 1,
+    ]) {
+      await expect(
+        nodeFetch("http://127.0.0.1/openapi.json", undefined, {
+          maxResponseBytes,
+        }),
+      ).rejects.toThrow(RangeError);
+    }
+    expect(httpRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["POST", 204],
+    ["GET", 205],
+    ["GET", 304],
+    ["HEAD", 200],
+  ] as const)(
+    "returns a null body for %s with status %i",
+    async (method, statusCode) => {
+      const request = createMockRequest();
+      const { NODE_FETCH_MAX_BODY_BYTES, nodeFetch } = await import(
+        "../electron/nodeFetch"
+      );
+      const response = createMockResponse({
+        statusCode,
+        statusMessage: "",
+        // HEAD and 304 describe a representation this request never reads,
+        // so even an over-limit declared length must not reject them.
+        headers:
+          method === "HEAD" || statusCode === 304
+            ? { "content-length": String(NODE_FETCH_MAX_BODY_BYTES + 1) }
+            : {},
+      });
+      httpRequestMock.mockImplementation(
+        (
+          _url: URL,
+          _options: unknown,
+          callback: (value: MockResponse) => void,
+        ) => {
+          queueMicrotask(() => {
+            callback(response);
+            response.emit("end");
+          });
+          return request;
+        },
+      );
+
+      const result = await nodeFetch(
+        "http://127.0.0.1/v1/pipeline/transactions",
+        { method },
+      );
+
+      expect(result.status).toBe(statusCode);
+      expect(result.body).toBeNull();
+      await expect(result.text()).resolves.toBe("");
+      expect(response.destroy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects a status the Fetch API cannot represent instead of throwing from the socket callback", async () => {
+    const request = createMockRequest();
+    const response = createMockResponse({
+      statusCode: 999,
+      statusMessage: "",
+    });
+    httpRequestMock.mockImplementation(
+      (
+        _url: URL,
+        _options: unknown,
+        callback: (value: MockResponse) => void,
+      ) => {
+        queueMicrotask(() => {
+          callback(response);
+          response.emit("end");
+        });
+        return request;
+      },
+    );
+    const { nodeFetch } = await import("../electron/nodeFetch");
+
+    await expect(nodeFetch("http://127.0.0.1/odd-status")).rejects.toThrow(
+      RangeError,
+    );
+  });
+
   it("rejects oversized Blob request bodies before copying or opening a socket", async () => {
     const { NODE_FETCH_MAX_BODY_BYTES, nodeFetch } = await import(
       "../electron/nodeFetch"

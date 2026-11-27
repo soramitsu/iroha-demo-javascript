@@ -45,6 +45,13 @@ import type {
   GovernanceValidationFeePolicyView,
 } from "@/types/iroha";
 import { getPublicAccountId } from "@/utils/accountId";
+import { isEndpointFeatureOperationSupported } from "@/utils/endpointFeatures";
+import {
+  GOVERNANCE_WRITE_ACTIONS,
+  GOVERNANCE_WRITE_ACTION_IDS,
+  governanceWriteActionBlocker,
+  type GovernanceWriteAction,
+} from "@/utils/governanceWriteActions";
 import { toUserFacingErrorMessage } from "@/utils/errorMessage";
 import { resolveGovernanceBondBalance } from "@/utils/parliament";
 import { compareDecimalStrings } from "@/utils/staking";
@@ -207,6 +214,13 @@ export const useParliamentStore = defineStore("parliament", () => {
   let detailGeneration = 0;
   let refreshPulseTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Each implemented write answers for its own advertised operations.
+  const endpointAdvertisesGovernanceWrite = (action: GovernanceWriteAction) =>
+    isEndpointFeatureOperationSupported(
+      endpointStore.inspection,
+      "governanceWrites",
+      GOVERNANCE_WRITE_ACTIONS[action].operation,
+    );
   const endpointGovernanceWriteError = computed(() => {
     if (!endpointStore.writeAllowed) {
       return (
@@ -214,9 +228,7 @@ export const useParliamentStore = defineStore("parliament", () => {
         t("Endpoint identity inspection has not authorized writes.")
       );
     }
-    if (
-      endpointStore.inspection?.features.governanceWrites?.supported !== true
-    ) {
+    if (!GOVERNANCE_WRITE_ACTION_IDS.some(endpointAdvertisesGovernanceWrite)) {
       return t(
         "The active endpoint does not advertise governance write operations.",
       );
@@ -233,10 +245,25 @@ export const useParliamentStore = defineStore("parliament", () => {
       capabilities.value.networkId ===
         trustedNetworkIdFromInspection(endpointStore.inspection) &&
       capabilities.value.networkPrefix === networkPrefix.value &&
-      capabilities.value.mandatoryPrivateBallots === true &&
       capabilities.value.proposalBackedReferendumBallotsSupported === false &&
+      capabilities.value.standaloneZkBallotsSupported === false &&
       !capabilitiesError.value,
   );
+  /**
+   * Why the endpoint does not authorize one implemented write, or "" when
+   * its OpenAPI operations and its own capability routes are all advertised.
+   * A missing proposal kind is reported by the proposal gate itself.
+   */
+  const governanceWriteActionError = (action: GovernanceWriteAction) => {
+    const blocked = capabilities.value
+      ? governanceWriteActionBlocker(capabilities.value, action)
+      : null;
+    return !capabilities.value ||
+      !endpointAdvertisesGovernanceWrite(action) ||
+      (blocked !== null && blocked.code !== "missing-proposal-kind")
+      ? t("The active endpoint does not advertise governance write operations.")
+      : "";
+  };
   const governanceWriteUnavailableReason = computed(() => {
     if (endpointGovernanceWriteError.value) {
       return endpointGovernanceWriteError.value;
@@ -258,7 +285,9 @@ export const useParliamentStore = defineStore("parliament", () => {
       // Payout-lifecycle proposals stay inspect-only: the pinned native codec
       // cannot decode ProposeValidationFeePayoutLifecycle for review.
       const kinds = capabilities.value?.supportedProposalKinds ?? [];
-      return kinds.includes("VALIDATION_FEE_POLICY")
+      return kinds.includes(
+        GOVERNANCE_WRITE_ACTIONS["propose-validation-fee-policy"].proposalKind,
+      )
         ? ["ValidationFeePolicy"]
         : [];
     },
@@ -267,6 +296,10 @@ export const useParliamentStore = defineStore("parliament", () => {
     if (!canWrite.value) {
       return { allowed: false, reason: governanceWriteUnavailableReason.value };
     }
+    const routeError = governanceWriteActionError(
+      "propose-validation-fee-policy",
+    );
+    if (routeError) return { allowed: false, reason: routeError };
     if (citizenshipLoading.value) {
       return { allowed: false, reason: t("Checking citizenship…") };
     }
@@ -311,6 +344,7 @@ export const useParliamentStore = defineStore("parliament", () => {
   const canBondCitizen = computed(
     () =>
       canWrite.value &&
+      !governanceWriteActionError("register-citizen") &&
       citizenState.value === "not-citizen" &&
       hasCitizenshipBondBalance.value &&
       !citizenshipStatusError.value &&
@@ -322,6 +356,8 @@ export const useParliamentStore = defineStore("parliament", () => {
     if (!canWrite.value) {
       return { allowed: false, reason: governanceWriteUnavailableReason.value };
     }
+    const routeError = governanceWriteActionError("register-citizen");
+    if (routeError) return { allowed: false, reason: routeError };
     if (isCitizen.value) {
       return {
         allowed: false,
@@ -463,11 +499,11 @@ export const useParliamentStore = defineStore("parliament", () => {
           loaded.networkId !==
             trustedNetworkIdFromInspection(endpointStore.inspection) ||
           loaded.networkPrefix !== request.networkPrefix ||
-          !loaded.mandatoryPrivateBallots ||
-          loaded.proposalBackedReferendumBallotsSupported
+          loaded.proposalBackedReferendumBallotsSupported ||
+          loaded.standaloneZkBallotsSupported
         ) {
           throw new Error(
-            "The endpoint governance capabilities do not match the reviewed Taira private-Parliament contract.",
+            "The endpoint governance capabilities do not match the reviewed Taira governance contract.",
           );
         }
         capabilities.value = loaded;

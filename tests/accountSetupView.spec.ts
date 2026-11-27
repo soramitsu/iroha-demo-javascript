@@ -105,6 +105,34 @@ const importConfidentialWalletBackupMock = vi.fn();
 const inspectEndpointMock = vi.fn();
 const isSecureVaultAvailableMock = vi.fn();
 const signIrohaConnectMessageMock = vi.fn();
+
+const REGISTERED_SIGNING_KEY = {
+  publicKeyHex: "cd".repeat(32),
+  generation: 1,
+};
+/** Committed state of the paired account's off-chain signing key. */
+const accountSigningKeyMock = vi.fn();
+
+/** Routes controller and off-chain signing through the bridge double. */
+const bridgeSignature = async (
+  context: IrohaConnectWalletContext,
+  message: Uint8Array,
+) => {
+  const result = (await signIrohaConnectMessageMock({
+    ...context,
+    signingMessageB64: Buffer.from(message).toString("base64"),
+  })) as {
+    signatureB64: string;
+    algorithmCode?: number;
+    algorithmLabel?: string;
+  };
+  return {
+    algorithmCode: result.algorithmCode ?? 0,
+    algorithmLabel: result.algorithmLabel || "Ed25519",
+    signatureHex: Buffer.from(result.signatureB64, "base64").toString("hex"),
+    signatureBase64: result.signatureB64,
+  };
+};
 let testIrohaConnectBoundary: IrohaConnectBoundary;
 const storeAccountSecretMock = vi.fn();
 const onboardAccountMock = vi.fn();
@@ -267,30 +295,21 @@ describe("AccountSetupView", () => {
       algorithmCode: 0,
       algorithmLabel: "Ed25519",
     });
+    accountSigningKeyMock
+      .mockReset()
+      .mockResolvedValue({ ...REGISTERED_SIGNING_KEY });
     testIrohaConnectBoundary = new IrohaConnectBoundary({
       assertContext: async (context) => ({ ...context }),
       authorize: async () => true,
       reviewTransaction: () => {
         throw new Error("Transaction review is not used by these tests.");
       },
-      sign: async (context, message) => {
-        const result = (await signIrohaConnectMessageMock({
-          ...context,
-          signingMessageB64: Buffer.from(message).toString("base64"),
-        })) as {
-          signatureB64: string;
-          algorithmCode?: number;
-          algorithmLabel?: string;
-        };
-        return {
-          algorithmCode: result.algorithmCode ?? 0,
-          algorithmLabel: result.algorithmLabel || "Ed25519",
-          signatureHex: Buffer.from(result.signatureB64, "base64").toString(
-            "hex",
-          ),
-          signatureBase64: result.signatureB64,
-        };
-      },
+      sign: bridgeSignature,
+      // The paired account's off-chain signing key is registered; the bridge
+      // double receives the exact outer bytes the off-chain signer signs.
+      resolveAccountSigningKey: () => accountSigningKeyMock(),
+      walletSigningPublicKey: async () => REGISTERED_SIGNING_KEY.publicKeyHex,
+      signRaw: (context, request) => bridgeSignature(context, request.bytes),
     });
     inspectEndpointMock
       .mockReset()
@@ -963,6 +982,66 @@ describe("AccountSetupView", () => {
     });
   });
 
+  it("refuses a raw request in-band without an approval when the account has no signing key", async () => {
+    mountView({ withSavedAccount: true });
+    const { socket, keys } = await approveConnectSession();
+    accountSigningKeyMock.mockResolvedValueOnce(null);
+
+    socket.emit(
+      "message",
+      new MessageEvent("message", {
+        data: encodeRawSignRequest(keys.appKey, {
+          signingMessageB64:
+            Buffer.from("raw without a key").toString("base64"),
+        }),
+      }),
+    );
+    await flushPromises();
+
+    expect(accountSigningKeyMock).toHaveBeenCalledTimes(1);
+    expect(getOpenDialog()).toBeNull();
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload,
+    ).toMatchObject({
+      type: "sign_result_err",
+      code: "SIGNING_KEY_REQUIRED",
+    });
+    expect(socket.closeCode).toBeNull();
+  });
+
+  it("answers nothing when the relay socket closes while the signing key is read", async () => {
+    let resolveSigningKey!: (value: unknown) => void;
+    const wrapper = mountView({ withSavedAccount: true });
+    const { socket, keys } = await approveConnectSession();
+    accountSigningKeyMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSigningKey = resolve;
+      }),
+    );
+    socket.emit(
+      "message",
+      new MessageEvent("message", {
+        data: encodeRawSignRequest(keys.appKey, {
+          signingMessageB64: Buffer.from("stale lookup").toString("base64"),
+        }),
+      }),
+    );
+    await flushPromises();
+    expect(accountSigningKeyMock).toHaveBeenCalledTimes(1);
+
+    socket.emit("close");
+    await flushPromises();
+    const textAfterClose = wrapper.text();
+    resolveSigningKey({ ...REGISTERED_SIGNING_KEY });
+    await flushPromises();
+
+    expect(socket.sent).toHaveLength(1);
+    expect(getOpenDialog()).toBeNull();
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    expect(wrapper.text()).toBe(textAfterClose);
+  });
+
   it.each([
     {
       label: "null grants",
@@ -1521,6 +1600,36 @@ describe("AccountSetupView", () => {
     expect(derivePublicKeyMock).toHaveBeenLastCalledWith(
       mnemonicToPrivateKeyHex(copiedPhrase).toLowerCase(),
     );
+  });
+
+  it("shows a refused backup download beside the backup actions", async () => {
+    const refusal =
+      "Confidential wallet backup export requires verified endpoint identity so shadow state cannot be omitted.";
+    exportConfidentialWalletBackupMock.mockRejectedValueOnce(
+      new Error(refusal),
+    );
+    const createObjectUrl = vi.fn(() => "blob:backup");
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: createObjectUrl,
+    });
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, t("Generate recovery phrase")).trigger(
+      "click",
+    );
+    await flushPromises();
+    await getButtonByText(wrapper, t("Store for iCloud Drive")).trigger(
+      "click",
+    );
+    await flushPromises();
+
+    // The save stage (and its error line) is not rendered before the phrase is
+    // confirmed, so the refusal must appear with the backup actions.
+    const error = wrapper.get('[data-testid="backup-download-error"]');
+    expect(error.text()).toBe(refusal);
+    expect(error.attributes("role")).toBe("alert");
+    expect(createObjectUrl).not.toHaveBeenCalled();
   });
 
   it("saves the first account locally without UAID onboarding", async () => {

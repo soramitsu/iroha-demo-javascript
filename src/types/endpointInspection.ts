@@ -33,14 +33,26 @@ export type EndpointFeatureMap = Record<
   EndpointFeatureAvailability
 >;
 
+/**
+ * `account-capabilities` and `genesis-block` are the two public identity
+ * sources. `governance-capabilities` is an optional authenticated cross-check:
+ * it can contradict the public identity but never supplies or replaces it.
+ */
 export type EndpointIdentityEvidenceSource =
   | "account-capabilities"
-  | "genesis-block";
+  | "genesis-block"
+  | "governance-capabilities";
 
 export interface EndpointNetworkContext {
   toriiUrl: string;
   chainId: string;
   networkPrefix: number;
+  /**
+   * Selected wallet account. When present, preload signs the authenticated
+   * governance cross-check with this account's vault key; the account is
+   * never an identity source and its key never leaves preload.
+   */
+  accountId?: string;
 }
 
 export interface EndpointChainIdentity {

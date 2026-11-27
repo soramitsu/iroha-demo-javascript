@@ -1,6 +1,7 @@
 :root {
-  --parallax-x: 0;
-  --parallax-y: 0;
+  /* Pointer parallax written by the shared SORA Nexus sakura layer. */
+  --iroha-parallax-x: 0;
+  --iroha-parallax-y: 0;
 
   --font-sans:
     "Sora", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

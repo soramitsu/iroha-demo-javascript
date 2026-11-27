@@ -520,11 +520,28 @@ export interface KaigiMeetingSignalRecord {
   answerDescription: KaigiAnswerDescription;
 }
 
-export interface KaigiCallEvent {
-  kind: "roster_updated" | "ended" | "stream_closed";
-  callId: string;
-  endedAtMs?: number;
-}
+/**
+ * One event of a watched call. Only `ended` is terminal; `stream_closed`
+ * reports that the transport stopped without it. Counters are exact safe
+ * integers.
+ */
+export type KaigiCallEvent =
+  | { kind: "roster_updated"; callId: string }
+  | { kind: "ended"; callId: string; endedAtMs: number }
+  | {
+      kind: "relay_manifest_updated";
+      callId: string;
+      hopCount: number;
+      expiryMs: number;
+    }
+  | {
+      kind: "usage_updated";
+      callId: string;
+      totalDurationMs: number;
+      totalBilledGas: number;
+      segmentsRecorded: number;
+    }
+  | { kind: "stream_closed"; callId: string };
 
 export interface ConfidentialPolicyTransitionView {
   transition_id: string;
@@ -763,76 +780,48 @@ export interface GovernanceCouncilCurrentResponse {
   derived_by: string;
 }
 
+/**
+ * Torii's current 21-field `GET /v1/gov/capabilities` projection as decoded
+ * by preload. Heights, windows and body targets keep their exact decimal
+ * wire strings; configured values are whatever the endpoint serves.
+ */
 export interface GovernanceCapabilitiesV1 {
   schema: "iroha.governance.capabilities.v1";
   version: 1;
-  networkId: "hash:82531CE8EAE8BFF6BEECA4698BFD13A3BC8BEC5F0EE0D23D428C97FC17AB0F3B#3E94";
+  /** The endpoint's pinned NetworkId literal. */
+  networkId: string;
   currentHeight: string;
   networkPrefix: 369;
   abiVersion: 1;
   dataModelVersion: 4;
-  approvalMode: "PARLIAMENT_ATTEMPT_TIMED_OVN_V1";
-  privateBallotProtocol: "TIMED_OVN_TLE_THRESHOLD_BLS_V1";
-  mandatoryPrivateBallots: true;
   proposalBackedReferendumBallotsSupported: false;
-  standalonePlainBallotsSupported: true;
-  standaloneZkBallotsSupported: true;
-  citizenshipAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
-  citizenshipBondAmount: "10000";
+  /** Descriptive only: the wallet implements no standalone ballot. */
+  standalonePlainBallotsSupported: boolean;
+  standaloneZkBallotsSupported: false;
+  citizenshipAssetId: string;
+  citizenshipBondAmount: string;
   citizenshipEscrowAccount: string;
-  votingAssetId: "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
-  minBondAmount: "150";
+  votingAssetId: string;
+  minBondAmount: string;
   bondEscrowAccount: string;
-  minEnactmentDelay: 600;
-  invitationPhaseBlocks: 3600;
-  registrationPhaseBlocks: 3600;
-  survivorFreezePhaseBlocks: 1000;
-  commitmentPhaseBlocks: 3600;
-  releaseDelayBlocks: 600;
-  openingPhaseBlocks: 600;
-  maxBallotRetries: 3;
-  maxCorpusEntries: 1000;
+  minEnactmentDelay: string;
+  invitationPhaseBlocks: string;
   targetBodySizes: {
-    rules_committee: 7;
-    agenda_council: 9;
-    interest_panel: 11;
-    review_panel: 13;
-    coordination_council: 150;
-    mpc_committee: 50;
-    fma_committee: 5;
-    oversight_committee: 7;
-    policy_jury: 25;
-    confirmation_jury: 1000;
+    rules_committee: string;
+    agenda_council: string;
+    interest_panel: string;
+    review_panel: string;
+    coordination_council: string;
+    mpc_committee: string;
+    fma_committee: string;
+    oversight_committee: string;
+    policy_jury: string;
+    confirmation_jury: string;
   };
-  supportedProposalKinds: Array<
-    | "DEPLOY_CONTRACT"
-    | "RUNTIME_UPGRADE"
-    | "SCCP_ROUTE_GOVERNANCE"
-    | "VALIDATION_FEE_POLICY"
-    | "VALIDATION_FEE_PAYOUT_LIFECYCLE"
-    | "MUSUBI_REGISTRY_GOVERNANCE"
-    | "SORAFS_PROVIDER_GOVERNANCE"
-    | "CONTRACT_LIFECYCLE_GOVERNANCE"
-    | "CONTRACT_EMERGENCY_HOLD"
-    | "GLOBAL_DATA_TRIGGER_PERMISSION_GOVERNANCE"
-  >;
-  supportedRoutes: Array<
-    | "/v1/gov/capabilities"
-    | "/v1/gov/citizens/draft"
-    | "/v1/gov/parliament/attempts/draft"
-    | "/v1/gov/parliament/attempts/{governance_attempt_id}"
-    | "/v1/gov/parliament/ballots/{ballot_attempt_id}/casting-context"
-    | "/v1/gov/parliament/ballots/{ballot_attempt_id}/casting-proof"
-    | "/v1/gov/parliament/ballots/{ballot_attempt_id}/release-context"
-    | "/v1/gov/parliament/ballots/{ballot_attempt_id}/partial-release"
-    | "/v1/gov/parliament/transitions/draft"
-    | "/v1/gov/ballots/plain"
-    | "/v1/gov/ballots/zk-v1"
-    | "/v1/gov/ballots/zk-v1/ballot-proof"
-    | "/v1/validation-fee/proposals"
-    | "/v1/validation-fee/proposals/{proposal_id}"
-    | "/v1/validation-fee/proposals/draft"
-  >;
+  /** Every advertised kind, including ones this wallet does not implement. */
+  supportedProposalKinds: string[];
+  /** Every advertised route, including ones this wallet does not implement. */
+  supportedRoutes: string[];
 }
 
 export interface GovernanceProposalListInput {
@@ -997,10 +986,14 @@ export interface IrohaBridge {
   approveIrohaConnectSession(input: {
     approvalToken: string;
   }): Promise<{ sessionToken: string; frameBase64: string }>;
+  /**
+   * Asynchronous: a raw request first reads the account's registered
+   * off-chain signing key and is refused in-band without one.
+   */
   processIrohaConnectFrame(input: {
     sessionToken: string;
     frameBase64: string;
-  }): IrohaConnectProcessedFrame;
+  }): Promise<IrohaConnectProcessedFrame>;
   approveIrohaConnectRequest(input: {
     sessionToken: string;
     requestToken: string;
@@ -1178,9 +1171,17 @@ export interface IrohaBridge {
     participantName: string;
     answerDescription: KaigiAnswerDescription;
   }): Promise<TransactionSubmissionResult>;
+  /**
+   * Watch one call's lifecycle events. Every watch signs its own request with
+   * the stored key of `accountId` (the call's host or participant) for the
+   * endpoint's trusted NetworkId, and rejects without them.
+   */
   watchKaigiCallEvents(
     input: {
       toriiUrl: string;
+      chainId: string;
+      networkPrefix: number;
+      accountId: string;
       callId: string;
     },
     onEvent: (event: KaigiCallEvent) => void | Promise<void>,

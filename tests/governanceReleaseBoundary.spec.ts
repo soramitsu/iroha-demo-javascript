@@ -141,7 +141,7 @@ describe("v2.0.1 governance release boundary", () => {
     expect(releaseSource).toContain("GIT_ALTERNATE_OBJECT_DIRECTORIES");
     expect(releaseSource).toContain("GIT_CONFIG_COUNT");
     expect(releaseWorkflow).toContain('NODE_VERSION: "24"');
-    expect(releaseWorkflow).toContain('RUST_TOOLCHAIN: "1.93.1"');
+    expect(releaseWorkflow).toContain('RUST_TOOLCHAIN: "1.99.1"');
     expect(releaseWorkflow).toContain(
       'IROHA_JS_NATIVE_BUILD_PROFILE: "release"',
     );
@@ -199,7 +199,7 @@ describe("v2.0.1 governance release boundary", () => {
     expect(releaseWorkflow).not.toContain('"sora.wallet.release-source.v1"');
     expect(releaseWorkflow).not.toContain("rustup toolchain install stable");
     expect(releaseWorkflow).not.toContain("rustup default stable");
-    expect(releaseWorkflow).toContain("connect_norito_bridge_abi_version: 29");
+    expect(releaseWorkflow).toContain("connect_norito_bridge_abi_version: 33");
     expect(releaseWorkflow).not.toContain(
       "validation_fee_policy_fingerprint_arity",
     );
@@ -288,7 +288,7 @@ describe("v2.0.1 governance release boundary", () => {
         "validationFeePayoutLifecycleProposalFingerprintV1",
       );
       expect(nativeCheck).toContain(
-        "REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 29",
+        "REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 33",
       );
       expect(nativeCheck).toContain("connectNoritoBridgeAbiVersion");
       expect(nativeCheck).toContain(

@@ -1,5 +1,6 @@
 import { NetworkId } from "@iroha/iroha-js/connect-browser";
 import type { EndpointInspection } from "../types/endpointInspection";
+import { normalizeStoredSigningAlgorithm } from "./signingAlgorithms";
 
 /**
  * Endpoint-derived network identity.
@@ -98,6 +99,32 @@ export const parseNetworkIdLiteral = (
 export const networkIdGenesisHashHex = (networkId: string): string =>
   bytesToHex(NetworkId.parse(networkId).toBytes());
 
+const MAX_ALLOWED_SIGNING_ALGORITHMS = 11;
+
+// The SDK's V1 reader requires a non-empty list of unique canonical algorithm
+// names; a document without it is not an account-capabilities response.
+const requireAllowedSigning = (value: unknown): void => {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_ALLOWED_SIGNING_ALGORITHMS ||
+    new Set(value).size !== value.length ||
+    value.some((algorithm) => {
+      if (typeof algorithm !== "string") return true;
+      try {
+        normalizeStoredSigningAlgorithm(algorithm);
+        return false;
+      } catch {
+        return true;
+      }
+    })
+  ) {
+    throw new Error(
+      "Account capabilities allowed_signing must list unique canonical signing algorithms.",
+    );
+  }
+};
+
 /** `GET /v1/accounts/capabilities` identity projection. */
 export const parseAccountCapabilitiesIdentity = (
   payload: unknown,
@@ -108,6 +135,7 @@ export const parseAccountCapabilitiesIdentity = (
       "Account capabilities must be a schema_version 1 JSON object.",
     );
   }
+  requireAllowedSigning(record.allowed_signing);
   return {
     networkId: parseNetworkIdLiteral(
       record.network_id,
@@ -128,7 +156,12 @@ export const parseGenesisBlockIdentity = (
   if (!record || record.height !== 1) {
     throw new Error("Genesis block response must describe block height 1.");
   }
-  if (record.prev_block_hash !== null && record.prev_block_hash !== undefined) {
+  // Torii states every block's parent. Only an explicit `null` parent at
+  // height 1 identifies the genesis block; an omitted field proves nothing.
+  if (
+    !Object.hasOwn(record, "prev_block_hash") ||
+    record.prev_block_hash !== null
+  ) {
     throw new Error("Genesis block response must not have a previous block.");
   }
   return {

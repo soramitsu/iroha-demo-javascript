@@ -8,6 +8,8 @@ import {
   KAIGI_CHAIN_ANSWER_SCHEMA,
   KAIGI_CHAIN_SIGNAL_SCHEMA,
   normalizeFirstReleaseKaigiCallMetadata,
+  KAIGI_OFFER_CLOCK_SKEW_MS,
+  KAIGI_OFFER_MAX_LEAD_MS,
   normalizeFirstReleaseKaigiCallOfferPayload,
   normalizeFirstReleaseKaigiChainAnswerPayload,
   normalizeFirstReleaseKaigiChainSignalMetadata,
@@ -162,6 +164,28 @@ describe("first-release Kaigi payload boundary", () => {
     ).toThrow(/host identity is cross-wired/u);
   });
 
+  it("binds the sealed offer time to a window around the call's block time", () => {
+    const readAt = (blockTimeMs: number) => () =>
+      normalizeFirstReleaseKaigiCallOfferPayload(offer(), {
+        callId: CALL_ID,
+        privacyMode: "transparent",
+        hostAccountId: ACCOUNT_ID,
+        createdAtMs: blockTimeMs,
+        networkPrefix: NETWORK_PREFIX,
+      });
+    // Torii reports the committing block's time, a little after the host
+    // sealed the offer; a host clock slightly ahead of the block is tolerated.
+    expect(readAt(CREATED_AT_MS + 4_000)).not.toThrow();
+    expect(readAt(CREATED_AT_MS + KAIGI_OFFER_MAX_LEAD_MS)).not.toThrow();
+    expect(readAt(CREATED_AT_MS - KAIGI_OFFER_CLOCK_SKEW_MS)).not.toThrow();
+    expect(readAt(CREATED_AT_MS + KAIGI_OFFER_MAX_LEAD_MS + 1)).toThrow(
+      /createdAtMs is cross-wired/u,
+    );
+    expect(readAt(CREATED_AT_MS - KAIGI_OFFER_CLOCK_SKEW_MS - 1)).toThrow(
+      /createdAtMs is cross-wired/u,
+    );
+  });
+
   it("binds encrypted signal metadata and plaintext answers to one carrier", () => {
     const metadata = {
       schema: KAIGI_CHAIN_SIGNAL_SCHEMA,
@@ -200,22 +224,184 @@ describe("first-release Kaigi payload boundary", () => {
     ).toThrow(/fields must match/u);
   });
 
-  it("projects only exact normalized SDK events into the renderer shape", () => {
-    expect(
-      toFirstReleaseKaigiUiEvent({
+  describe("call events projected into the renderer shape", () => {
+    const OTHER_CALL_ID = "default.universal:kaigi-other";
+    const call = {
+      call_id: CALL_ID,
+      domain: "default.universal",
+      call_name: "kaigi-weekly-sync",
+    };
+    const rosterUpdated = {
+      kind: "roster_updated" as const,
+      call,
+      privacy_mode: "transparent" as const,
+      participant_count: 2,
+      commitment_count: 0,
+      nullifier_count: 0,
+    };
+    const ended = {
+      kind: "ended" as const,
+      call,
+      status: "ended" as const,
+      ended_at_ms: SCHEDULED_START_MS,
+    };
+    const relayManifestUpdated = {
+      kind: "relay_manifest_updated" as const,
+      call,
+      hop_count: 3,
+      expiry_ms: SCHEDULED_START_MS + 600_000,
+    };
+    const usageUpdated = {
+      kind: "usage_updated" as const,
+      call,
+      total_duration_ms: 90_000,
+      total_billed_gas: 42,
+      segments_recorded: 2,
+    };
+    const project = (event: unknown, watchedCallId = CALL_ID) =>
+      toFirstReleaseKaigiUiEvent(
+        event as Parameters<typeof toFirstReleaseKaigiUiEvent>[0],
+        watchedCallId,
+      );
+    const without = (event: Record<string, unknown>, field: string) =>
+      Object.fromEntries(
+        Object.entries(event).filter(([key]) => key !== field),
+      );
+
+    it("projects only exact normalized SDK events into the renderer shape", () => {
+      expect(project(rosterUpdated)).toEqual({
+        kind: "roster_updated",
+        callId: CALL_ID,
+      });
+      expect(project(ended)).toEqual({
         kind: "ended",
-        call: {
-          call_id: CALL_ID,
-          domain: "default.universal",
-          call_name: "kaigi-weekly-sync",
-        },
-        status: "ended",
-        ended_at_ms: SCHEDULED_START_MS,
-      }),
-    ).toEqual({
-      kind: "ended",
-      callId: CALL_ID,
-      endedAtMs: SCHEDULED_START_MS,
+        callId: CALL_ID,
+        endedAtMs: SCHEDULED_START_MS,
+      });
+    });
+
+    it("projects relay-manifest and usage events with their exact fields", () => {
+      expect(project(relayManifestUpdated)).toEqual({
+        kind: "relay_manifest_updated",
+        callId: CALL_ID,
+        hopCount: 3,
+        expiryMs: SCHEDULED_START_MS + 600_000,
+      });
+      expect(project(usageUpdated)).toEqual({
+        kind: "usage_updated",
+        callId: CALL_ID,
+        totalDurationMs: 90_000,
+        totalBilledGas: 42,
+        segmentsRecorded: 2,
+      });
+      // A cleared manifest and an unused call report zeroes.
+      expect(
+        project({ ...relayManifestUpdated, hop_count: 0, expiry_ms: 0 }),
+      ).toEqual({
+        kind: "relay_manifest_updated",
+        callId: CALL_ID,
+        hopCount: 0,
+        expiryMs: 0,
+      });
+      expect(
+        project({
+          ...usageUpdated,
+          total_duration_ms: 0,
+          total_billed_gas: 0,
+          segments_recorded: 0,
+        }),
+      ).toEqual({
+        kind: "usage_updated",
+        callId: CALL_ID,
+        totalDurationMs: 0,
+        totalBilledGas: 0,
+        segmentsRecorded: 0,
+      });
+    });
+
+    it.each([
+      ["roster_updated", rosterUpdated],
+      ["ended", ended],
+      ["relay_manifest_updated", relayManifestUpdated],
+      ["usage_updated", usageUpdated],
+    ])("binds %s to the watched call", (_kind, event) => {
+      expect(() => project(event, OTHER_CALL_ID)).toThrow(/cross-wired/u);
+      expect(() =>
+        project({
+          ...event,
+          call: {
+            call_id: OTHER_CALL_ID,
+            domain: "default.universal",
+            call_name: "kaigi-other",
+          },
+        }),
+      ).toThrow(/cross-wired/u);
+      expect(() => project(event, "not a call id")).toThrow(
+        /Watched Kaigi call id/u,
+      );
+    });
+
+    it.each([
+      ["roster_updated", rosterUpdated],
+      ["ended", ended],
+      ["relay_manifest_updated", relayManifestUpdated],
+      ["usage_updated", usageUpdated],
+    ])("rejects %s with extra or missing fields", (_kind, event) => {
+      expect(() => project({ ...event, extra: true })).toThrow(
+        /fields must match/u,
+      );
+      expect(() =>
+        project({ ...event, call: { ...call, relay: "extra" } }),
+      ).toThrow(/fields must match/u);
+      expect(() =>
+        project({ ...event, call: without(call, "domain") }),
+      ).toThrow(/fields must match/u);
+      for (const field of Object.keys(event)) {
+        if (field === "kind") continue;
+        expect(() => project(without(event, field))).toThrow(
+          /fields must match/u,
+        );
+      }
+    });
+
+    it("rejects unknown kinds, mixed fields, and inexact counters", () => {
+      for (const kind of [
+        "relay_health_updated",
+        "constructor",
+        7,
+        undefined,
+      ]) {
+        expect(() => project({ ...usageUpdated, kind })).toThrow(
+          /kind is unsupported/u,
+        );
+      }
+      expect(() => project(null)).toThrow(/plain object/u);
+      expect(() =>
+        project({ ...usageUpdated, kind: "relay_manifest_updated" }),
+      ).toThrow(/fields must match/u);
+      expect(() => project({ ...ended, status: "active" })).toThrow(
+        /status must be ended/u,
+      );
+      for (const value of [-1, 1.5, "3", 0x1_0000_0000, 3n, null]) {
+        expect(() =>
+          project({ ...relayManifestUpdated, hop_count: value }),
+        ).toThrow(/hopCount/u);
+        expect(() =>
+          project({ ...usageUpdated, segments_recorded: value }),
+        ).toThrow(/segmentsRecorded/u);
+      }
+      // Counters beyond the safe-integer range are rejected, never rounded.
+      for (const value of [-1, 1.5, "1", 2 ** 53, 1n << 53n, null]) {
+        expect(() =>
+          project({ ...relayManifestUpdated, expiry_ms: value }),
+        ).toThrow(/expiryMs/u);
+        expect(() =>
+          project({ ...usageUpdated, total_duration_ms: value }),
+        ).toThrow(/totalDurationMs/u);
+        expect(() =>
+          project({ ...usageUpdated, total_billed_gas: value }),
+        ).toThrow(/totalBilledGas/u);
+      }
     });
   });
 });

@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { requireFirstReleaseIpcInput } from "../electron/firstReleaseIpcInput";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import KaigiView from "@/views/KaigiView.vue";
 import { useEndpointStore } from "@/stores/endpoint";
 import { KAIGI_STORAGE_KEY } from "@/stores/kaigi";
 import { useSessionStore } from "@/stores/session";
+import type { KaigiCallEvent } from "@/types/iroha";
 import {
   buildKaigiSignalEnvelope,
   stringifyKaigiSignalEnvelope,
@@ -559,6 +561,13 @@ describe("KaigiView", () => {
         sdp: "offer-sdp",
       },
     });
+    // The real preload boundary refuses a present-but-undefined field, so an
+    // untitled meeting must omit `title` and still pass the exact schema.
+    const createInput = createKaigiMeetingMock.mock.calls[0]?.[0] as object;
+    expect(Object.hasOwn(createInput, "title")).toBe(false);
+    expect(() =>
+      requireFirstReleaseIpcInput(createInput, "kaigiCreate"),
+    ).not.toThrow();
     expect(createKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
       "privateKeyHex",
     );
@@ -1142,6 +1151,97 @@ describe("KaigiView", () => {
     });
   });
 
+  it("retries bounded polling after a temporary signal read failure", async () => {
+    vi.useFakeTimers();
+    pollKaigiMeetingSignalsMock
+      .mockRejectedValueOnce(new Error("temporary signal read failure"))
+      .mockResolvedValue([]);
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain("Connection error · Waiting for signal");
+    expect(wrapper.text()).not.toContain("temporary signal read failure");
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushPromises();
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).not.toContain("Connection error");
+  });
+
+  it("clears the signal read warning when the host context changes", async () => {
+    vi.useFakeTimers();
+    pollKaigiMeetingSignalsMock.mockRejectedValue(
+      new Error("temporary signal read failure"),
+    );
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("Connection error");
+
+    const session = useSessionStore();
+    session.$patch({
+      accounts: [
+        ...session.accounts,
+        {
+          displayName: "Bob",
+          domain: "wonderland",
+          accountId: "testuBob",
+          i105AccountId: "sorauBob",
+          publicKeyHex: "ef".repeat(32),
+          localOnly: false,
+        },
+      ],
+      activeAccountId: "testuBob",
+    });
+    await flushPromises();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await flushPromises();
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).not.toContain("Connection error");
+  });
+
+  it("ignores a signal read failure that settles after the host context changed", async () => {
+    vi.useFakeTimers();
+    let rejectStalePoll: (error: Error) => void = () => undefined;
+    pollKaigiMeetingSignalsMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectStalePoll = reject;
+        }),
+    );
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+
+    const session = useSessionStore();
+    session.$patch({
+      accounts: [
+        ...session.accounts,
+        {
+          displayName: "Bob",
+          domain: "wonderland",
+          accountId: "testuBob",
+          i105AccountId: "sorauBob",
+          publicKeyHex: "ef".repeat(32),
+          localOnly: false,
+        },
+      ],
+      activeAccountId: "testuBob",
+    });
+    await flushPromises();
+
+    rejectStalePoll(new Error("temporary signal read failure"));
+    await flushPromises();
+    expect(wrapper.text()).not.toContain("Connection error");
+    expect(wrapper.text()).not.toContain("temporary signal read failure");
+  });
+
   it("reconnects a closed Kaigi event stream with bounded backoff", async () => {
     vi.useFakeTimers();
     const wrapper = mountView();
@@ -1168,6 +1268,268 @@ describe("KaigiView", () => {
     await vi.advanceTimersByTimeAsync(1);
     await flushPromises();
     expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("watches call events as the host account on the active endpoint, also when reconnecting", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
+
+    // The bridge signs the stream with this account's stored key.
+    const firstInput = watchKaigiCallEventsMock.mock.calls[0]?.[0] as {
+      callId: string;
+    };
+    expect(firstInput).toEqual({
+      toriiUrl: "http://localhost:8080",
+      chainId: "chain",
+      networkPrefix: 369,
+      accountId: "testuAlice",
+      callId: createKaigiMeetingMock.mock.calls[0]?.[0]?.callId,
+    });
+
+    const deliver = watchKaigiCallEventsMock.mock.calls[0]?.[1] as (
+      event: KaigiCallEvent,
+    ) => Promise<void>;
+    await deliver({ kind: "stream_closed", callId: firstInput.callId });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(2);
+    expect(watchKaigiCallEventsMock.mock.calls[1]?.[0]).toEqual(firstInput);
+  });
+
+  it("retries a refused call event watch only within the bounded backoff", async () => {
+    vi.useFakeTimers();
+    watchKaigiCallEventsMock.mockRejectedValue(
+      new Error(
+        "Kaigi call event watching requires a stored wallet secret. Restore or save this wallet again.",
+      ),
+    );
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
+
+    // 1 s, 2 s, 4 s, 8 s, 15 s, 15 s: six retries, then the watch stays off.
+    await vi.advanceTimersByTimeAsync(45_000);
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(7);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(7);
+
+    // The meeting link and the signed signal poll are unaffected.
+    expect(wrapper.text()).toContain("Meeting link ready");
+    expect(wrapper.find(".kaigi-error").exists()).toBe(false);
+    expect(pollKaigiMeetingSignalsMock.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("keeps a waiting host meeting open through relay-manifest and usage events", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+
+    const { callId } = watchKaigiCallEventsMock.mock.calls[0]?.[0] as {
+      callId: string;
+    };
+    const deliver = watchKaigiCallEventsMock.mock.calls[0]?.[1] as (
+      event: KaigiCallEvent,
+    ) => Promise<void>;
+
+    await deliver({
+      kind: "relay_manifest_updated",
+      callId,
+      hopCount: 3,
+      expiryMs: 1_700_000_600_000,
+    });
+    await deliver({
+      kind: "usage_updated",
+      callId,
+      totalDurationMs: 90_000,
+      totalBilledGas: 42,
+      segmentsRecorded: 2,
+    });
+    await flushPromises();
+
+    // Neither kind ends the meeting, reports an error, polls for signals or
+    // restarts the stream.
+    expect(wrapper.text()).toContain("Meeting link ready");
+    expect(wrapper.text()).not.toContain("This meeting has ended.");
+    expect(wrapper.find(".kaigi-error").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("Connection error");
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+    expect(stopWatchingKaigiCallEventsMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_000);
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(1);
+
+    // The same stream still carries the roster update and the terminal event.
+    await deliver({ kind: "roster_updated", callId });
+    await flushPromises();
+    expect(pollKaigiMeetingSignalsMock).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).not.toContain("This meeting has ended.");
+
+    await deliver({ kind: "ended", callId, endedAtMs: 1_700_000_900_000 });
+    await flushPromises();
+    expect(wrapper.text()).toContain("This meeting has ended.");
+    expect(stopWatchingKaigiCallEventsMock).toHaveBeenCalledWith({
+      subscriptionId: "watch-1",
+    });
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores relay-manifest and usage events that name another call", async () => {
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    const deliver = watchKaigiCallEventsMock.mock.calls[0]?.[1] as (
+      event: KaigiCallEvent,
+    ) => Promise<void>;
+
+    await deliver({
+      kind: "usage_updated",
+      callId: "kaigi.universal:kaigi-other",
+      totalDurationMs: 1,
+      totalBilledGas: 1,
+      segmentsRecorded: 1,
+    });
+    await deliver({
+      kind: "ended",
+      callId: "kaigi.universal:kaigi-other",
+      endedAtMs: 1_700_000_900_000,
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("Meeting link ready");
+    expect(wrapper.text()).not.toContain("This meeting has ended.");
+    expect(stopWatchingKaigiCallEventsMock).not.toHaveBeenCalled();
+  });
+
+  it("treats a relay-manifest or usage event as a healthy stream when reconnecting", async () => {
+    vi.useFakeTimers();
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    const { callId } = watchKaigiCallEventsMock.mock.calls[0]?.[0] as {
+      callId: string;
+    };
+    const watcher = (index: number) =>
+      watchKaigiCallEventsMock.mock.calls[index]?.[1] as (
+        event: KaigiCallEvent,
+      ) => Promise<void>;
+
+    await watcher(0)({ kind: "stream_closed", callId });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(2);
+
+    // A delivered event resets the backoff: the next close retries after the
+    // base delay again instead of doubling it.
+    await watcher(1)({
+      kind: "usage_updated",
+      callId,
+      totalDurationMs: 0,
+      totalBilledGas: 0,
+      segmentsRecorded: 0,
+    });
+    await watcher(1)({ kind: "stream_closed", callId });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await flushPromises();
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(3);
+    expect(wrapper.find(".kaigi-error").exists()).toBe(false);
+  });
+
+  it("opens no call event stream for a joining guest", async () => {
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+
+    await getButtonByText(wrapper, "Join meeting").trigger("click");
+    await flushPromises();
+
+    expect(joinKaigiMeetingMock).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    // A guest never subscribes to the call's lifecycle stream, so no
+    // relay-manifest, usage or ended event can end the call or raise an error.
+    expect(watchKaigiCallEventsMock).not.toHaveBeenCalled();
+    expect(pollKaigiMeetingSignalsMock).not.toHaveBeenCalled();
+    expect(wrapper.find(".kaigi-error").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("This meeting has ended.");
+  });
+
+  it("stops the host's call event stream once the guest's answer is applied", async () => {
+    let signalPollCount = 0;
+    pollKaigiMeetingSignalsMock.mockImplementation(
+      async (input: { callId: string }) => {
+        signalPollCount += 1;
+        if (signalPollCount === 1) {
+          return [];
+        }
+        return [
+          {
+            entrypointHash: "0xanswer-in-call",
+            callId: input.callId,
+            participantId: "bob",
+            participantName: "Bob",
+            createdAtMs: 1_700_000_020_000,
+            answerDescription: {
+              type: "answer",
+              sdp: "stream-answer-sdp",
+            },
+          },
+        ];
+      },
+    );
+    const wrapper = mountView();
+
+    await getButtonByText(wrapper, "Create meeting link").trigger("click");
+    await flushPromises();
+    const { callId } = watchKaigiCallEventsMock.mock.calls[0]?.[0] as {
+      callId: string;
+    };
+    const deliver = watchKaigiCallEventsMock.mock.calls[0]?.[1] as (
+      event: KaigiCallEvent,
+    ) => Promise<void>;
+
+    await deliver({ kind: "roster_updated", callId });
+    await flushPromises();
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    expect(stopWatchingKaigiCallEventsMock).toHaveBeenCalledWith({
+      subscriptionId: "watch-1",
+    });
+
+    // Late deliveries from the stopped stream leave the call untouched.
+    await deliver({
+      kind: "relay_manifest_updated",
+      callId,
+      hopCount: 0,
+      expiryMs: 0,
+    });
+    await deliver({
+      kind: "usage_updated",
+      callId,
+      totalDurationMs: 60_000,
+      totalBilledGas: 7,
+      segmentsRecorded: 1,
+    });
+    await deliver({ kind: "ended", callId, endedAtMs: 1_700_000_900_000 });
+    await flushPromises();
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    expect(wrapper.find(".kaigi-error").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("This meeting has ended.");
+    expect(watchKaigiCallEventsMock).toHaveBeenCalledTimes(1);
   });
 
   it("deletes insecure persisted host secrets instead of resuming them", async () => {

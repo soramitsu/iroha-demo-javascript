@@ -302,8 +302,13 @@ describe("Iroha SDK build selection", () => {
       projectRoot,
     });
     const importer = join(sdkRoot, "dist", "connect.browser.js");
+    // Take the specifier and dependency range from the selected SDK itself.
+    const cipherSpecifier = readFileSync(importer, "utf8").match(
+      /from "(@noble\/ciphers\/chacha(?:\.js)?)"/u,
+    )?.[1];
+    expect(cipherSpecifier).toBeDefined();
     const resolvedCipher = createRequire(importer).resolve(
-      "@noble/ciphers/chacha",
+      cipherSpecifier as string,
     );
     const expectedCipher = join(
       sdkRoot,
@@ -316,11 +321,19 @@ describe("Iroha SDK build selection", () => {
     expect(realpathSync.native(resolvedCipher)).toBe(
       realpathSync.native(expectedCipher),
     );
+    const declaredCipherRange = String(
+      JSON.parse(readFileSync(join(sdkRoot, "package.json"), "utf8"))
+        .dependencies?.["@noble/ciphers"] ?? "",
+    );
+    const declaredMajor = declaredCipherRange.match(/^\^?(\d+)\./u)?.[1];
+    expect(declaredMajor).toBeDefined();
     expect(
-      JSON.parse(
-        readFileSync(join(dirname(resolvedCipher), "package.json"), "utf8"),
-      ),
-    ).toMatchObject({ version: "1.3.0" });
+      String(
+        JSON.parse(
+          readFileSync(join(dirname(resolvedCipher), "package.json"), "utf8"),
+        ).version,
+      ).split(".")[0],
+    ).toBe(declaredMajor);
 
     for (const configName of ["electron.vite.config.ts", "vitest.config.ts"]) {
       const config = readFileSync(join(projectRoot, configName), "utf8");

@@ -1895,6 +1895,15 @@ watch(
   { immediate: true },
 );
 
+// Status and read-error lines are translated when a refresh settles, so a
+// language change rebuilds them for the same connection and account.
+watch(
+  () => localeStore.current,
+  () => {
+    refresh();
+  },
+);
+
 watch(
   () => [
     session.connection.toriiUrl,

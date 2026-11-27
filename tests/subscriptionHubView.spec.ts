@@ -1,3 +1,4 @@
+import { FINALIZED_TRANSACTION_OPERATIONS } from "@/utils/endpointFeatures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
@@ -42,6 +43,9 @@ const feature = (supported: boolean) => ({
 });
 
 const subscriptionWriteOperations = [
+  ...FINALIZED_TRANSACTION_OPERATIONS,
+  "GET /v1/subscriptions/{subscription_id}",
+  "GET /v1/subscriptions/plans",
   "POST /v1/subscriptions",
   "POST /v1/subscriptions/{subscription_id}/pause",
   "POST /v1/subscriptions/{subscription_id}/resume",

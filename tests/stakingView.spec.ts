@@ -6,6 +6,7 @@ import { AccountAddress } from "@iroha/iroha-js/address";
 import StakingView from "@/views/StakingView.vue";
 import { translate } from "@/i18n/messages";
 import { useEndpointStore } from "@/stores/endpoint";
+import { useLocaleStore } from "@/stores/locale";
 import { useSessionStore } from "@/stores/session";
 
 const TAIRA_TORII_URL = "https://taira.sora.org";
@@ -383,6 +384,31 @@ describe("StakingView", () => {
     await headerActions.get("button").trigger("click");
     await flushPromises();
     expect(fetchAccountAssetsMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds read-error lines in the new language without remounting", async () => {
+    const key = "Wallet stake balance is unavailable.";
+    const japanese = translate("ja-JP", key);
+    expect(japanese).not.toBe(key);
+    fetchAccountAssetsMock.mockResolvedValue({ items: [], total: 0 });
+    const wrapper = mountView();
+    await flushPromises();
+    const locale = useLocaleStore();
+    try {
+      expect(wrapper.get('[data-testid="staking-assets-error"]').text()).toBe(
+        t(key),
+      );
+
+      locale.setLocale("ja-JP");
+      await flushPromises();
+
+      expect(wrapper.get('[data-testid="staking-assets-error"]').text()).toBe(
+        japanese,
+      );
+      expect(wrapper.text()).not.toContain(key);
+    } finally {
+      locale.setLocale("en-US");
+    }
   });
 
   it("ignores stale refresh payload after active account switch", async () => {

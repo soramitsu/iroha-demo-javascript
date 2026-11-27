@@ -27,6 +27,7 @@ import {
 } from "../src/utils/signingAlgorithms";
 import {
   assertConfidentialPolicyProjectionAgreement,
+  assertKaigiSignalAddressedToHost,
   formatOnboardingError,
   normalizeBaseUrl,
   normalizeConfidentialAssetPolicyPayload,
@@ -123,14 +124,13 @@ import {
 import { parseStrictJson } from "./secureBoundedJson";
 import {
   assertEndpointFaucetChallengeAvailable,
-  assertEndpointFeatureOperationSupported,
-  assertEndpointFeatureSupported,
-  assertEndpointWriteAuthorized,
+  authorizeEndpointWrite,
   getTrustedEndpointIdentityScope,
   inspectEndpoint,
-  requireTrustedInspectionNetworkId,
   resolvePinnedEndpointNetworkId,
   type EndpointIdentityPins,
+  type GovernanceCrossCheckRequestBuilder,
+  type GovernanceCrossCheckRequestInit,
 } from "./endpointInspector";
 import {
   NETWORK_IDENTITY_CONFIRM_CHANGE_CHANNEL,
@@ -165,9 +165,16 @@ import {
 import {
   IROHA_CONNECT_CONFIRMATION_CHANNEL,
   IrohaConnectBoundary,
+  requireSameIrohaConnectWalletContext,
   type IrohaConnectProcessedFrame,
   type IrohaConnectWalletContext,
 } from "./irohaConnectBoundary";
+import { fetchRegisteredAccountSigningKey } from "./accountSigningKeyLookup";
+import {
+  signConnectRawRequestV1,
+  walletOffchainSigningPublicKeyHexV1,
+  type RegisteredAccountSigningKey,
+} from "./offchainSigningKey";
 import {
   deriveAccountAddressView,
   normalizeCanonicalAccountIdLiteral,
@@ -238,12 +245,17 @@ import {
   VALIDATION_FEE_POLICY_DRAFT_PATH,
 } from "./governanceValidationFeeDraft";
 import {
+  assertGovernanceWriteActionAuthorizedV1,
   governanceCapabilitiesContractFingerprintV1,
   parseGovernanceCapabilitiesV1,
   TAIRA_GOVERNANCE_CHAIN_ID,
   TAIRA_GOVERNANCE_NETWORK_PREFIX,
   type GovernanceCapabilitiesV1,
 } from "./governanceCapabilities";
+import {
+  GOVERNANCE_WRITE_ACTIONS,
+  type GovernanceWriteAction,
+} from "../src/utils/governanceWriteActions";
 import {
   GOVERNANCE_CAPABILITIES_PATH,
   GOVERNANCE_CITIZEN_DRAFT_PATH,
@@ -301,10 +313,8 @@ import {
   requireFirstReleaseJsonObject,
   reserveFirstReleaseFaucetRequest,
 } from "./firstReleaseResourceLimits";
-import { streamFirstReleaseSseJson } from "./firstReleaseSse";
 import {
   normalizeFirstReleaseKaigiCall,
-  normalizeFirstReleaseKaigiCallEvent,
   normalizeFirstReleaseKaigiCallSignals,
   type FirstReleaseKaigiCallView,
 } from "./firstReleaseToriiResponses";
@@ -313,12 +323,14 @@ import {
   KAIGI_CALL_OFFER_SCHEMA,
   KAIGI_CHAIN_ANSWER_SCHEMA,
   KAIGI_CHAIN_SIGNAL_SCHEMA,
+  deliverFirstReleaseKaigiCallEvents,
   normalizeFirstReleaseKaigiCallMetadata,
   normalizeFirstReleaseKaigiCallOfferPayload,
   normalizeFirstReleaseKaigiChainAnswerPayload,
   normalizeFirstReleaseKaigiChainSignalMetadata,
+  openFirstReleaseKaigiCallEventStream,
   requireFirstReleaseKaigiMeetingPrivacy,
-  toFirstReleaseKaigiUiEvent,
+  type FirstReleaseKaigiWatchEvent,
 } from "./firstReleaseKaigiPayloads";
 import {
   decodeFirstReleaseInstruction,
@@ -423,36 +435,9 @@ const requireExactJsonUnsignedInteger = (
   return value;
 };
 
-const SORA_XOR_ASSET_DEFINITION_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
-const DEFAULT_GAS_ASSET_DISABLED_ORIGINS = new Set([
-  "https://minamoto.sora.org",
-]);
-const shouldAttachDefaultGasAssetMetadata = (toriiUrlRaw?: string) => {
-  if (!toriiUrlRaw) {
-    return true;
-  }
-  try {
-    return !DEFAULT_GAS_ASSET_DISABLED_ORIGINS.has(
-      new URL(normalizeBaseUrl(toriiUrlRaw)).origin,
-    );
-  } catch {
-    return true;
-  }
-};
-const withRequiredGasAssetMetadata = (
-  metadata: Record<string, unknown> | undefined,
-  toriiUrl?: string,
-) => {
-  const baseMetadata = isPlainRecord(metadata) ? { ...metadata } : {};
-  if (!shouldAttachDefaultGasAssetMetadata(toriiUrl)) {
-    delete baseMetadata.gas_asset_id;
-    return baseMetadata;
-  }
-  return {
-    ...baseMetadata,
-    gas_asset_id: SORA_XOR_ASSET_DEFINITION_ID,
-  };
-};
+// Transaction metadata carries only the wallet's own fields. The fee asset and
+// limits come from the quoted, signed `fee_payment` intent; the current data
+// model refuses the retired gas_asset_id / gas_limit / fee_sponsor keys.
 const FAUCET_CLAIM_STATUS_TIMEOUT_MS = 240_000;
 
 const isSecureVaultAvailable = async (): Promise<boolean> => {
@@ -955,14 +940,14 @@ type PendingConfidentialWalletShadowState = {
   transactions: PendingConfidentialWalletShadowTransaction[];
 };
 
-type KaigiCallEvent = {
-  kind: "roster_updated" | "ended" | "stream_closed";
-  callId: string;
-  endedAtMs?: number;
-};
+type KaigiCallEvent = FirstReleaseKaigiWatchEvent;
 
 type KaigiWatchCallEventsInput = {
   toriiUrl: string;
+  chainId: string;
+  networkPrefix: number;
+  /** The call's host or participant whose vault key signs the stream. */
+  accountId: string;
   callId: string;
 };
 
@@ -1352,7 +1337,7 @@ type IrohaBridge = {
   processIrohaConnectFrame(input: {
     sessionToken: string;
     frameBase64: string;
-  }): IrohaConnectProcessedFrame;
+  }): Promise<IrohaConnectProcessedFrame>;
   approveIrohaConnectRequest(
     input: Parameters<IrohaConnectBoundary["approveRequest"]>[0],
   ): ReturnType<IrohaConnectBoundary["approveRequest"]>;
@@ -3976,7 +3961,23 @@ const preloadIdentityPins: EndpointIdentityPins = {
 };
 
 const inspectEndpointIdentity = (input: EndpointNetworkContext) =>
-  inspectEndpoint(input, { identityPins: preloadIdentityPins });
+  inspectEndpoint(
+    {
+      toriiUrl: input.toriiUrl,
+      chainId: input.chainId,
+      networkPrefix: input.networkPrefix,
+    },
+    {
+      identityPins: preloadIdentityPins,
+      ...(input.accountId
+        ? {
+            governanceRequestBuilder: vaultGovernanceCrossCheckSigner(
+              input.accountId,
+            ),
+          }
+        : {}),
+    },
+  );
 
 /** Pinned, two-source-verified transaction NetworkId for a write endpoint. */
 const resolveTrustedEndpointNetworkId = async (
@@ -4004,12 +4005,53 @@ const confirmEndpointNetworkIdentityChange = async (input: {
     }),
   );
 
+/**
+ * Sign the authenticated governance cross-check with the account's vault key.
+ * The inspector calls this only after the endpoint's public identity is
+ * verified (and, for writes, the feature is advertised), and binds it to that
+ * exact NetworkId. Only the signed headers leave preload; an account without a
+ * stored secret skips the optional cross-check.
+ */
+const vaultGovernanceCrossCheckSigner =
+  (accountId: string): GovernanceCrossCheckRequestBuilder =>
+  async ({ toriiUrl, networkId, networkPrefix }) => {
+    const account = normalizeCanonicalAccountIdLiteral(
+      accountId,
+      "accountId",
+      networkPrefix,
+    );
+    const signingMaterial = await resolveOptionalSigningMaterial({
+      accountId: account,
+      networkPrefix,
+    });
+    if (!signingMaterial) {
+      return null;
+    }
+    return withPrivateKeyBufferAsync(
+      signingMaterial.privateKeyHex,
+      "privateKeyHex",
+      async (privateKey): Promise<GovernanceCrossCheckRequestInit> => {
+        const request = await buildCanonicalJsonRequest({
+          accountId: account,
+          networkId: NetworkId.parse(networkId),
+          privateKey,
+          method: "GET",
+          path: GOVERNANCE_CAPABILITIES_PATH,
+          baseUrl: normalizeBaseUrl(toriiUrl),
+        });
+        return { method: "GET", headers: request.headers, redirect: "error" };
+      },
+    );
+  };
+
 const assertWriteConnectionMatchesEndpoint = async (input: {
   toriiUrl: string;
   chainId: string;
   networkPrefix: number;
-  feature?: EndpointFeature;
+  feature: EndpointFeature;
   operation?: string;
+  /** Writing account; enables the vault-signed governance cross-check. */
+  accountId?: string;
 }) => {
   const configuredChainId = normalizeRequiredChainId(input.chainId);
   const configuredNetworkPrefix = normalizeOptionalAccountNetworkPrefix(
@@ -4018,36 +4060,30 @@ const assertWriteConnectionMatchesEndpoint = async (input: {
   if (configuredNetworkPrefix === undefined) {
     throw new Error("networkPrefix is required before writing.");
   }
-  const inspection = await assertEndpointWriteAuthorized(
+  const { inspection, networkId, endpointScope } = await authorizeEndpointWrite(
     {
       toriiUrl: input.toriiUrl,
       chainId: configuredChainId,
       networkPrefix: configuredNetworkPrefix,
+      feature: input.feature,
+      ...(input.operation ? { operation: input.operation } : {}),
     },
-    { identityPins: preloadIdentityPins },
+    {
+      identityPins: preloadIdentityPins,
+      ...(input.accountId
+        ? {
+            governanceRequestBuilder: vaultGovernanceCrossCheckSigner(
+              input.accountId,
+            ),
+          }
+        : {}),
+    },
   );
-  if (input.feature && input.operation) {
-    assertEndpointFeatureOperationSupported(
-      inspection,
-      input.feature,
-      input.operation,
-    );
-  } else if (input.feature) {
-    assertEndpointFeatureSupported(inspection, input.feature);
-  } else if (input.operation) {
-    throw new Error("Endpoint operation checks require a feature.");
-  }
-  const endpointScope = getTrustedEndpointIdentityScope(inspection);
-  if (!endpointScope) {
-    throw new Error(
-      "Endpoint identity is not trusted for endpoint-derived storage.",
-    );
-  }
 
   return {
     chainId: inspection.expected.chainId,
     networkPrefix: inspection.expected.networkPrefix,
-    networkId: NetworkId.parse(requireTrustedInspectionNetworkId(inspection)),
+    networkId: NetworkId.parse(networkId),
     endpointScope,
   };
 };
@@ -4666,6 +4702,7 @@ const createSubscriptionOnTorii = async (
           networkPrefix: input.networkPrefix,
           feature: "subscriptionWrites",
           operation: "POST /v1/subscriptions",
+          accountId: input.accountId,
         });
         const accountId = normalizeCanonicalAccountIdLiteral(
           input.accountId,
@@ -4836,6 +4873,7 @@ const postSubscriptionActionToTorii = async (
           networkPrefix: input.networkPrefix,
           feature: "subscriptionWrites",
           operation: `POST /v1/subscriptions/{subscription_id}/${routeAction}`,
+          accountId: input.accountId,
         });
         const accountId = normalizeCanonicalAccountIdLiteral(
           input.accountId,
@@ -5018,6 +5056,7 @@ const reconcileSubscriptionMutationOnTorii = async (
     chainId: input.chainId,
     networkPrefix: input.networkPrefix,
     feature: "subscriptionWrites",
+    accountId: input.accountId,
   });
   const accountId = normalizeCanonicalAccountIdLiteral(
     input.accountId,
@@ -6009,6 +6048,7 @@ const submitInstructionTransaction = async (input: {
     chainId,
     networkPrefix: input.networkPrefix,
     feature: "stakingWrites",
+    accountId: input.authorityAccountId,
   });
   const wireInput = resolveCanonicalInstructionWireInput({
     authorityAccountId: input.authorityAccountId,
@@ -6124,17 +6164,33 @@ const fetchGovernanceCapabilities = async (
   if (!payload) {
     throw new Error("Governance capabilities endpoint returned no contract.");
   }
-  return parseGovernanceCapabilitiesV1(payload, pin.networkId);
+  const capabilities = parseGovernanceCapabilitiesV1(payload, pin.networkId);
+  if (capabilities.networkPrefix !== pin.networkPrefix) {
+    throw new Error(
+      "Governance capabilities differ from the endpoint's pinned network prefix.",
+    );
+  }
+  return capabilities;
 };
+
+// The only governance writes this wallet can draft, review and sign.
+const governanceWriteActionFor = (
+  operation: GovernanceWriteOperation,
+): GovernanceWriteAction =>
+  operation === "register-citizen"
+    ? "register-citizen"
+    : "propose-validation-fee-policy";
 
 const assertGovernanceWriteCapabilities = async (
   context: GovernancePrepareContext,
+  action: GovernanceWriteAction,
 ): Promise<GovernanceCapabilitiesV1> => {
   await assertWriteConnectionMatchesEndpoint({
     toriiUrl: context.toriiUrl,
     chainId: context.chainId,
     networkPrefix: context.networkPrefix,
     feature: "governanceWrites",
+    operation: GOVERNANCE_WRITE_ACTIONS[action].operation,
   });
   const capabilities = await fetchGovernanceCapabilities(context.toriiUrl);
   if (
@@ -6147,6 +6203,8 @@ const assertGovernanceWriteCapabilities = async (
       "The active wallet connection does not match the reviewed Taira governance capabilities.",
     );
   }
+  // Each write answers for its own routes, proposal kind and flags.
+  assertGovernanceWriteActionAuthorizedV1(capabilities, action);
   return capabilities;
 };
 
@@ -6470,8 +6528,10 @@ const prepareGovernanceDecodedAction = async (input: {
   authentication?: GovernancePrepareAuthentication;
 }): Promise<GovernancePreparedActionView> => {
   const chainId = normalizeNonEmptyString(input.context.chainId, "chainId");
+  const action = governanceWriteActionFor(input.operation);
   const governanceCapabilities = await assertGovernanceWriteCapabilities(
     input.context,
+    action,
   );
   const governanceCapabilitiesFingerprint =
     governanceCapabilitiesContractFingerprintV1(governanceCapabilities);
@@ -6479,6 +6539,11 @@ const prepareGovernanceDecodedAction = async (input: {
     toriiUrl: input.context.toriiUrl,
     chainId,
     networkPrefix: input.context.networkPrefix,
+    // Decode-and-quote may use the vault key only for the exact Core draft
+    // and fee-quote requests, so governance writes skip the signed
+    // cross-check; the public identity and route checks still apply.
+    feature: "governanceWrites",
+    operation: GOVERNANCE_WRITE_ACTIONS[action].operation,
   });
   const accountId = normalizeCanonicalAccountIdLiteral(
     input.context.accountId,
@@ -6594,7 +6659,10 @@ const assertGovernanceExactKeys = (
 const prepareGovernanceCitizenRegistrationAction = async (
   input: GovernanceCitizenRegistrationPrepareInput,
 ) => {
-  const capabilities = await assertGovernanceWriteCapabilities(input);
+  const capabilities = await assertGovernanceWriteCapabilities(
+    input,
+    "register-citizen",
+  );
   const owner = normalizeCanonicalAccountIdLiteral(
     input.accountId,
     "accountId",
@@ -6645,7 +6713,10 @@ const prepareGovernanceProposalAction = async (
       "This wallet can prepare only validation-fee policy proposals.",
     );
   }
-  const capabilities = await assertGovernanceWriteCapabilities(input);
+  const capabilities = await assertGovernanceWriteCapabilities(
+    input,
+    "propose-validation-fee-policy",
+  );
   await assertCurrentBondedGovernanceCitizen(input, capabilities);
   const proposalOperator = normalizeCanonicalAccountIdLiteral(
     input.accountId,
@@ -6747,12 +6818,15 @@ const confirmPreparedGovernanceAction = async (input: {
       "Governance review expired or is no longer available. Prepare it again.",
     );
   }
-  const governanceCapabilities = await assertGovernanceWriteCapabilities({
-    toriiUrl: prepared.toriiUrl,
-    chainId: prepared.chainId,
-    networkPrefix: prepared.networkPrefix,
-    accountId: prepared.accountId,
-  });
+  const governanceCapabilities = await assertGovernanceWriteCapabilities(
+    {
+      toriiUrl: prepared.toriiUrl,
+      chainId: prepared.chainId,
+      networkPrefix: prepared.networkPrefix,
+      accountId: prepared.accountId,
+    },
+    governanceWriteActionFor(prepared.view.operation),
+  );
   const governanceCapabilitiesFingerprint =
     governanceCapabilitiesContractFingerprintV1(governanceCapabilities);
   if (
@@ -6818,6 +6892,7 @@ const assertIrohaConnectWalletContext = async (
     chainId: context.chainId,
     networkPrefix: context.networkPrefix,
     feature: "irohaConnectSessions",
+    accountId: context.accountId,
   });
   return {
     toriiUrl: normalizeBaseUrl(context.toriiUrl),
@@ -6832,17 +6907,30 @@ const assertIrohaConnectWalletContext = async (
   };
 };
 
+// Every Connect signer re-verifies the endpoint and then requires the result
+// to equal the approved session context exactly. A NetworkId, prefix, account
+// or endpoint observed after approval (for example across a network reset) is
+// refused here, before any vault access, instead of being signed for.
+const assertApprovedIrohaConnectSigningContext = async (
+  approvedContext: IrohaConnectWalletContext,
+): Promise<IrohaConnectWalletContext> =>
+  requireSameIrohaConnectWalletContext(
+    approvedContext,
+    await assertIrohaConnectWalletContext(approvedContext),
+  );
+
 const signExactIrohaConnectMessage = async (
   context: IrohaConnectWalletContext,
   message: Uint8Array,
 ) => {
-  const verifiedContext = await assertIrohaConnectWalletContext(context);
+  const approvedContext =
+    await assertApprovedIrohaConnectSigningContext(context);
   if (message.length === 0) {
     throw new Error("IrohaConnect signing message is empty.");
   }
   const signingMaterial = await resolveSigningMaterial({
-    accountId: verifiedContext.accountId,
-    networkPrefix: verifiedContext.networkPrefix,
+    accountId: approvedContext.accountId,
+    networkPrefix: approvedContext.networkPrefix,
     operationLabel: "IrohaConnect signing",
   });
   const algorithmCode = getConnectSigningAlgorithmCode(
@@ -6872,6 +6960,92 @@ const signExactIrohaConnectMessage = async (
   );
 };
 
+// Public, unsigned committed-state read. The boundary calls this only with a
+// context `assertIrohaConnectWalletContext` has just verified, so the endpoint
+// is not inspected a second time here. The lookup bounds every attempt at the
+// transport and returns `null` for the endpoint's 404: the account has no
+// registered off-chain signing key.
+const fetchIrohaConnectAccountSigningKey = (
+  verifiedContext: IrohaConnectWalletContext,
+): Promise<RegisteredAccountSigningKey | null> =>
+  fetchRegisteredAccountSigningKey({
+    toriiUrl: normalizeBaseUrl(verifiedContext.toriiUrl),
+    accountId: normalizeCanonicalAccountIdLiteral(
+      verifiedContext.accountId,
+      "accountId",
+      verifiedContext.networkPrefix,
+    ),
+  });
+
+const resolveIrohaConnectOffchainSigningMaterial = async (
+  context: IrohaConnectWalletContext,
+) => {
+  const approvedContext =
+    await assertApprovedIrohaConnectSigningContext(context);
+  const signingMaterial = await resolveSigningMaterial({
+    accountId: approvedContext.accountId,
+    networkPrefix: approvedContext.networkPrefix,
+    operationLabel: "IrohaConnect signing",
+  });
+  return { approvedContext, signingMaterial };
+};
+
+// The off-chain signing key is derived from the vault-held account secret
+// inside this boundary; only its public half and signatures ever leave it.
+const resolveIrohaConnectWalletSigningPublicKey = async (
+  context: IrohaConnectWalletContext,
+) => {
+  const { signingMaterial } =
+    await resolveIrohaConnectOffchainSigningMaterial(context);
+  return withPrivateKeyBuffer(
+    signingMaterial.privateKeyHex,
+    "privateKeyHex",
+    (accountPrivateKey) =>
+      walletOffchainSigningPublicKeyHexV1({
+        accountPrivateKey,
+        signingAlgorithm: signingMaterial.signingAlgorithm,
+      }),
+  );
+};
+
+const signIrohaConnectRawRequest = async (
+  context: IrohaConnectWalletContext,
+  request: {
+    domainTag: string;
+    bytes: Uint8Array;
+    signingKey: RegisteredAccountSigningKey;
+  },
+) => {
+  const { approvedContext, signingMaterial } =
+    await resolveIrohaConnectOffchainSigningMaterial(context);
+  return withPrivateKeyBuffer(
+    signingMaterial.privateKeyHex,
+    "privateKeyHex",
+    (accountPrivateKey) => {
+      // The envelope binds the approved session's NetworkId and account,
+      // never values observed after approval.
+      const signature = signConnectRawRequestV1({
+        accountPrivateKey,
+        signingAlgorithm: signingMaterial.signingAlgorithm,
+        networkId: approvedContext.networkId,
+        networkPrefix: approvedContext.networkPrefix,
+        accountId: approvedContext.accountId,
+        signingKey: request.signingKey,
+        domainTag: request.domainTag,
+        bytes: request.bytes,
+      });
+      return {
+        algorithmCode: getConnectSigningAlgorithmCode(
+          DEFAULT_SIGNING_ALGORITHM,
+        ),
+        algorithmLabel: signingAlgorithmLabel(DEFAULT_SIGNING_ALGORITHM),
+        signatureHex: toHex(signature),
+        signatureBase64: signature.toString("base64"),
+      };
+    },
+  );
+};
+
 const irohaConnectBoundary = new IrohaConnectBoundary({
   assertContext: assertIrohaConnectWalletContext,
   authorize: async (confirmation) =>
@@ -6886,9 +7060,14 @@ const irohaConnectBoundary = new IrohaConnectBoundary({
       expectedNetworkId: context.networkId,
       networkPrefix: context.networkPrefix,
     }),
-  // Raw requests sign the exact message; transaction requests sign the
+  // The controller key signs only the wallet-built approval preimage and the
   // reviewed `HashOf<TransactionPayload>` derived by the boundary.
   sign: signExactIrohaConnectMessage,
+  // Raw requests are signed by the registered off-chain signing key over the
+  // off-chain envelope, never by the controller key over the bare bytes.
+  resolveAccountSigningKey: fetchIrohaConnectAccountSigningKey,
+  walletSigningPublicKey: resolveIrohaConnectWalletSigningPublicKey,
+  signRaw: signIrohaConnectRawRequest,
 });
 
 const api: IrohaBridge = {
@@ -6901,9 +7080,17 @@ const api: IrohaBridge = {
     return fetchChainMetadata(toriiUrl);
   },
   async inspectEndpoint(config) {
-    return inspectEndpointIdentity(
-      requireFirstReleaseIpcInput(config, "endpointInspection"),
-    );
+    const { toriiUrl, chainId, networkPrefix, accountId } =
+      requireFirstReleaseIpcInput(config, "endpointInspection");
+    if (accountId !== undefined && typeof accountId !== "string") {
+      throw new Error("Endpoint inspection accountId must be text.");
+    }
+    return inspectEndpointIdentity({
+      toriiUrl,
+      chainId,
+      networkPrefix,
+      ...(accountId ? { accountId } : {}),
+    });
   },
   async confirmEndpointNetworkIdentity(input) {
     const { toriiUrl, networkId } = requireFirstReleaseIpcInput(
@@ -7298,6 +7485,7 @@ const api: IrohaBridge = {
       chainId: exactInput.chainId,
       networkPrefix: exactInput.networkPrefix,
       feature: "accountRegistration",
+      accountId: authorityAccountId,
     });
     const authoritySigningMaterial = await resolveSigningMaterial({
       accountId: authorityAccountId,
@@ -7316,7 +7504,7 @@ const api: IrohaBridge = {
           metadata: registrationMetadata,
         }),
       ],
-      metadata: withRequiredGasAssetMetadata(undefined, exactInput.toriiUrl),
+      metadata: {},
       privateKey: hexToBuffer(
         authoritySigningMaterial.privateKeyHex,
         "authorityPrivateKeyHex",
@@ -7358,6 +7546,7 @@ const api: IrohaBridge = {
       chainId: input.chainId,
       networkPrefix: input.networkPrefix,
       feature: "assetTransfers",
+      accountId,
     });
     const destinationAccountId = (
       await resolveAccountAliasSelector({
@@ -7397,10 +7586,7 @@ const api: IrohaBridge = {
           networkPrefix: writeConnection.networkPrefix,
         }),
       ],
-      metadata: withRequiredGasAssetMetadata(
-        transferMemo === undefined ? undefined : { memo: transferMemo },
-        input.toriiUrl,
-      ),
+      metadata: transferMemo === undefined ? {} : { memo: transferMemo },
       privateKey: hexToBuffer(signingMaterial.privateKeyHex, "privateKeyHex"),
       privateKeyAlgorithm: signingMaterial.signingAlgorithm,
     });
@@ -7839,6 +8025,7 @@ const api: IrohaBridge = {
       chainId: exactInput.chainId,
       networkPrefix: exactInput.networkPrefix,
       feature: "vpnSessions",
+      accountId: exactInput.accountId,
     });
     const accountId = normalizeCanonicalAccountIdLiteral(
       exactInput.accountId,
@@ -7885,6 +8072,7 @@ const api: IrohaBridge = {
           chainId: exactInput.chainId,
           networkPrefix: exactInput.networkPrefix,
           feature: "vpnSessions",
+          accountId: exactInput.accountId,
         });
         const accountId = normalizeCanonicalAccountIdLiteral(
           exactInput.accountId,
@@ -7949,6 +8137,7 @@ const api: IrohaBridge = {
       chainId,
       networkPrefix,
       feature: "accountOnboarding",
+      accountId,
     });
     const baseUrl = normalizeBaseUrl(toriiUrl);
     const normalizedAccountId = normalizeCanonicalAccountIdLiteral(
@@ -8097,6 +8286,7 @@ const api: IrohaBridge = {
       chainId,
       networkPrefix,
       feature: "kaigiMeetings",
+      accountId: hostAccountId,
     });
     const authority = normalizeCanonicalAccountIdLiteral(
       hostAccountId,
@@ -8180,7 +8370,7 @@ const api: IrohaBridge = {
           metadata: callMetadata,
         }),
       ],
-      metadata: withRequiredGasAssetMetadata(undefined, toriiUrl),
+      metadata: {},
       privateKey: hexToBuffer(resolvedPrivateKeyHex, "privateKeyHex"),
       privateKeyAlgorithm: signingMaterial.signingAlgorithm,
     });
@@ -8218,6 +8408,7 @@ const api: IrohaBridge = {
       chainId,
       networkPrefix,
       feature: "kaigiMeetings",
+      accountId: participantAccountId,
     });
     const authority = normalizeCanonicalAccountIdLiteral(
       participantAccountId,
@@ -8313,7 +8504,7 @@ const api: IrohaBridge = {
           networkPrefix: writeConnection.networkPrefix,
         }),
       ],
-      metadata: withRequiredGasAssetMetadata(metadata, toriiUrl),
+      metadata,
       privateKey: hexToBuffer(resolvedPrivateKeyHex, "privateKeyHex"),
       privateKeyAlgorithm: signingMaterial.signingAlgorithm,
     });
@@ -8325,55 +8516,64 @@ const api: IrohaBridge = {
     return transactionSubmissionResult(submission);
   },
   async watchKaigiCallEvents(input, onEvent) {
-    const { toriiUrl, callId } = requireFirstReleaseIpcInput(
-      input,
-      "kaigiWatch",
-    );
+    const { toriiUrl, chainId, networkPrefix, accountId, callId } =
+      requireFirstReleaseIpcInput(input, "kaigiWatch");
     const normalizedCallId = normalizeKaigiCallId(callId, "callId");
+    const watcherAccountId = normalizeCanonicalAccountIdLiteral(
+      accountId,
+      "accountId",
+      networkPrefix,
+    );
+    if (kaigiCallWatchers.size >= MAX_ACTIVE_KAIGI_CALL_WATCHERS) {
+      throw new Error("Too many active Kaigi call watchers.");
+    }
+    // Torii serves this stream only to a canonically authenticated account.
+    // The trusted NetworkId and the vault key resolve exactly as for the
+    // signed signal poll; either failing rejects before any stream request.
+    const networkId = await resolveTrustedEndpointNetworkId({
+      toriiUrl,
+      chainId,
+      networkPrefix,
+    });
+    const signingMaterial = await resolveSigningMaterial({
+      accountId: watcherAccountId,
+      networkPrefix,
+      operationLabel: "Kaigi call event watching",
+    });
+    const controller = new AbortController();
+    // Every watch, so every reconnect, signs its own request with a fresh
+    // nonce. Only the signed headers outlive the key buffer.
+    const events = await withPrivateKeyBufferAsync(
+      signingMaterial.privateKeyHex,
+      "privateKeyHex",
+      (privateKey) =>
+        openFirstReleaseKaigiCallEventStream({
+          toriiUrl: normalizeBaseUrl(toriiUrl),
+          callId: normalizedCallId,
+          auth: { accountId: watcherAccountId, networkId, privateKey },
+          signal: controller.signal,
+        }),
+    );
+    // Checked again: other watches may have registered during the awaits.
     if (kaigiCallWatchers.size >= MAX_ACTIVE_KAIGI_CALL_WATCHERS) {
       throw new Error("Too many active Kaigi call watchers.");
     }
     const subscriptionId = randomBytes(16).toString("hex");
-    const controller = new AbortController();
     kaigiCallWatchers.set(subscriptionId, controller);
 
-    void (async () => {
-      let terminalEventSeen = false;
-      try {
-        for await (const event of streamFirstReleaseSseJson({
-          url: buildNexusEndpoint(
-            toriiUrl,
-            `/v1/kaigi/calls/${encodeURIComponent(normalizedCallId)}/events`,
-          ),
-          signal: controller.signal,
-        })) {
-          if (controller.signal.aborted) {
-            break;
-          }
-          const normalizedEvent = toFirstReleaseKaigiUiEvent(
-            normalizeFirstReleaseKaigiCallEvent(event, normalizedCallId),
-          );
-          terminalEventSeen = normalizedEvent.kind === "ended";
-          await onEvent(normalizedEvent);
-        }
-      } catch (_error) {
-        // The renderer receives stream_closed below and can reconnect.
-      } finally {
-        if (!controller.signal.aborted && !terminalEventSeen) {
-          try {
-            await onEvent({
-              kind: "stream_closed",
-              callId: normalizedCallId,
-            });
-          } catch {
-            // Renderer teardown can race with the final stream notification.
-          }
-        }
-        if (kaigiCallWatchers.get(subscriptionId) === controller) {
-          kaigiCallWatchers.delete(subscriptionId);
-        }
+    // The helper decodes each event against this call, keeps the stream open
+    // for every non-terminal kind and reports stream_closed. The call ID is
+    // already canonical, so it cannot reject.
+    void deliverFirstReleaseKaigiCallEvents({
+      callId: normalizedCallId,
+      events,
+      signal: controller.signal,
+      onEvent,
+    }).finally(() => {
+      if (kaigiCallWatchers.get(subscriptionId) === controller) {
+        kaigiCallWatchers.delete(subscriptionId);
       }
-    })();
+    });
 
     return subscriptionId;
   },
@@ -8478,6 +8678,13 @@ const api: IrohaBridge = {
           "Kaigi signal.authority",
           networkPrefix,
         );
+        assertKaigiSignalAddressedToHost(
+          {
+            wireHostAccountId: record.host_account_id,
+            metadataHostAccountId: chainSignal.hostAccountId,
+          },
+          authority,
+        );
         if (carrierAuthority !== chainSignal.participantAccountId) {
           throw new Error("Kaigi signal authority is cross-wired.");
         }
@@ -8529,6 +8736,7 @@ const api: IrohaBridge = {
       chainId,
       networkPrefix,
       feature: "kaigiMeetings",
+      accountId: hostAccountId,
     });
     const authority = normalizeCanonicalAccountIdLiteral(
       hostAccountId,
@@ -8568,7 +8776,7 @@ const api: IrohaBridge = {
           endedAtMs: resolvedEndedAtMs,
         }),
       ],
-      metadata: withRequiredGasAssetMetadata(undefined, toriiUrl),
+      metadata: {},
       privateKey: hexToBuffer(resolvedPrivateKeyHex, "privateKeyHex"),
       privateKeyAlgorithm: signingMaterial.signingAlgorithm,
     });

@@ -12,6 +12,7 @@ import { readBoundedResponseBytes } from "./boundedJsonResponse";
 import type { FirstReleaseAuthorityFeeQuoteResponse } from "./firstReleaseFeeQuoteResponse";
 import { parseStrictJson } from "./secureBoundedJson";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
+import { NETWORK_ID_BYTE_LENGTH } from "../src/utils/networkIdByteLength";
 import { requireFirstReleaseInputArray } from "./firstReleaseReadInput";
 import { requireFirstReleaseJsonObject } from "./firstReleaseResourceLimits";
 
@@ -107,7 +108,7 @@ const requireExactNetworkId = (value: unknown, label: string): NetworkId => {
     throw new TypeError(`${label} must be an exact NetworkId.`);
   }
   const bytes = value.toBytes();
-  if (bytes.length !== NetworkId.BYTE_LENGTH || (bytes.at(-1)! & 1) === 0) {
+  if (bytes.length !== NETWORK_ID_BYTE_LENGTH || (bytes.at(-1)! & 1) === 0) {
     throw new TypeError(`${label} is not a canonical marked NetworkId.`);
   }
   return value;

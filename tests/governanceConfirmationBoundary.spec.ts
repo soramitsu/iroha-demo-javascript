@@ -24,7 +24,12 @@ describe("governance confirmation capability boundary", () => {
       "const assertGovernanceExactKeys",
     );
     const revalidation = prepare.indexOf(
-      "await assertGovernanceWriteCapabilities(",
+      [
+        "await assertGovernanceWriteCapabilities(",
+        "    input.context,",
+        "    action,",
+        "  );",
+      ].join("\n"),
     );
     const fingerprint = prepare.indexOf(
       "governanceCapabilitiesContractFingerprintV1(governanceCapabilities)",
@@ -44,8 +49,22 @@ describe("governance confirmation capability boundary", () => {
       "const confirmPreparedGovernanceAction",
       "const assertIrohaConnectWalletContext",
     );
+    // The exact reviewed context, re-authorized for the reviewed operation.
     const revalidation = confirm.indexOf(
-      "await assertGovernanceWriteCapabilities({",
+      [
+        "await assertGovernanceWriteCapabilities(",
+        "    {",
+        "      toriiUrl: prepared.toriiUrl,",
+        "      chainId: prepared.chainId,",
+        "      networkPrefix: prepared.networkPrefix,",
+        "      accountId: prepared.accountId,",
+        "    },",
+        "    governanceWriteActionFor(prepared.view.operation),",
+        "  );",
+      ].join("\n"),
+    );
+    expect(confirm.match(/assertGovernanceWriteCapabilities\(/gu)).toHaveLength(
+      1,
     );
     const fingerprint = confirm.indexOf(
       "governanceCapabilitiesContractFingerprintV1(governanceCapabilities)",
@@ -69,6 +88,65 @@ describe("governance confirmation capability boundary", () => {
     expect(driftRejection).toContain(
       "Governance capabilities changed after review. Prepare the action again.",
     );
+  });
+
+  it("authorizes each write against its own operation and capability routes", () => {
+    const gate = between(
+      "const assertGovernanceWriteCapabilities",
+      "const assertCurrentBondedGovernanceCitizen",
+    );
+    const endpointGate = gate.indexOf("assertWriteConnectionMatchesEndpoint({");
+    const operation = gate.indexOf(
+      "operation: GOVERNANCE_WRITE_ACTIONS[action].operation,",
+    );
+    const read = gate.indexOf("fetchGovernanceCapabilities(");
+    const actionGate = gate.indexOf(
+      "assertGovernanceWriteActionAuthorizedV1(capabilities, action);",
+    );
+    expect(endpointGate).toBeGreaterThanOrEqual(0);
+    expect(operation).toBeGreaterThan(endpointGate);
+    expect(read).toBeGreaterThan(operation);
+    expect(actionGate).toBeGreaterThan(read);
+    expect(gate.indexOf("return capabilities;")).toBeGreaterThan(actionGate);
+
+    // The two implemented operations are the only actions there are.
+    expect(between("const governanceWriteActionFor", "const assert")).toMatch(
+      /operation === "register-citizen"\s*\? "register-citizen"\s*: "propose-validation-fee-policy";/u,
+    );
+    const prepare = between(
+      "const prepareGovernanceDecodedAction",
+      "const assertGovernanceExactKeys",
+    );
+    expect(prepare).toContain(
+      "const action = governanceWriteActionFor(input.operation);",
+    );
+    expect(
+      prepare.match(
+        /operation: GOVERNANCE_WRITE_ACTIONS\[action\]\.operation,/gu,
+      ),
+    ).toHaveLength(1);
+    expect(
+      between(
+        "const prepareGovernanceCitizenRegistrationAction",
+        "const prepareGovernanceProposalAction",
+      ),
+    ).toMatch(
+      /assertGovernanceWriteCapabilities\(\s*input,\s*"register-citizen",\s*\)/u,
+    );
+    expect(
+      between(
+        "const prepareGovernanceProposalAction",
+        "const confirmPreparedGovernanceAction",
+      ),
+    ).toMatch(
+      /assertGovernanceWriteCapabilities\(\s*input,\s*"propose-validation-fee-policy",\s*\)/u,
+    );
+    expect(
+      between(
+        "const confirmPreparedGovernanceAction",
+        "const assertIrohaConnectWalletContext",
+      ),
+    ).toContain("governanceWriteActionFor(prepared.view.operation),");
   });
 
   it("cannot construct a retired ballot or enactment review", () => {

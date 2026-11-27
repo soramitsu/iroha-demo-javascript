@@ -45,7 +45,11 @@ export type NetworkIdentityDiscoveryOptions = {
   timeoutMs?: number;
 };
 
-const DEFAULT_TIMEOUT_MS = 5_000;
+/**
+ * Budget for one public identity read. The public TAIRA endpoint regularly
+ * needs more than five seconds for a first response.
+ */
+export const ENDPOINT_IDENTITY_TIMEOUT_MS = 15_000;
 const MAX_IDENTITY_JSON_BYTES = 64 * 1024;
 
 const fetchJsonWithTimeout = async (
@@ -150,7 +154,7 @@ export const discoverEndpointNetworkIdentity = async (
 ): Promise<NetworkIdentityDiscovery> => {
   const toriiUrl = normalizeEndpointUrl(toriiUrlInput);
   const fetchImpl = options.fetchImpl ?? nodeFetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? ENDPOINT_IDENTITY_TIMEOUT_MS;
   const [capabilities, genesis] = await Promise.all([
     readSource(
       fetchImpl,

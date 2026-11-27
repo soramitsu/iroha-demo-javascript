@@ -3,12 +3,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ENDPOINT_IDENTITY_TIMEOUT_MS,
   EndpointFeatureOperationUnsupportedError,
+  EndpointFeatureUnsupportedError,
   EndpointWriteBlockedError,
   assertEndpointFaucetChallengeAvailable,
   assertEndpointFeatureOperationSupported,
   assertEndpointFeatureSupported,
   assertEndpointWriteAuthorized,
+  authorizeEndpointWrite,
   canAttemptFaucetIdentityChallenge,
   getTrustedEndpointIdentityScope,
   inspectEndpoint,
@@ -16,9 +19,25 @@ import {
   requireTrustedInspectionNetworkId,
   resolvePinnedEndpointNetworkId,
   type EndpointIdentityPins,
+  type GovernanceCrossCheckRequestBuilder,
 } from "../electron/endpointInspector";
+import { parseGovernanceCapabilitiesV1 } from "../electron/governanceCapabilities";
 import { NetworkIdentityPinStore } from "../electron/networkIdentityPinStore";
+import type { EndpointFeature } from "../src/types/endpointInspection";
+import {
+  FINALIZED_TRANSACTION_OPERATIONS,
+  endpointFeatureSubmitsTransactions,
+} from "../src/utils/endpointFeatures";
+import {
+  GOVERNANCE_WRITE_ACTIONS,
+  GOVERNANCE_WRITE_FEATURE_OPERATIONS,
+} from "../src/utils/governanceWriteActions";
 import type { NetworkIdentityPin } from "../src/utils/networkIdentity";
+import {
+  CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS,
+  CURRENT_TORII_GOVERNANCE_ROUTES,
+  currentToriiGovernanceCapabilities,
+} from "./helpers/governanceCapabilitiesFixture";
 import {
   TEST_PREVIOUS_TAIRA_NETWORK_ID,
   TEST_TAIRA_GENESIS_HASH,
@@ -452,6 +471,16 @@ const routeFetch = (
     }
     return typeof route === "function" ? await route() : route.clone();
   });
+
+/** OpenAPI `paths` advertising exactly the given "METHOD /route" operations. */
+const operationPaths = (operations: readonly string[]) => {
+  const paths: Record<string, Record<string, object>> = {};
+  for (const operation of operations) {
+    const [method, path] = operation.split(" ");
+    paths[path] = { ...paths[path], [method.toLowerCase()]: {} };
+  }
+  return paths;
+};
 
 describe("endpoint inspector network identity", () => {
   it("parses current hash literals and pins a write endpoint on first use", async () => {
@@ -1083,6 +1112,9 @@ describe("endpoint inspector OpenAPI features", () => {
       ...identityRoutes(),
       "/openapi.json": jsonResponse({
         paths: {
+          ...operationPaths(FINALIZED_TRANSACTION_OPERATIONS),
+          "/v1/subscriptions/plans": { get: {} },
+          "/v1/subscriptions/{subscription_id}": { get: {} },
           "/v1/subscriptions": { post: {} },
           "/v1/subscriptions/{subscription_id}/pause": { post: {} },
           "/v1/subscriptions/{subscription_id}/resume": { post: {} },
@@ -1125,6 +1157,300 @@ describe("endpoint inspector OpenAPI features", () => {
         operation: "POST /v1/subscriptions/{subscription_id}/charge-now",
       }) satisfies Partial<EndpointFeatureOperationUnsupportedError>,
     );
+  });
+
+  it("does not count a subscription route advertised without its quote, submission and finality routes", async () => {
+    const inspection = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      fetchImpl: routeFetch({
+        ...identityRoutes(),
+        "/openapi.json": jsonResponse({
+          paths: {
+            "/v1/subscriptions": { post: {} },
+            "/v1/subscriptions/{subscription_id}/pause": { post: {} },
+          },
+        }),
+      }),
+    });
+
+    for (const operation of [
+      "POST /v1/subscriptions",
+      "POST /v1/subscriptions/{subscription_id}/pause",
+    ]) {
+      expect(
+        isEndpointFeatureOperationSupported(
+          inspection,
+          "subscriptionWrites",
+          operation,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("requires the subscription draft, quote, submission, detail and finality routes for a pause", async () => {
+    const pause = "POST /v1/subscriptions/{subscription_id}/pause";
+    const operations = [
+      pause,
+      "GET /v1/subscriptions/{subscription_id}",
+      ...FINALIZED_TRANSACTION_OPERATIONS,
+    ];
+    for (const omitted of [null, ...operations]) {
+      const inspection = await assertEndpointWriteAuthorized(network, {
+        identityPins: memoryPins(),
+        fetchImpl: routeFetch({
+          ...identityRoutes(),
+          "/openapi.json": jsonResponse({
+            paths: operationPaths(
+              operations.filter((operation) => operation !== omitted),
+            ),
+          }),
+        }),
+      });
+      const check = () =>
+        assertEndpointFeatureOperationSupported(
+          inspection,
+          "subscriptionWrites",
+          pause,
+        );
+      if (omitted) {
+        expect(check, `without ${omitted}`).toThrow(
+          /endpoint_feature_operation_unsupported/u,
+        );
+      } else {
+        expect(check).not.toThrow();
+      }
+    }
+  });
+
+  it("requires the plan listing only for subscription creation", async () => {
+    const create = "POST /v1/subscriptions";
+    const pause = "POST /v1/subscriptions/{subscription_id}/pause";
+    const inspection = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      fetchImpl: routeFetch({
+        ...identityRoutes(),
+        "/openapi.json": jsonResponse({
+          paths: operationPaths([
+            create,
+            pause,
+            "GET /v1/subscriptions/{subscription_id}",
+            ...FINALIZED_TRANSACTION_OPERATIONS,
+          ]),
+        }),
+      }),
+    });
+    expect(
+      isEndpointFeatureOperationSupported(
+        inspection,
+        "subscriptionWrites",
+        pause,
+      ),
+    ).toBe(true);
+    expect(
+      isEndpointFeatureOperationSupported(
+        inspection,
+        "subscriptionWrites",
+        create,
+      ),
+    ).toBe(false);
+  });
+
+  it("blocks a governance draft advertised without its quote or finality operations", async () => {
+    const draft = GOVERNANCE_WRITE_ACTIONS["register-citizen"].operation;
+    const inspect = async (operations: readonly string[]) =>
+      assertEndpointWriteAuthorized(network, {
+        identityPins: memoryPins(),
+        fetchImpl: routeFetch({
+          ...identityRoutes(),
+          "/openapi.json": jsonResponse({ paths: operationPaths(operations) }),
+        }),
+      });
+
+    const draftOnly = await inspect([draft]);
+    expect(() =>
+      assertEndpointFeatureOperationSupported(
+        draftOnly,
+        "governanceWrites",
+        draft,
+      ),
+    ).toThrow(/endpoint_feature_operation_unsupported/u);
+
+    // The draft also re-reads the capabilities it is authorized against.
+    const withoutCapabilitiesRead = await inspect([
+      draft,
+      ...FINALIZED_TRANSACTION_OPERATIONS,
+    ]);
+    expect(() =>
+      assertEndpointFeatureOperationSupported(
+        withoutCapabilitiesRead,
+        "governanceWrites",
+        draft,
+      ),
+    ).toThrow(/endpoint_feature_operation_unsupported/u);
+
+    const complete = await inspect([
+      draft,
+      "GET /v1/gov/capabilities",
+      ...FINALIZED_TRANSACTION_OPERATIONS,
+    ]);
+    expect(() =>
+      assertEndpointFeatureOperationSupported(
+        complete,
+        "governanceWrites",
+        draft,
+      ),
+    ).not.toThrow();
+    // The other governance write still answers for its own routes.
+    expect(
+      isEndpointFeatureOperationSupported(
+        complete,
+        "governanceWrites",
+        GOVERNANCE_WRITE_ACTIONS["propose-validation-fee-policy"].operation,
+      ),
+    ).toBe(false);
+    expect(complete.features.governanceWrites.supported).toBe(false);
+  });
+
+  it("requests only the governance operations of the writes the wallet implements", async () => {
+    // Everything the current Torii OpenAPI lists under governance drafts,
+    // plus the retired private-ballot routes.
+    const advertised = [
+      ...GOVERNANCE_WRITE_FEATURE_OPERATIONS,
+      ...FINALIZED_TRANSACTION_OPERATIONS,
+      "POST /v1/gov/ballots/plain",
+      "POST /v1/gov/ballots/zk-v1",
+      "POST /v1/gov/ballots/zk-v1/ballot-proof",
+      "POST /v1/gov/anonymous-ballots",
+      "POST /v1/gov/parliament/attempts/draft",
+      "GET /v1/gov/parliament/attempts/{governance_attempt_id}",
+      "GET /v1/gov/parliament/attempts/{governance_attempt_id}/plan",
+      "POST /v1/gov/parliament/transitions/draft",
+      "GET /v1/gov/parliament/ballots/{ballot_attempt_id}/casting-context",
+      "POST /v1/gov/parliament/ballots/{ballot_attempt_id}/casting-proof",
+      "GET /v1/gov/parliament/ballots/{ballot_attempt_id}/release-context",
+      "POST /v1/gov/parliament/ballots/{ballot_attempt_id}/partial-release",
+    ];
+    const inspection = await assertEndpointWriteAuthorized(network, {
+      identityPins: memoryPins(),
+      fetchImpl: routeFetch({
+        ...identityRoutes(),
+        "/openapi.json": jsonResponse({ paths: operationPaths(advertised) }),
+      }),
+    });
+
+    expect(inspection.features.governanceWrites).toMatchObject({
+      supported: true,
+      requiredOperations: [
+        "GET /v1/gov/capabilities",
+        "POST /v1/gov/citizens/draft",
+        "GET /v1/gov/citizens/{account_id}",
+        "POST /v1/validation-fee/proposals/draft",
+        ...FINALIZED_TRANSACTION_OPERATIONS,
+      ],
+      missingOperations: [],
+    });
+    for (const action of Object.values(GOVERNANCE_WRITE_ACTIONS)) {
+      assertEndpointFeatureOperationSupported(
+        inspection,
+        "governanceWrites",
+        action.operation,
+      );
+    }
+    // Advertised or not, no ballot, attempt or transition route is a write
+    // this wallet can be authorized for.
+    for (const operation of advertised.filter(
+      (candidate) =>
+        candidate.startsWith("POST /v1/gov/") &&
+        candidate !== "POST /v1/gov/citizens/draft",
+    )) {
+      expect(() =>
+        assertEndpointFeatureOperationSupported(
+          inspection,
+          "governanceWrites",
+          operation,
+        ),
+      ).toThrow(EndpointFeatureOperationUnsupportedError);
+    }
+  });
+
+  it("requires the full transaction route set exactly for the features that submit transactions", async () => {
+    const inspection = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      fetchImpl: routeFetch({
+        ...identityRoutes(),
+        "/openapi.json": jsonResponse({ paths: {} }),
+      }),
+    });
+    for (const [feature, availability] of Object.entries(inspection.features)) {
+      expect(
+        FINALIZED_TRANSACTION_OPERATIONS.every((operation) =>
+          availability.requiredOperations.includes(operation),
+        ),
+        feature,
+      ).toBe(endpointFeatureSubmitsTransactions(feature as EndpointFeature));
+    }
+    // An IrohaConnect session is opened by Torii and needs no transaction routes.
+    const connect = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      fetchImpl: routeFetch({
+        ...identityRoutes(),
+        "/openapi.json": jsonResponse({
+          paths: operationPaths(["POST /v1/connect/session"]),
+        }),
+      }),
+    });
+    expect(
+      isEndpointFeatureOperationSupported(
+        connect,
+        "irohaConnectSessions",
+        "POST /v1/connect/session",
+      ),
+    ).toBe(true);
+  });
+
+  it("reports an unreadable operation inventory independently of a matched identity", async () => {
+    for (const openApi of [
+      jsonResponse({ paths: null }),
+      jsonResponse({ openapi: "3.1.0" }),
+      jsonResponse([]),
+      new Response("not json", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ]) {
+      const inspection = await assertEndpointWriteAuthorized(network, {
+        identityPins: memoryPins(),
+        fetchImpl: routeFetch({
+          ...identityRoutes(),
+          "/openapi.json": openApi,
+        }),
+      });
+      expect(inspection.identityStatus).toBe("matched");
+      expect(inspection.features.kaigiMeetings.source).toBe("unavailable");
+      expect(() =>
+        assertEndpointFeatureSupported(inspection, "kaigiMeetings"),
+      ).toThrow(/inventory is unavailable for kaigiMeetings/u);
+      expect(() =>
+        assertEndpointFeatureOperationSupported(
+          inspection,
+          "subscriptionWrites",
+          "POST /v1/subscriptions",
+        ),
+      ).toThrow(/inventory is unavailable for POST \/v1\/subscriptions/u);
+    }
+
+    // A readable document without routes is an answer, not a missing inventory.
+    const empty = await assertEndpointWriteAuthorized(network, {
+      identityPins: memoryPins(),
+      fetchImpl: routeFetch({
+        ...identityRoutes(),
+        "/openapi.json": jsonResponse({ paths: {} }),
+      }),
+    });
+    expect(empty.features.kaigiMeetings.source).toBe("openapi");
+    expect(() =>
+      assertEndpointFeatureSupported(empty, "kaigiMeetings"),
+    ).toThrow(/does not advertise the required kaigiMeetings/u);
   });
 
   it("does not let aliased path parameters satisfy current route contracts", async () => {
@@ -1218,29 +1544,14 @@ describe("endpoint inspector OpenAPI features", () => {
           ...faucetClaimPaths,
           ...finalizedTransactionEvidencePaths,
           "/v1/pipeline/transactions": { post: {} },
+          "/v1/kaigi/calls/{call_id}": { get: {} },
+          "/v1/kaigi/calls/{call_id}/signals": { get: {} },
           "/v1/gov/capabilities": { get: {} },
           "/v1/gov/citizens/draft": { post: {} },
-          "/v1/gov/parliament/attempts/draft": { post: {} },
-          "/v1/gov/parliament/attempts/{governance_attempt_id}": { get: {} },
-          "/v1/gov/parliament/ballots/{ballot_attempt_id}/casting-context": {
-            get: {},
-          },
-          "/v1/gov/parliament/ballots/{ballot_attempt_id}/casting-proof": {
-            post: {},
-          },
-          "/v1/gov/parliament/ballots/{ballot_attempt_id}/release-context": {
-            get: {},
-          },
-          "/v1/gov/parliament/ballots/{ballot_attempt_id}/partial-release": {
-            post: {},
-          },
-          "/v1/gov/parliament/transitions/draft": { post: {} },
-          "/v1/gov/ballots/plain": { post: {} },
-          "/v1/gov/ballots/zk-v1": { post: {} },
-          "/v1/gov/ballots/zk-v1/ballot-proof": { post: {} },
-          "/v1/validation-fee/proposals": { get: {} },
-          "/v1/validation-fee/proposals/{proposal_id}": { get: {} },
+          "/v1/gov/citizens/{account_id}": { get: {} },
           "/v1/validation-fee/proposals/draft": { post: {} },
+          "/v1/subscriptions/plans": { get: {} },
+          "/v1/subscriptions/{subscription_id}": { get: {} },
           "/v1/subscriptions": { post: {} },
           "/v1/subscriptions/{subscription_id}/pause": { post: {} },
           "/v1/subscriptions/{subscription_id}/resume": { post: {} },
@@ -1310,4 +1621,967 @@ describe("endpoint inspector OpenAPI features", () => {
     expect(inspection.features.irohaConnectSessions.supported).toBe(true);
     expect(inspection.features.governanceWrites.supported).toBe(false);
   });
+});
+
+// The 21-field projection the pinned sibling Torii serves today
+// (crates/iroha_torii/src/gov.rs), which `parseGovernanceCapabilitiesV1`
+// accepts for the endpoint's pinned NetworkId.
+const governanceCapabilitiesPayload = (
+  networkId = TEST_TAIRA_NETWORK_ID,
+  overrides: Record<string, unknown> = {},
+) => currentToriiGovernanceCapabilities(networkId, overrides);
+
+// Preload builds these headers with the account's key; the inspector only
+// forwards them, so a marker is enough to prove the request is the caller's.
+const governanceRequestInit = {
+  method: "GET",
+  headers: { "X-Iroha-Account": "canonical-authentication-marker" },
+  redirect: "error",
+} as const;
+
+// Stands in for preload's vault signer.
+const governanceSigner = () => vi.fn(async () => governanceRequestInit);
+
+const transactionOpenApi = (extraOperations: readonly string[] = []) =>
+  jsonResponse({
+    paths: operationPaths([
+      ...FINALIZED_TRANSACTION_OPERATIONS,
+      ...extraOperations,
+    ]),
+  });
+
+const requestedPaths = (fetchImpl: ReturnType<typeof routeFetch>) =>
+  fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname).sort();
+
+describe("endpoint inspector governance cross-check", () => {
+  it("cannot authorize from governance and genesis without public account identity", async () => {
+    const routes = identityRoutes();
+    delete routes["/v1/accounts/capabilities"];
+    const fetchImpl = routeFetch({
+      ...routes,
+      "/v1/gov/capabilities": jsonResponse(governanceCapabilitiesPayload()),
+    });
+    const pins = memoryPins();
+    await expect(
+      assertEndpointWriteAuthorized(network, {
+        identityPins: pins,
+        governanceRequestBuilder: governanceSigner(),
+        fetchImpl,
+      }),
+    ).rejects.toMatchObject({ code: "endpoint_identity_unverified" });
+    expect(pins.pinFirstUse).not.toHaveBeenCalled();
+    // Without a public identity there is nothing to compare, so the
+    // authenticated request is not sent at all.
+    expect(requestedPaths(fetchImpl)).not.toContain("/v1/gov/capabilities");
+  });
+
+  it("authorizes from public account capabilities when governance capabilities break", async () => {
+    for (const broken of [
+      jsonResponse({
+        ...governanceCapabilitiesPayload(),
+        schema: "iroha.governance.capabilities.v2",
+      }),
+      jsonResponse({ ...governanceCapabilitiesPayload(), version: 2 }),
+      jsonResponse({
+        ...governanceCapabilitiesPayload(),
+        network_id: TEST_TAIRA_GENESIS_HASH,
+      }),
+      jsonResponse({
+        ...governanceCapabilitiesPayload(),
+        network_id: TEST_TAIRA_NETWORK_ID.replace("#44D9", "#0000"),
+      }),
+      jsonResponse({ ...governanceCapabilitiesPayload(), network_prefix: 369 }),
+      jsonResponse({
+        ...governanceCapabilitiesPayload(),
+        network_prefix: "0369",
+      }),
+      jsonResponse([governanceCapabilitiesPayload()]),
+      new Response("{", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+      new Response(JSON.stringify(governanceCapabilitiesPayload()), {
+        status: 200,
+        headers: { "Content-Type": "text/plain" },
+      }),
+    ]) {
+      const inspection = await assertEndpointWriteAuthorized(network, {
+        identityPins: memoryPins(),
+        governanceRequestBuilder: governanceSigner(),
+        fetchImpl: routeFetch({
+          ...identityRoutes(),
+          "/v1/gov/capabilities": broken,
+        }),
+      });
+      expect(inspection).toMatchObject({
+        identityStatus: "matched",
+        accessMode: "read-write",
+        observed: { networkId: TEST_TAIRA_NETWORK_ID, networkPrefix: 369 },
+      });
+      expect(inspection.evidence.map((entry) => entry.source)).toEqual([
+        "account-capabilities",
+        "genesis-block",
+      ]);
+      expect(getTrustedEndpointIdentityScope(inspection)).toMatchObject({
+        observedNetworkPrefix: 369,
+        observedGenesisHash: TEST_TAIRA_GENESIS_HASH,
+      });
+    }
+  });
+
+  it("obtains a cross-checked public identity before an account exists", async () => {
+    const fetchImpl = routeFetch(identityRoutes());
+    const inspection = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      fetchImpl,
+    });
+    expect(inspection).toMatchObject({
+      identityStatus: "matched",
+      accessMode: "read-write",
+      observed: {
+        networkId: TEST_TAIRA_NETWORK_ID,
+        networkPrefix: 369,
+        genesisHash: TEST_TAIRA_GENESIS_HASH,
+      },
+    });
+    // No account means no authenticated governance request.
+    expect(requestedPaths(fetchImpl)).toEqual([
+      "/openapi.json",
+      "/v1/accounts/capabilities",
+      "/v1/explorer/blocks/1",
+    ]);
+  });
+
+  it.each([
+    ["a missing block", null],
+    ["height two", { height: 2, prev_block_hash: null }],
+    ["a parent hash", { prev_block_hash: TEST_PREVIOUS_TAIRA_NETWORK_ID }],
+    ["an omitted parent", { prev_block_hash: undefined }],
+    ["an omitted height", { height: undefined }],
+  ] as const)(
+    "requires a genesis block at height one: rejects %s",
+    async (_label, override) => {
+      const pins = memoryPins();
+      await expect(
+        assertEndpointWriteAuthorized(network, {
+          identityPins: pins,
+          fetchImpl: routeFetch({
+            ...identityRoutes(),
+            "/v1/explorer/blocks/1": override
+              ? jsonResponse({
+                  hash: TEST_TAIRA_NETWORK_ID,
+                  height: 1,
+                  prev_block_hash: null,
+                  ...override,
+                })
+              : jsonResponse({ code: "not_found" }, 404),
+          }),
+        }),
+      ).rejects.toMatchObject({ code: "endpoint_identity_unverified" });
+      expect(pins.pinFirstUse).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps feature prerequisites independent of upgraded governance inventory", async () => {
+    const fetchImpl = routeFetch({
+      ...identityRoutes(),
+      "/v1/gov/capabilities": jsonResponse(
+        governanceCapabilitiesPayload(TEST_TAIRA_NETWORK_ID, {
+          supported_routes: [...CURRENT_TORII_GOVERNANCE_ROUTES, "/v1/gov/new"],
+          supported_proposal_kinds: [
+            ...CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS,
+            "FUTURE_KIND",
+          ],
+        }),
+      ),
+      "/openapi.json": transactionOpenApi(),
+    });
+    const inspection = await assertEndpointWriteAuthorized(network, {
+      identityPins: memoryPins(),
+      governanceRequestBuilder: governanceSigner(),
+      fetchImpl,
+    });
+    // The upgraded inventory is still a cross-check, never an identity source.
+    expect(inspection.evidence.map((entry) => entry.source)).toEqual([
+      "account-capabilities",
+      "genesis-block",
+      "governance-capabilities",
+    ]);
+    expect(inspection.observed?.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+
+    // Each feature answers only for its own advertised operations.
+    assertEndpointFeatureSupported(inspection, "assetTransfers");
+    expect(() =>
+      assertEndpointFeatureSupported(inspection, "kaigiMeetings"),
+    ).toThrow(/signals/u);
+    expect(() =>
+      assertEndpointFeatureOperationSupported(
+        inspection,
+        "governanceWrites",
+        "POST /v1/gov/citizens/draft",
+      ),
+    ).toThrow(/citizens\/draft/u);
+    expect(() =>
+      assertEndpointFeatureSupported(inspection, "governanceWrites"),
+    ).toThrow(EndpointFeatureUnsupportedError);
+  });
+
+  it("keeps governance and account capabilities consistent when both verify", async () => {
+    // Two valid capability observations with different NetworkIds. No genesis
+    // response is needed to see that the endpoint contradicts itself. The
+    // signed request binds to the NetworkId this wallet already trusts (the
+    // origin/master pin plays the role of the archived configured NetworkId).
+    const routes = identityRoutes();
+    delete routes["/v1/explorer/blocks/1"];
+    const pins = memoryPins([testNetworkIdentityPin()]);
+    const inspection = await inspectEndpoint(network, {
+      identityPins: pins,
+      governanceRequestBuilder: governanceSigner(),
+      fetchImpl: routeFetch({
+        ...routes,
+        "/v1/gov/capabilities": jsonResponse(
+          governanceCapabilitiesPayload(TEST_PREVIOUS_TAIRA_NETWORK_ID),
+        ),
+      }),
+    });
+    expect(inspection.identityStatus).toBe("conflicting");
+    expect(inspection.accessMode).toBe("read-only");
+    expect(inspection.observed).toBeNull();
+    expect(inspection.diagnostic.code).toBe("endpoint_identity_conflict");
+    expect(inspection.diagnostic.message).toContain(
+      "Governance capabilities report",
+    );
+    expect(inspection.evidence).toEqual([
+      expect.objectContaining({
+        source: "account-capabilities",
+        identity: expect.objectContaining({
+          networkId: TEST_TAIRA_NETWORK_ID,
+        }),
+      }),
+      expect.objectContaining({
+        source: "governance-capabilities",
+        identity: expect.objectContaining({
+          networkId: TEST_PREVIOUS_TAIRA_NETWORK_ID,
+        }),
+      }),
+    ]);
+    expect(pins.pinFirstUse).not.toHaveBeenCalled();
+    expect(getTrustedEndpointIdentityScope(inspection)).toBeNull();
+  });
+
+  it("treats a conflicting governance network prefix as a conflict", async () => {
+    const inspection = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      governanceRequestBuilder: governanceSigner(),
+      fetchImpl: routeFetch({
+        ...identityRoutes(),
+        "/v1/gov/capabilities": jsonResponse(
+          governanceCapabilitiesPayload(TEST_TAIRA_NETWORK_ID, {
+            network_prefix: "753",
+          }),
+        ),
+      }),
+    });
+    expect(inspection.identityStatus).toBe("conflicting");
+  });
+
+  it("forwards the caller's authenticated request once and without retrying", async () => {
+    const fetchImpl = routeFetch({
+      ...identityRoutes(),
+      "/v1/gov/capabilities": new Response("{}", {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "0" },
+      }),
+    });
+    const inspection = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      governanceRequestBuilder: governanceSigner(),
+      fetchImpl,
+    });
+    // The canonical authentication nonce is single-use.
+    const governanceCalls = fetchImpl.mock.calls.filter(
+      ([input]) => new URL(String(input)).pathname === "/v1/gov/capabilities",
+    );
+    expect(governanceCalls).toHaveLength(1);
+    const init = (governanceCalls[0] as unknown as [unknown, RequestInit])[1];
+    expect(init).toMatchObject({
+      method: "GET",
+      headers: governanceRequestInit.headers,
+      redirect: "error",
+    });
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(inspection.identityStatus).toBe("matched");
+  });
+
+  it("uses the longer identity budget by default", () => {
+    expect(ENDPOINT_IDENTITY_TIMEOUT_MS).toBe(15_000);
+  });
+});
+
+describe("endpoint write authorization through the wallet gate", () => {
+  const authorize = (
+    input: {
+      feature: EndpointFeature;
+      operation?: string;
+    },
+    options: {
+      routes: Parameters<typeof routeFetch>[0];
+      pins?: ReturnType<typeof memoryPins>;
+      governance?: boolean;
+      timeoutMs?: number;
+    },
+  ) =>
+    authorizeEndpointWrite(
+      { ...network, ...input },
+      {
+        identityPins: options.pins ?? memoryPins(),
+        fetchImpl: routeFetch(options.routes),
+        ...(options.governance === false
+          ? {}
+          : { governanceRequestBuilder: governanceSigner() }),
+        ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+      },
+    );
+
+  it("agreement: allows a write whose exact operations are advertised", async () => {
+    const pause = "POST /v1/subscriptions/{subscription_id}/pause";
+    const routes = {
+      ...identityRoutes(),
+      "/v1/gov/capabilities": jsonResponse(governanceCapabilitiesPayload()),
+      "/openapi.json": transactionOpenApi([
+        pause,
+        "GET /v1/subscriptions/{subscription_id}",
+      ]),
+    };
+    const pins = memoryPins();
+    const transfer = await authorize(
+      { feature: "assetTransfers" },
+      { routes, pins },
+    );
+    expect(transfer.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+    expect(transfer.endpointScope).toMatchObject({
+      observedNetworkPrefix: 369,
+      observedGenesisHash: TEST_TAIRA_GENESIS_HASH,
+    });
+    expect(transfer.inspection.evidence.map((entry) => entry.source)).toEqual([
+      "account-capabilities",
+      "genesis-block",
+      "governance-capabilities",
+    ]);
+    await expect(pins.read(network.toriiUrl)).resolves.toMatchObject({
+      networkId: TEST_TAIRA_NETWORK_ID,
+    });
+
+    await expect(
+      authorize(
+        { feature: "subscriptionWrites", operation: pause },
+        { routes },
+      ),
+    ).resolves.toMatchObject({ networkId: TEST_TAIRA_NETWORK_ID });
+
+    // Agreement about identity does not lend a feature operations it lacks.
+    await expect(
+      authorize({ feature: "subscriptionWrites" }, { routes }),
+    ).rejects.toBeInstanceOf(EndpointFeatureUnsupportedError);
+    await expect(
+      authorize(
+        { feature: "subscriptionWrites", operation: "POST /v1/subscriptions" },
+        { routes },
+      ),
+    ).rejects.toBeInstanceOf(EndpointFeatureOperationUnsupportedError);
+    await expect(
+      authorize({ feature: "governanceWrites" }, { routes }),
+    ).rejects.toBeInstanceOf(EndpointFeatureUnsupportedError);
+  });
+
+  it("agreement: reads the projection the pinned Torii serves today", async () => {
+    const authorization = await authorize(
+      { feature: "assetTransfers" },
+      {
+        routes: {
+          ...identityRoutes(),
+          "/v1/gov/capabilities": jsonResponse(governanceCapabilitiesPayload()),
+          "/openapi.json": transactionOpenApi(),
+        },
+      },
+    );
+    expect(
+      authorization.inspection.evidence.map((entry) => entry.source),
+    ).toContain("governance-capabilities");
+    // The cross-checked document is also the full write contract.
+    expect(
+      parseGovernanceCapabilitiesV1(
+        governanceCapabilitiesPayload(),
+        authorization.networkId,
+      ).supportedRoutes,
+    ).toEqual([...CURRENT_TORII_GOVERNANCE_ROUTES]);
+  });
+
+  it("agreement: authorizes each governance write for its own operations only", async () => {
+    const citizenDraft = GOVERNANCE_WRITE_ACTIONS["register-citizen"].operation;
+    const proposalDraft =
+      GOVERNANCE_WRITE_ACTIONS["propose-validation-fee-policy"].operation;
+    // Citizen registration is complete; the proposal lacks its citizenship
+    // read, and the endpoint also advertises the refused ZK ballot draft.
+    const routes = {
+      ...identityRoutes(),
+      "/v1/gov/capabilities": jsonResponse(governanceCapabilitiesPayload()),
+      "/openapi.json": transactionOpenApi([
+        "GET /v1/gov/capabilities",
+        citizenDraft,
+        proposalDraft,
+        "POST /v1/gov/ballots/zk-v1",
+      ]),
+    };
+    await expect(
+      authorize(
+        { feature: "governanceWrites", operation: citizenDraft },
+        { routes },
+      ),
+    ).resolves.toMatchObject({ networkId: TEST_TAIRA_NETWORK_ID });
+    for (const operation of [proposalDraft, "POST /v1/gov/ballots/zk-v1"]) {
+      await expect(
+        authorize({ feature: "governanceWrites", operation }, { routes }),
+      ).rejects.toBeInstanceOf(EndpointFeatureOperationUnsupportedError);
+    }
+    await expect(
+      authorize({ feature: "governanceWrites" }, { routes }),
+    ).rejects.toBeInstanceOf(EndpointFeatureUnsupportedError);
+  });
+
+  it("disagreement: blocks every write when governance reports another NetworkId", async () => {
+    for (const governance of [
+      governanceCapabilitiesPayload(TEST_PREVIOUS_TAIRA_NETWORK_ID),
+    ]) {
+      const routes = {
+        ...identityRoutes(),
+        "/v1/gov/capabilities": jsonResponse(governance),
+        "/openapi.json": transactionOpenApi(),
+      };
+      // The same endpoint is writable when the cross-check is not available.
+      await expect(
+        authorize({ feature: "assetTransfers" }, { routes, governance: false }),
+      ).resolves.toMatchObject({ networkId: TEST_TAIRA_NETWORK_ID });
+
+      const pins = memoryPins([
+        testNetworkIdentityPin({ networkId: TEST_PREVIOUS_TAIRA_NETWORK_ID }),
+      ]);
+      for (const feature of ["assetTransfers", "stakingWrites"] as const) {
+        const blocked = await authorize({ feature }, { routes, pins }).catch(
+          (error: unknown) => error,
+        );
+        expect(blocked).toBeInstanceOf(EndpointWriteBlockedError);
+        expect(blocked).toMatchObject({
+          code: "endpoint_identity_conflict",
+          inspection: { identityStatus: "conflicting", observed: null },
+        });
+      }
+      // A contradicted identity never replaces the trusted one.
+      expect(pins.pinFirstUse).not.toHaveBeenCalled();
+      await expect(pins.read(network.toriiUrl)).resolves.toMatchObject({
+        networkId: TEST_PREVIOUS_TAIRA_NETWORK_ID,
+      });
+    }
+  });
+
+  it.each([
+    [
+      "401",
+      () => jsonResponse({ code: "canonical_authentication_required" }, 401),
+    ],
+    ["404", () => jsonResponse({ code: "route_not_found" }, 404)],
+    ["503", () => jsonResponse({ code: "unavailable" }, 503)],
+    [
+      "a transport failure",
+      () => {
+        throw new Error("socket hang up");
+      },
+    ],
+  ] as const)(
+    "unavailability: keeps the public identity when governance answers %s",
+    async (_label, governance) => {
+      const routes = {
+        ...identityRoutes(),
+        "/v1/gov/capabilities": governance,
+        "/openapi.json": transactionOpenApi(),
+      };
+      const transfer = await authorize(
+        { feature: "assetTransfers" },
+        { routes },
+      );
+      expect(transfer.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+      expect(transfer.inspection.identityStatus).toBe("matched");
+      expect(transfer.inspection.evidence.map((entry) => entry.source)).toEqual(
+        ["account-capabilities", "genesis-block"],
+      );
+      // Writes depend only on the feature's own contract.
+      await expect(
+        authorize({ feature: "governanceWrites" }, { routes }),
+      ).rejects.toMatchObject({
+        code: "endpoint_feature_unsupported",
+        feature: "governanceWrites",
+      });
+    },
+  );
+
+  it("unavailability: keeps the public identity when governance times out", async () => {
+    let governanceSignal: AbortSignal | undefined;
+    const base = routeFetch({
+      ...identityRoutes(),
+      "/openapi.json": transactionOpenApi(),
+    });
+    const fetchImpl = vi.fn(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (new URL(String(input)).pathname !== "/v1/gov/capabilities") {
+          return base(input);
+        }
+        governanceSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        });
+      },
+    );
+    const authorization = await authorizeEndpointWrite(
+      { ...network, feature: "assetTransfers" },
+      {
+        identityPins: memoryPins(),
+        governanceRequestBuilder: governanceSigner(),
+        fetchImpl,
+        timeoutMs: 50,
+      },
+    );
+    expect(governanceSignal?.aborted).toBe(true);
+    expect(authorization.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+    expect(
+      authorization.inspection.evidence.map((entry) => entry.source),
+    ).toEqual(["account-capabilities", "genesis-block"]);
+  });
+
+  it("harmless upgrade: stays allowed and keeps the cross-check when governance adds routes, kinds and fields", async () => {
+    const upgraded = (networkId: string) =>
+      governanceCapabilitiesPayload(networkId, {
+        supported_routes: [
+          ...CURRENT_TORII_GOVERNANCE_ROUTES,
+          "/v1/gov/future/{id}",
+        ],
+        supported_proposal_kinds: [
+          ...CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS,
+          "FUTURE_PROPOSAL_KIND",
+        ],
+        future_governance_field: "added by a network upgrade",
+      });
+    const routes = (networkId: string) => ({
+      ...identityRoutes(),
+      "/v1/gov/capabilities": jsonResponse(upgraded(networkId)),
+      "/openapi.json": transactionOpenApi(),
+    });
+
+    const allowed = await authorize(
+      { feature: "assetTransfers" },
+      { routes: routes(TEST_TAIRA_NETWORK_ID) },
+    );
+    expect(allowed.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+    expect(allowed.inspection.evidence.map((entry) => entry.source)).toEqual([
+      "account-capabilities",
+      "genesis-block",
+      "governance-capabilities",
+    ]);
+
+    // The upgrade does not buy the endpoint a way around the cross-check.
+    await expect(
+      authorize(
+        { feature: "assetTransfers" },
+        { routes: routes(TEST_PREVIOUS_TAIRA_NETWORK_ID) },
+      ),
+    ).rejects.toMatchObject({ code: "endpoint_identity_conflict" });
+  });
+
+  it("changed genesis: blocks writes when block 1 is not the advertised NetworkId", async () => {
+    const pins = memoryPins([testNetworkIdentityPin()]);
+    const routes = {
+      ...identityRoutes({ genesisHash: TEST_RESET_TAIRA_NETWORK_ID }),
+      // Governance agreeing with account capabilities cannot outvote genesis.
+      "/v1/gov/capabilities": jsonResponse(governanceCapabilitiesPayload()),
+      "/openapi.json": transactionOpenApi(),
+    };
+    for (const governance of [true, false]) {
+      const blocked = await authorize(
+        { feature: "assetTransfers" },
+        { routes, pins, governance },
+      ).catch((error: unknown) => error);
+      expect(blocked).toBeInstanceOf(EndpointWriteBlockedError);
+      expect(blocked).toMatchObject({
+        code: "endpoint_identity_conflict",
+        inspection: { identityStatus: "conflicting", observed: null },
+      });
+    }
+    expect(pins.pinFirstUse).not.toHaveBeenCalled();
+    await expect(pins.read(network.toriiUrl)).resolves.toEqual(
+      testNetworkIdentityPin(),
+    );
+  });
+
+  it("requires a feature for every write", async () => {
+    await expect(
+      authorizeEndpointWrite(
+        network as unknown as Parameters<typeof authorizeEndpointWrite>[0],
+        {
+          identityPins: memoryPins(),
+          fetchImpl: routeFetch({
+            ...identityRoutes(),
+            "/openapi.json": transactionOpenApi(),
+          }),
+        },
+      ),
+    ).rejects.toThrow();
+  });
+});
+
+describe("vault-signed governance cross-check through the wallet gate", () => {
+  // Stands in for preload's vault signer: it records when it is asked to sign
+  // and returns headers bound to the NetworkId it was given.
+  const signer = (result: "sign" | "skip" | Error = "sign") =>
+    vi.fn<GovernanceCrossCheckRequestBuilder>(async (context) => {
+      if (result instanceof Error) throw result;
+      if (result === "skip") return null;
+      return {
+        ...governanceRequestInit,
+        headers: { "X-Iroha-Network": context.networkId },
+      };
+    });
+
+  const governanceCalls = (fetchImpl: ReturnType<typeof routeFetch>) =>
+    fetchImpl.mock.calls.filter(
+      ([input]) => new URL(String(input)).pathname === "/v1/gov/capabilities",
+    ) as unknown as Array<[unknown, RequestInit]>;
+
+  it("agreement: signs after identity and feature checks pass, bound to the verified NetworkId", async () => {
+    const sign = signer();
+    const fetchImpl = routeFetch({
+      ...identityRoutes(),
+      "/v1/gov/capabilities": jsonResponse(governanceCapabilitiesPayload()),
+      "/openapi.json": transactionOpenApi(),
+    });
+    const authorization = await authorizeEndpointWrite(
+      { ...network, feature: "assetTransfers" },
+      {
+        identityPins: memoryPins([testNetworkIdentityPin()]),
+        fetchImpl,
+        governanceRequestBuilder: sign,
+      },
+    );
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(sign.mock.calls[0]?.[0]).toMatchObject({
+      toriiUrl: network.toriiUrl,
+      networkId: TEST_TAIRA_NETWORK_ID,
+      networkPrefix: 369,
+    });
+    const [[, init]] = governanceCalls(fetchImpl);
+    expect(init.headers).toEqual({ "X-Iroha-Network": TEST_TAIRA_NETWORK_ID });
+    expect(authorization.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+    expect(
+      authorization.inspection.evidence.map((entry) => entry.source),
+    ).toEqual([
+      "account-capabilities",
+      "genesis-block",
+      "governance-capabilities",
+    ]);
+  });
+
+  it("disagreement: blocks the write and never adopts the contradicted identity", async () => {
+    for (const initialPins of [[], [testNetworkIdentityPin()]]) {
+      const pins = memoryPins(initialPins);
+      const blocked = await authorizeEndpointWrite(
+        { ...network, feature: "assetTransfers" },
+        {
+          identityPins: pins,
+          fetchImpl: routeFetch({
+            ...identityRoutes(),
+            "/v1/gov/capabilities": jsonResponse(
+              governanceCapabilitiesPayload(TEST_PREVIOUS_TAIRA_NETWORK_ID),
+            ),
+            "/openapi.json": transactionOpenApi(),
+          }),
+          governanceRequestBuilder: signer(),
+        },
+      ).catch((error: unknown) => error);
+      expect(blocked).toBeInstanceOf(EndpointWriteBlockedError);
+      expect(blocked).toMatchObject({
+        code: "endpoint_identity_conflict",
+        inspection: { identityStatus: "conflicting", observed: null },
+      });
+      expect(pins.pinFirstUse).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["401", () => jsonResponse({ code: "unauthorized" }, 401)],
+    ["404", () => jsonResponse({ code: "route_not_found" }, 404)],
+  ] as const)(
+    "unavailability: governance %s leaves the public identity and the feature's own contract in charge",
+    async (_label, governance) => {
+      const routes = {
+        ...identityRoutes(),
+        "/v1/gov/capabilities": governance,
+        "/openapi.json": transactionOpenApi(),
+      };
+      const transfer = await authorizeEndpointWrite(
+        { ...network, feature: "assetTransfers" },
+        {
+          identityPins: memoryPins(),
+          fetchImpl: routeFetch(routes),
+          governanceRequestBuilder: signer(),
+        },
+      );
+      expect(transfer.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+      expect(transfer.inspection.evidence.map((entry) => entry.source)).toEqual(
+        ["account-capabilities", "genesis-block"],
+      );
+      const sign = signer();
+      await expect(
+        authorizeEndpointWrite(
+          { ...network, feature: "kaigiMeetings" },
+          {
+            identityPins: memoryPins(),
+            fetchImpl: routeFetch(routes),
+            governanceRequestBuilder: sign,
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "endpoint_feature_unsupported",
+        feature: "kaigiMeetings",
+      });
+      // A write the endpoint cannot serve never reaches the vault.
+      expect(sign).not.toHaveBeenCalled();
+    },
+  );
+
+  it("harmless upgrade: a governance inventory with extra routes, kinds and fields keeps writes allowed", async () => {
+    const upgraded = {
+      ...governanceCapabilitiesPayload(),
+      supported_routes: [...CURRENT_TORII_GOVERNANCE_ROUTES, "/v1/gov/new"],
+      supported_proposal_kinds: [
+        ...CURRENT_TORII_GOVERNANCE_PROPOSAL_KINDS,
+        "FUTURE_KIND",
+      ],
+      future_governance_field: { added: true },
+    };
+    const authorization = await authorizeEndpointWrite(
+      { ...network, feature: "stakingWrites" },
+      {
+        identityPins: memoryPins([testNetworkIdentityPin()]),
+        fetchImpl: routeFetch({
+          ...identityRoutes(),
+          "/v1/gov/capabilities": jsonResponse(upgraded),
+          "/openapi.json": transactionOpenApi(),
+        }),
+        governanceRequestBuilder: signer(),
+      },
+    );
+    expect(authorization.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+    expect(
+      authorization.inspection.evidence.map((entry) => entry.source),
+    ).toContain("governance-capabilities");
+  });
+
+  it.each([
+    [
+      "a changed genesis hash",
+      identityRoutes({ genesisHash: TEST_RESET_TAIRA_NETWORK_ID }),
+      network,
+    ],
+    [
+      "a missing genesis block",
+      (() => {
+        const routes = identityRoutes();
+        delete routes["/v1/explorer/blocks/1"];
+        return routes;
+      })(),
+      network,
+    ],
+    ["a mismatched prefix", identityRoutes({ networkPrefix: 753 }), network],
+    [
+      "a custom endpoint",
+      identityRoutes(),
+      { ...network, toriiUrl: "https://torii.example.test" },
+    ],
+  ] as const)(
+    "blocks %s before the vault is asked to sign",
+    async (_label, routes, target) => {
+      const sign = signer();
+      const pins = memoryPins([testNetworkIdentityPin()]);
+      await expect(
+        authorizeEndpointWrite(
+          { ...target, feature: "assetTransfers" },
+          {
+            identityPins: pins,
+            fetchImpl: routeFetch({
+              ...routes,
+              "/v1/gov/capabilities": jsonResponse(
+                governanceCapabilitiesPayload(),
+              ),
+              "/openapi.json": transactionOpenApi(),
+            }),
+            governanceRequestBuilder: sign,
+          },
+        ),
+      ).rejects.toBeInstanceOf(EndpointWriteBlockedError);
+      expect(sign).not.toHaveBeenCalled();
+      expect(pins.pinFirstUse).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not sign for an operation the endpoint does not advertise", async () => {
+    const sign = signer();
+    await expect(
+      authorizeEndpointWrite(
+        {
+          ...network,
+          feature: "subscriptionWrites",
+          operation: "POST /v1/subscriptions",
+        },
+        {
+          identityPins: memoryPins(),
+          fetchImpl: routeFetch({
+            ...identityRoutes(),
+            "/openapi.json": transactionOpenApi([
+              "POST /v1/subscriptions",
+              "GET /v1/subscriptions/{subscription_id}",
+            ]),
+          }),
+          governanceRequestBuilder: sign,
+        },
+      ),
+    ).rejects.toBeInstanceOf(EndpointFeatureOperationUnsupportedError);
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it("skips the cross-check when the account cannot sign, but rethrows a native binding fault", async () => {
+    const routes = () =>
+      routeFetch({
+        ...identityRoutes(),
+        "/v1/gov/capabilities": jsonResponse(
+          governanceCapabilitiesPayload(TEST_PREVIOUS_TAIRA_NETWORK_ID),
+        ),
+        "/openapi.json": transactionOpenApi(),
+      });
+    for (const sign of [signer("skip"), signer(new Error("vault locked"))]) {
+      const fetchImpl = routes();
+      const authorization = await authorizeEndpointWrite(
+        { ...network, feature: "assetTransfers" },
+        {
+          identityPins: memoryPins(),
+          fetchImpl,
+          governanceRequestBuilder: sign,
+        },
+      );
+      expect(sign).toHaveBeenCalledTimes(1);
+      expect(governanceCalls(fetchImpl)).toHaveLength(0);
+      expect(authorization.networkId).toBe(TEST_TAIRA_NETWORK_ID);
+    }
+    const nativeFailure = Object.assign(
+      new Error("Native binding required; source verification failed."),
+      { code: "ERR_IROHA_NATIVE_BINDING" },
+    );
+    await expect(
+      authorizeEndpointWrite(
+        { ...network, feature: "assetTransfers" },
+        {
+          identityPins: memoryPins(),
+          fetchImpl: routes(),
+          governanceRequestBuilder: signer(nativeFailure),
+        },
+      ),
+    ).rejects.toBe(nativeFailure);
+  });
+
+  it("never signs without an identity this wallet trusts", async () => {
+    const routes = identityRoutes();
+    delete routes["/v1/explorer/blocks/1"];
+    const governance = jsonResponse(
+      governanceCapabilitiesPayload(TEST_PREVIOUS_TAIRA_NETWORK_ID),
+    );
+    // No pin and no genesis: nothing trusted to bind canonical auth to.
+    const unbound = signer();
+    const inspection = await inspectEndpoint(network, {
+      identityPins: memoryPins(),
+      fetchImpl: routeFetch({ ...routes, "/v1/gov/capabilities": governance }),
+      governanceRequestBuilder: unbound,
+    });
+    expect(unbound).not.toHaveBeenCalled();
+    expect(inspection.identityStatus).toBe("unverified");
+
+    // A pin for another network is not trusted for this endpoint's identity.
+    const foreign = signer();
+    await inspectEndpoint(network, {
+      identityPins: memoryPins([
+        testNetworkIdentityPin({ networkId: TEST_PREVIOUS_TAIRA_NETWORK_ID }),
+      ]),
+      fetchImpl: routeFetch({ ...routes, "/v1/gov/capabilities": governance }),
+      governanceRequestBuilder: foreign,
+    });
+    expect(foreign).not.toHaveBeenCalled();
+
+    // The pinned identity still reported by account capabilities is trusted.
+    const pinned = signer();
+    await inspectEndpoint(network, {
+      identityPins: memoryPins([testNetworkIdentityPin()]),
+      fetchImpl: routeFetch({ ...routes, "/v1/gov/capabilities": governance }),
+      governanceRequestBuilder: pinned,
+    });
+    expect(pinned.mock.calls[0]?.[0]).toMatchObject({
+      networkId: TEST_TAIRA_NETWORK_ID,
+      publicSourcesAgree: false,
+    });
+  });
+
+  it("gives the OpenAPI inventory its own response budget", async () => {
+    const fetchImpl = routeFetch({
+      ...identityRoutes(),
+      "/openapi.json": transactionOpenApi(),
+    });
+    await inspectEndpoint(network, { identityPins: memoryPins(), fetchImpl });
+    const budgets = Object.fromEntries(
+      fetchImpl.mock.calls.map((call) => [
+        new URL(String(call[0])).pathname,
+        (call as unknown[])[2],
+      ]),
+    );
+    expect(budgets["/openapi.json"]).toEqual({
+      maxResponseBytes: 32 * 1024 * 1024,
+    });
+    expect(budgets["/v1/accounts/capabilities"]).toBeUndefined();
+    expect(budgets["/v1/explorer/blocks/1"]).toBeUndefined();
+  });
+
+  it.each([
+    ["omitted", undefined],
+    ["empty", []],
+    ["duplicated", ["ed25519", "ed25519"]],
+    ["unknown", ["ed25519", "rsa"]],
+    ["non-canonical", ["Ed25519"]],
+  ] as const)(
+    "does not accept account capabilities with %s allowed_signing",
+    async (_label, allowedSigning) => {
+      const pins = memoryPins();
+      const inspection = await inspectEndpoint(network, {
+        identityPins: pins,
+        fetchImpl: routeFetch({
+          ...identityRoutes(),
+          "/v1/accounts/capabilities": jsonResponse({
+            schema_version: 1,
+            network_id: TEST_TAIRA_NETWORK_ID,
+            network_prefix: 369,
+            ...(allowedSigning === undefined
+              ? {}
+              : { allowed_signing: allowedSigning }),
+          }),
+        }),
+      });
+      expect(inspection.identityStatus).toBe("unverified");
+      expect(pins.pinFirstUse).not.toHaveBeenCalled();
+    },
+  );
 });

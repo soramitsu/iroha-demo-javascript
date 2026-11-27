@@ -92,6 +92,8 @@ export const FIRST_RELEASE_IPC_INPUT_SCHEMAS = {
   endpointInspection: {
     label: "Endpoint inspection input",
     required: ["toriiUrl", "chainId", "networkPrefix"],
+    // The selected account signs the optional governance cross-check.
+    optional: ["accountId"],
   },
   endpointNetworkIdentityConfirm: {
     label: "Endpoint network identity confirmation input",
@@ -386,7 +388,7 @@ export const FIRST_RELEASE_IPC_INPUT_SCHEMAS = {
   },
   kaigiWatch: {
     label: "Watch Kaigi meeting input",
-    required: ["toriiUrl", "callId"],
+    required: ["toriiUrl", "chainId", "networkPrefix", "accountId", "callId"],
   },
   kaigiStopWatch: {
     label: "Stop watching Kaigi meeting input",

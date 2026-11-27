@@ -134,6 +134,34 @@ const buildConnectWalletUri = (input: {
   return `${preview.walletUri}&token=${VALID_WALLET_TOKEN}&relay=${VALID_RELAY_TOKEN}`;
 };
 const signIrohaConnectMessageMock = vi.fn();
+
+const REGISTERED_SIGNING_KEY = {
+  publicKeyHex: "cd".repeat(32),
+  generation: 1,
+};
+/** Committed state of the paired account's off-chain signing key. */
+const accountSigningKeyMock = vi.fn();
+
+/** Routes controller and off-chain signing through the bridge double. */
+const bridgeSignature = async (
+  context: IrohaConnectWalletContext,
+  message: Uint8Array,
+) => {
+  const result = (await signIrohaConnectMessageMock({
+    ...context,
+    signingMessageB64: Buffer.from(message).toString("base64"),
+  })) as {
+    signatureB64: string;
+    algorithmCode?: number;
+    algorithmLabel?: string;
+  };
+  return {
+    algorithmCode: result.algorithmCode ?? 0,
+    algorithmLabel: result.algorithmLabel || "Ed25519",
+    signatureHex: Buffer.from(result.signatureB64, "base64").toString("hex"),
+    signatureBase64: result.signatureB64,
+  };
+};
 const inspectEndpointMock = vi.fn();
 const takePendingDeepLinkMock = vi.fn(async (): Promise<string | null> => null);
 let testIrohaConnectBoundary: IrohaConnectBoundary;
@@ -269,28 +297,19 @@ describe("HeaderIrohaConnectButton", () => {
       algorithmCode: 0,
       algorithmLabel: "Ed25519",
     });
+    accountSigningKeyMock
+      .mockReset()
+      .mockResolvedValue({ ...REGISTERED_SIGNING_KEY });
     testIrohaConnectBoundary = new IrohaConnectBoundary({
       assertContext: async (context) => ({ ...context }),
       authorize: async () => true,
       reviewTransaction: fakeTransactionReview,
-      sign: async (context, message) => {
-        const result = (await signIrohaConnectMessageMock({
-          ...context,
-          signingMessageB64: Buffer.from(message).toString("base64"),
-        })) as {
-          signatureB64: string;
-          algorithmCode?: number;
-          algorithmLabel?: string;
-        };
-        return {
-          algorithmCode: result.algorithmCode ?? 0,
-          algorithmLabel: result.algorithmLabel || "Ed25519",
-          signatureHex: Buffer.from(result.signatureB64, "base64").toString(
-            "hex",
-          ),
-          signatureBase64: result.signatureB64,
-        };
-      },
+      sign: bridgeSignature,
+      // The paired account's off-chain signing key is registered; the bridge
+      // double receives the exact outer bytes the off-chain signer signs.
+      resolveAccountSigningKey: () => accountSigningKeyMock(),
+      walletSigningPublicKey: async () => REGISTERED_SIGNING_KEY.publicKeyHex,
+      signRaw: (context, request) => bridgeSignature(context, request.bytes),
     });
     inspectEndpointMock
       .mockReset()
@@ -1221,5 +1240,65 @@ describe("HeaderIrohaConnectButton", () => {
     expect(socket.closeCode).toBe(1000);
     expect(getOpenDialog()).toBeNull();
     expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a raw request in-band without an approval when the account has no signing key", async () => {
+    const wrapper = mountComponent();
+    const { socket, keys } = await approveConnection();
+    accountSigningKeyMock.mockResolvedValueOnce(null);
+
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        signingMessageB64: Buffer.from("raw without a key").toString("base64"),
+      }),
+    );
+    await flushPromises();
+
+    expect(accountSigningKeyMock).toHaveBeenCalledTimes(1);
+    expect(getOpenDialog()).toBeNull();
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    expect(
+      decodeLatestWalletEnvelope(socket, keys.walletKey).payload,
+    ).toMatchObject({
+      type: "sign_result_err",
+      code: "SIGNING_KEY_REQUIRED",
+    });
+    expect(wrapper.text()).toContain("no registered off-chain signing key");
+    // The session stays usable for the next request.
+    expect(socket.closeCode).toBeNull();
+  });
+
+  it("reports nothing when the relay socket closes while the signing key is read", async () => {
+    let resolveSigningKey!: (value: unknown) => void;
+    const wrapper = mountComponent();
+    const { socket, keys } = await approveConnection();
+    accountSigningKeyMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSigningKey = resolve;
+      }),
+    );
+    emitBinaryMessage(
+      socket,
+      encodeSignRequestFrame(keys.appKey, {
+        signingMessageB64: Buffer.from("stale lookup").toString("base64"),
+      }),
+    );
+    await flushPromises();
+    expect(accountSigningKeyMock).toHaveBeenCalledTimes(1);
+    expect(getOpenDialog()).toBeNull();
+
+    socket.emit("close");
+    await flushPromises();
+    const statusAfterClose = wrapper.text();
+    resolveSigningKey({ ...REGISTERED_SIGNING_KEY });
+    await flushPromises();
+
+    expect(socket.sent).toHaveLength(1);
+    expect(getOpenDialog()).toBeNull();
+    expect(signIrohaConnectMessageMock).not.toHaveBeenCalled();
+    // The late lookup result changes nothing the user sees.
+    expect(wrapper.text()).toBe(statusAfterClose);
+    expect(wrapper.text()).not.toContain("closed or stale");
   });
 });

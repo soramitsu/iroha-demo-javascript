@@ -147,8 +147,20 @@ describe("first-release Parliament view", () => {
     expect(composer).toContain(
       "Proposal-backed PLAIN ballots are not supported",
     );
-    expect(inspector).toContain("privateBallotProtocol");
+    // The current capabilities projection has no ballot-protocol fields.
+    for (const removed of [
+      "privateBallotProtocol",
+      "approvalMode",
+      "mandatoryPrivateBallots",
+      "maxBallotRetries",
+      "maxCorpusEntries",
+      "PhaseBlocks",
+      "releaseDelayBlocks",
+    ]) {
+      expect(inspector).not.toContain(removed);
+    }
     expect(inspector).toContain("targetBodySizes");
+    expect(inspector).toContain("currentHeight");
   });
 
   it("keeps the two-column identity grid and drops retired composer styles", () => {

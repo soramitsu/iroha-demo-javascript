@@ -39,7 +39,7 @@ const REQUIRED_NATIVE_EXPORTS = [
   "securePrivateFileRead",
   "securePrivateFileWriteAtomic",
 ] as const;
-const REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 29;
+const REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 33;
 export const REQUIRED_SECURE_PRIVATE_FILE_ABI_VERSION = 1;
 const REQUIRED_VALIDATION_FEE_PROPOSAL_OPERATOR =
   "sorauﾛ1Pｽp8zXFQﾗｷPsFﾒｶﾑ3ｵmﾉbｼｽUｱｶヱﾚBXヱﾊCﾋﾘﾈvuKFKM346";

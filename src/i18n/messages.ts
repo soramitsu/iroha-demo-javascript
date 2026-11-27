@@ -35,6 +35,8 @@ import {
 } from "@/i18n/ancientTranslations";
 import { GOVERNANCE_ENGLISH_FALLBACK_TRANSLATIONS } from "@/i18n/governanceTranslations";
 import { QUIET_SAKURA_TRANSLATIONS } from "@/i18n/quietSakuraTranslations";
+import { SHARED_TERM_CORRECTIONS } from "@/i18n/sharedTermCorrections";
+import { STAKING_TERM_CORRECTIONS } from "@/i18n/stakingTermCorrections";
 
 export const SUPPORTED_LOCALES = [
   "en-US",
@@ -2740,6 +2742,8 @@ const TABLES = Object.fromEntries(
       ...(locale === "en-US" ? {} : SHARED_ENGLISH_FALLBACK_TRANSLATIONS),
       ...BASE_TABLES[locale],
       ...(locale === "en-US" ? {} : QUIET_SAKURA_TRANSLATIONS[locale]),
+      ...(locale === "en-US" ? {} : STAKING_TERM_CORRECTIONS[locale]),
+      ...(locale === "en-US" ? {} : SHARED_TERM_CORRECTIONS[locale]),
     },
   ]),
 ) as Record<SupportedLocale, TranslationTable>;

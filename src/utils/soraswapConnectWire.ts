@@ -4,6 +4,7 @@ import { blake2b } from "@noble/hashes/blake2b";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { NetworkId } from "@iroha/iroha-js/connect-browser";
+import { NETWORK_ID_BYTE_LENGTH } from "./networkIdByteLength";
 
 export type ConnectDirection = "app_to_wallet" | "wallet_to_app";
 
@@ -194,7 +195,11 @@ export const assertConnectSigningPermission = (
 };
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+// Exact UTF-8 only: malformed bytes are an error, and a leading byte-order
+// mark stays in the string (`ignoreBOM` keeps it) instead of being stripped.
+// A decoded Connect string therefore re-encodes to the bytes on the wire, so
+// a domain tag or account cannot be checked and signed as another spelling.
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const APPROVE_DOMAIN = encoder.encode("iroha-connect|approve|v1");
 const RELAY_AUTH_DOMAIN = encoder.encode("iroha-connect|relay-auth|v1");
 const SALT_PREFIX = encoder.encode("iroha-connect|salt|");
@@ -944,7 +949,13 @@ const decodeFixedBytes = (
 const decodeStringPayload = (bytes: Uint8Array, label: string) => {
   const cursor = createCursor(bytes);
   const length = readU64(cursor, `${label} string length`);
-  const value = decoder.decode(readBytes(cursor, length, label));
+  const stringBytes = readBytes(cursor, length, label);
+  let value: string;
+  try {
+    value = decoder.decode(stringBytes);
+  } catch {
+    throw new Error(`${label} is not valid UTF-8`);
+  }
   ensureExact(cursor, label);
   return value;
 };
@@ -1164,7 +1175,7 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   const constraintsCursor = createCursor(constraintsPayload);
   const networkIdBytes = requireByteLength(
     readField(constraintsCursor, "open.constraints.network_id"),
-    NetworkId.BYTE_LENGTH,
+    NETWORK_ID_BYTE_LENGTH,
     "open.constraints.network_id",
   );
   let networkId: string;

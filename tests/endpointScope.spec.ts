@@ -167,6 +167,31 @@ describe("endpoint-derived storage scope", () => {
     ).toBeNull();
   });
 
+  it("never lets governance evidence stand in for a public identity source", () => {
+    // Governance capabilities are a cross-check: with either public source
+    // missing they do not make the identity trusted for wallet data.
+    for (const sources of [
+      ["governance-capabilities"],
+      ["account-capabilities", "governance-capabilities"],
+      ["genesis-block", "governance-capabilities"],
+      ["governance-capabilities", "governance-capabilities"],
+    ] as const) {
+      expect(
+        buildTrustedEndpointIdentityScope(inspection([...sources])),
+      ).toBeNull();
+    }
+    // Agreeing governance evidence does not disturb a trusted public identity.
+    expect(
+      buildTrustedEndpointIdentityScope(
+        inspection([
+          "account-capabilities",
+          "genesis-block",
+          "governance-capabilities",
+        ]),
+      ),
+    ).toMatchObject({ networkPrefix: 369, genesisHash: TAIRA_GENESIS });
+  });
+
   it("refuses a single source, disagreeing sources, and conflicting evidence", () => {
     expect(
       buildTrustedEndpointIdentityScope(inspection(["genesis-block"])),

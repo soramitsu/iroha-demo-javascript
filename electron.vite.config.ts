@@ -7,6 +7,10 @@ import {
   buildIrohaSdkAliases,
   resolveCompatibleIrohaSdkRoot,
 } from "./scripts/iroha-sdk-compat.mjs";
+import {
+  buildIrohaConnectWidgetAliases,
+  resolveCurrentIrohaConnectWidgetRoot,
+} from "./scripts/iroha-connect-widget-current.mjs";
 
 const projectRoot = dirname(fileURLToPath(import.meta.url));
 const resolveFromRoot = (...segments: string[]) =>
@@ -33,6 +37,10 @@ const rendererAliases = [
     find: /^buffer$/u,
     replacement: resolveFromRoot("node_modules/buffer/index.js"),
   },
+  // The sakura layer every SORA Nexus app shares, from the Iroha checkout.
+  ...buildIrohaConnectWidgetAliases(
+    resolveCurrentIrohaConnectWidgetRoot({ projectRoot }),
+  ),
 ];
 const sharedDedupe = ["@noble/curves", "@noble/hashes"];
 

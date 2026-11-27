@@ -46,6 +46,31 @@ npm run build
 `npm run verify` runs lint, both renderer and Electron typechecks, and the test
 suite.
 
+### Local smoke checks
+
+After `npm run build`, two smoke checks drive the real Electron wallet against
+a loopback Torii fixture. Each Electron child gets a temporary profile, a
+per-run AES-GCM test key in place of the OS keychain, and a test-only network
+bootstrap (`scripts/e2e/isolated-electron.cjs`) that answers the release
+origin `https://taira.sora.org` from the fixture and refuses every other
+destination. Nothing reaches a public network or mutates a ledger.
+
+```bash
+npm run e2e:wallet:local    # create, backup, restore, staking labels, IrohaConnect, restart, identity matrix
+npm run e2e:wallet:local -- --scenario genesis-changed   # first launch under one identity scenario
+npm run e2e:kaigi:local     # two wallets: create, invite deep link, join, media, end, endpoint faults
+npm run verify:testnet:public   # credential-free public reads of E2E_TORII_URL (default TAIRA)
+```
+
+Wallet scenarios are `agreement`, `governance-disagreement`,
+`governance-unauthorized`, `governance-missing`, `governance-upgrade` and
+`genesis-changed`; the report records the send and staking write gate for
+each. `verify:testnet:public` checks that account capabilities and the
+genesis block agree (and match `E2E_NETWORK_ID` when set), exact health and
+readiness, the wallet's OpenAPI operations, and that any public governance
+capabilities agree. Its success grants no authentication or write authority.
+Reports go to `output/` unless `--output <dir>` is given.
+
 ### Selecting the smart-bond SDK runtime
 
 Every build consumer (Vite, Vitest, `tsc`, native staging, the Electron
@@ -716,7 +741,8 @@ supports:
   `fc56984b-2be7-431d-840e-21514d1883f0`, network prefix `369`, ABI `1`, and
   data model `4`;
 - typed validation-fee list/detail reads with exact-ID deep links;
-- exact inspection of the ten-body timed-OVN Parliament capability contract;
+- exact inspection of Torii's current 21-field capability projection (ten
+  Parliament body targets, additive route and proposal-kind inventories);
 - validation-fee lifecycle, certificate, and finalized-evidence inspection;
 - reviewed citizenship registration through the Core citizen-draft route;
 - retail validation-fee policy revisions (the exact native 14-field policy:
@@ -732,9 +758,10 @@ binding) are inspect-only: the reviewed Iroha SDK has no native JSON codec for
 `ProposeValidationFeePayoutLifecycle`, so the wallet cannot decode that draft
 for review and does not draft or sign it.
 
-The wallet exposes no ballot, Parliament ceremony/transition, or enactment
-control. Standalone PLAIN/ZK and timed-OVN routes required by the capability
-contract remain server capabilities, not callable renderer or preload APIs.
+The wallet exposes no ballot, Parliament attempt/transition, or enactment
+control. Attempt, transition and standalone plain-ballot routes advertised by
+the capability projection remain server capabilities, not callable renderer or
+preload APIs, and standalone ZK ballots must be reported unavailable.
 Unsupported proposal kinds are inspect-only and there is no fallback ballot
 or signing path.
 

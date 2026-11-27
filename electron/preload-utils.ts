@@ -13,6 +13,29 @@ import { normalizeFirstReleaseAssetDefinitionId } from "./assetDefinitionId";
 import { readBoundedResponseBytes } from "./boundedJsonResponse";
 import { parseStrictJson } from "./secureBoundedJson";
 
+export { rethrowNativeBindingError } from "./nativeBindingError";
+
+/**
+ * A host opens only answer signals addressed to itself. Torii's record and
+ * its signed metadata are already bound to each other, so a signal for another
+ * host can be entirely self-consistent; both must name the polling host before
+ * the encrypted answer is decrypted.
+ */
+export const assertKaigiSignalAddressedToHost = (
+  signal: Readonly<{
+    wireHostAccountId: string | null | undefined;
+    metadataHostAccountId: string | null | undefined;
+  }>,
+  hostAccountId: string,
+): void => {
+  if (
+    signal.wireHostAccountId !== hostAccountId ||
+    signal.metadataHostAccountId !== hostAccountId
+  ) {
+    throw new Error("Kaigi signal is addressed to a different host account.");
+  }
+};
+
 export type ExplorerAccountQrResponse = Awaited<
   ReturnType<ToriiClient["getExplorerAccountQr"]>
 >;

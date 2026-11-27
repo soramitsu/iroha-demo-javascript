@@ -585,7 +585,7 @@ const queueConnectSigningRequest = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
   request: Extract<
-    ReturnType<typeof processIrohaConnectFrame>,
+    Awaited<ReturnType<typeof processIrohaConnectFrame>>,
     { kind: "request" }
   >,
 ) => {
@@ -687,7 +687,7 @@ const approveOpenConnectFrame = async (
 const handleProcessedConnectFrame = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
-  processed: ReturnType<typeof processIrohaConnectFrame>,
+  processed: Awaited<ReturnType<typeof processIrohaConnectFrame>>,
 ) => {
   requireCurrentScannedConnection(socket);
   if (processed.kind === "response") {
@@ -734,14 +734,16 @@ const handleScannedConnectMessage = async (
       if (!scannedConnectBoundarySessionToken) {
         throw new Error("IrohaConnect preload session is unavailable.");
       }
-      handleProcessedConnectFrame(
-        socket,
-        parsed,
-        processIrohaConnectFrame({
-          sessionToken: scannedConnectBoundarySessionToken,
-          frameBase64: bytesToBase64(bytes),
-        }),
-      );
+      // A raw request first reads the account's registered signing key, so
+      // this connection may already be gone when the frame is processed.
+      const processed = await processIrohaConnectFrame({
+        sessionToken: scannedConnectBoundarySessionToken,
+        frameBase64: bytesToBase64(bytes),
+      });
+      if (socket !== scannedConnectSocket) {
+        return;
+      }
+      handleProcessedConnectFrame(socket, parsed, processed);
       return;
     }
     if (frame.seq !== scannedConnectExpectedAppSequence) {

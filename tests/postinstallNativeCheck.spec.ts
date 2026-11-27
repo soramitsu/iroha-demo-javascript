@@ -219,7 +219,7 @@ const compatibleNativeModule = () => ({
     return currentOperatorBoundPayoutFingerprint(...args);
   },
   connectNoritoBridgeAbiVersion() {
-    return 29;
+    return 33;
   },
   securePrivateFileAbiVersion() {
     return 1;
@@ -606,7 +606,7 @@ describe("resolveNativeBuildRequirement", () => {
     );
   });
 
-  it("requests a rebuild when the native Connect bridge ABI is not exactly 29", () => {
+  it("requests a rebuild when the native Connect bridge ABI is not exactly 33", () => {
     const tempPackage = makeTempPackage();
     tempRoots.push(tempPackage.root);
 
@@ -622,7 +622,7 @@ describe("resolveNativeBuildRequirement", () => {
 
     expect(result.shouldBuild).toBe(true);
     expect(result.reason).toBe(
-      "connect Norito bridge ABI mismatch: expected 29, observed 20",
+      "connect Norito bridge ABI mismatch: expected 33, observed 20",
     );
   });
 

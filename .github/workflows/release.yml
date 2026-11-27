@@ -30,7 +30,7 @@ env:
   REVIEWED_IROHA_JS_TREE: "6ce1556f6b1e1bc62f20dbc63db3e3cca6148bdc"
   REVIEWED_IROHA_CARGO_LOCK_SHA256: "28ca3f9224b55d89f6307f487462ec9f7b8027ccb0712323b779a568bc9ebfd1"
   REVIEWED_IROHA_CARGO_LOCK_SIZE: "306362"
-  RUST_TOOLCHAIN: "1.93.1"
+  RUST_TOOLCHAIN: "1.99.1"
   RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
   IROHA_REF: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.iroha_ref || vars.IROHA_REF }}
   APP_REF: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref }}
@@ -814,7 +814,7 @@ jobs:
                   source_tree_clean: true,
                   build_provenance_version: 3,
                   build_execution_policy: "trusted-local-cargo-v1",
-                  connect_norito_bridge_abi_version: 29,
+                  connect_norito_bridge_abi_version: 33,
                   secure_private_file_abi_version: 1,
                   validation_fee_policy_fingerprint_vector: "7ea3f657b77099f869d1aae9a47845d66094154e26e664c971434722cb0b31c4",
                   validation_fee_payout_lifecycle_fingerprint_vector: "8e28c5de8ce8928696065b15e09073b9bbebbaa30e690d4c6bd2ca75b9a3c1b4",

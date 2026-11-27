@@ -230,6 +230,14 @@
           <p v-if="backupCopyError" class="helper error">
             {{ backupCopyError }}
           </p>
+          <p
+            v-if="backupDownloadError"
+            class="helper error"
+            role="alert"
+            data-testid="backup-download-error"
+          >
+            {{ backupDownloadError }}
+          </p>
           <label class="backup-confirm">
             <input v-model="backupConfirmed" type="checkbox" />
             <span>{{ t("I stored my recovery phrase safely.") }}</span>
@@ -458,6 +466,14 @@
         </p>
         <p v-if="backupCopyError" class="helper error">
           {{ backupCopyError }}
+        </p>
+        <p
+          v-if="backupDownloadError"
+          class="helper error"
+          role="alert"
+          data-testid="backup-download-error"
+        >
+          {{ backupDownloadError }}
         </p>
         <label class="backup-confirm">
           <input v-model="backupConfirmed" type="checkbox" />
@@ -977,6 +993,8 @@ const onboardingError = ref("");
 const onboardingStatus = ref("");
 const backupCopyMessage = ref("");
 const backupCopyError = ref("");
+// Shown beside the backup actions: the save-stage error is not rendered yet.
+const backupDownloadError = ref("");
 const pendingConfidentialWalletBackup =
   ref<ConfidentialWalletBackupMetadata | null>(null);
 const hasSavedAccounts = computed(() => session.accounts.length > 0);
@@ -1109,6 +1127,7 @@ const startNewRegistration = () => {
   onboardingError.value = "";
   backupCopyMessage.value = "";
   backupCopyError.value = "";
+  backupDownloadError.value = "";
   pendingConfidentialWalletBackup.value = null;
 };
 
@@ -1206,6 +1225,7 @@ const generateRecovery = async () => {
   onboardingStatus.value = "";
   backupCopyMessage.value = "";
   backupCopyError.value = "";
+  backupDownloadError.value = "";
   accountFlowMode.value = "generate";
   showRestorePanel.value = false;
   restorePhraseInput.value = "";
@@ -1263,6 +1283,7 @@ const restoreRecovery = async () => {
   onboardingStatus.value = "";
   backupCopyMessage.value = "";
   backupCopyError.value = "";
+  backupDownloadError.value = "";
   accountFlowMode.value = "restore";
 
   try {
@@ -1293,6 +1314,7 @@ const handleBackupFileSelection = async (event: Event) => {
   onboardingStatus.value = "";
   backupCopyMessage.value = "";
   backupCopyError.value = "";
+  backupDownloadError.value = "";
   accountFlowMode.value = "restore";
 
   try {
@@ -1432,9 +1454,9 @@ const downloadBackup = async (target: "manual" | "icloud" | "google") => {
   if (!recoveryMnemonic.value) {
     return;
   }
-  onboardingError.value = "";
+  backupDownloadError.value = "";
   if (!generatedAccountId.value) {
-    onboardingError.value = t("Generate a keypair first.");
+    backupDownloadError.value = t("Generate a keypair first.");
     return;
   }
   let confidentialWallet: ConfidentialWalletBackupMetadata;
@@ -1447,7 +1469,7 @@ const downloadBackup = async (target: "manual" | "icloud" | "google") => {
       mnemonic: recoveryMnemonic.value,
     });
   } catch (error) {
-    onboardingError.value = toUserFacingErrorMessage(
+    backupDownloadError.value = toUserFacingErrorMessage(
       error,
       t("Invalid backup file."),
     );
@@ -1784,7 +1806,7 @@ const queueConnectSigningRequest = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
   request: Extract<
-    ReturnType<typeof processIrohaConnectFrame>,
+    Awaited<ReturnType<typeof processIrohaConnectFrame>>,
     { kind: "request" }
   >,
 ) => {
@@ -1816,7 +1838,7 @@ const queueConnectSigningRequest = (
 const handleProcessedConnectFrame = (
   socket: WebSocket,
   parsed: ParsedIrohaConnectUri,
-  processed: ReturnType<typeof processIrohaConnectFrame>,
+  processed: Awaited<ReturnType<typeof processIrohaConnectFrame>>,
 ) => {
   requireCurrentScannedConnection(socket);
   if (processed.kind === "response") {
@@ -1863,14 +1885,16 @@ const handleScannedConnectMessage = async (
       if (!scannedConnectBoundarySessionToken) {
         throw new Error("IrohaConnect preload session is unavailable.");
       }
-      handleProcessedConnectFrame(
-        socket,
-        parsed,
-        processIrohaConnectFrame({
-          sessionToken: scannedConnectBoundarySessionToken,
-          frameBase64: bytesToBase64(bytes),
-        }),
-      );
+      // A raw request first reads the account's registered signing key, so
+      // this connection may already be gone when the frame is processed.
+      const processed = await processIrohaConnectFrame({
+        sessionToken: scannedConnectBoundarySessionToken,
+        frameBase64: bytesToBase64(bytes),
+      });
+      if (socket !== scannedConnectSocket) {
+        return;
+      }
+      handleProcessedConnectFrame(socket, parsed, processed);
       return;
     }
     if (frame.seq !== scannedConnectExpectedAppSequence) {

@@ -318,8 +318,14 @@ watch(
       session.connection.networkPrefix,
       session.activeAccountId,
     ] as const,
-  ([toriiUrl, chainId, networkPrefix]) => {
-    void endpointStatus.inspect({ toriiUrl, chainId, networkPrefix });
+  ([toriiUrl, chainId, networkPrefix, accountId]) => {
+    // The selected account signs the optional governance cross-check.
+    void endpointStatus.inspect({
+      toriiUrl,
+      chainId,
+      networkPrefix,
+      ...(accountId ? { accountId } : {}),
+    });
   },
   { immediate: true },
 );

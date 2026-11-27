@@ -326,7 +326,7 @@ describe("Quiet Sakura style architecture", () => {
       }
     }
 
-    const runtimeOwned = new Set(["--parallax-x", "--parallax-y"]);
+    const runtimeOwned = new Set(["--iroha-parallax-x", "--iroha-parallax-y"]);
     const unresolved = [...referenced]
       .filter(
         ([property]) => !declared.has(property) && !runtimeOwned.has(property),

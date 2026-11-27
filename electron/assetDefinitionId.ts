@@ -1,4 +1,5 @@
 import { normalizeAssetDefinitionId } from "@iroha/iroha-js/normalizers";
+import { rethrowNativeBindingError } from "./nativeBindingError";
 
 export const normalizeFirstReleaseAssetDefinitionId = (
   value: unknown,
@@ -10,7 +11,8 @@ export const normalizeFirstReleaseAssetDefinitionId = (
   let normalized: string;
   try {
     normalized = normalizeAssetDefinitionId(value, label);
-  } catch {
+  } catch (error) {
+    rethrowNativeBindingError(error);
     throw new Error(
       `${label} must be an exact canonical Base58 asset definition ID.`,
     );

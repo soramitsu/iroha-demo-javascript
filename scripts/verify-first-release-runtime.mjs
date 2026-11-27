@@ -84,6 +84,25 @@ export const FIRST_RELEASE_FORBIDDEN_RUNTIME_MARKERS = [
   "WalletConnect",
 ];
 
+// The current SDK ToriiClient class carries three typed read-only SCCP GETs.
+// The preload bundles that class whole because account-asset collection
+// constructs it, but no wallet code calls these methods and no bridge method
+// reaches them. Only these exact SDK calls are tolerated, and only in the
+// preload; any other `/v1/sccp` text anywhere still fails the build.
+const DORMANT_SDK_SCCP_READ_CALLS = Object.freeze([
+  '_request("GET", "/v1/sccp/capabilities",',
+  '_request("GET", "/v1/sccp/registry",',
+  '_request("GET", "/v1/sccp/messages/recent",',
+]);
+
+const withoutDormantSdkSccpReads = (relativePath, source) =>
+  relativePath === "preload/preload.mjs"
+    ? DORMANT_SDK_SCCP_READ_CALLS.reduce(
+        (remaining, call) => remaining.replaceAll(call, ""),
+        source,
+      )
+    : source;
+
 const requireDirectory = (path, label) => {
   const stats = lstatSync(path);
   if (
@@ -153,7 +172,10 @@ export const verifyFirstReleaseRuntimeBuild = ({
     if (!TEXT_RUNTIME_EXTENSIONS.has(extname(relativePath).toLowerCase())) {
       continue;
     }
-    const source = readFileSync(path, "utf8");
+    const source = withoutDormantSdkSccpReads(
+      relativePath,
+      readFileSync(path, "utf8"),
+    );
     const marker = FIRST_RELEASE_FORBIDDEN_RUNTIME_MARKERS.find((value) =>
       source.includes(value),
     );

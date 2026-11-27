@@ -598,6 +598,138 @@ describe("first-release Torii Kaigi lifecycle events", () => {
       ),
     ).toThrow(/must be ended/iu);
   });
+
+  const relayManifestUpdated = {
+    kind: "relay_manifest_updated",
+    call,
+    hop_count: 3,
+    expiry_ms: 1_700_000_600_000,
+  };
+  const usageUpdated = {
+    kind: "usage_updated",
+    call,
+    total_duration_ms: 90_000,
+    total_billed_gas: 42,
+    segments_recorded: 2,
+  };
+
+  it("accepts exact relay-manifest and usage events of the current SDK", () => {
+    expect(
+      normalizeFirstReleaseKaigiCallEvent(relayManifestUpdated, CALL_ID),
+    ).toEqual(relayManifestUpdated);
+    expect(normalizeFirstReleaseKaigiCallEvent(usageUpdated, CALL_ID)).toEqual(
+      usageUpdated,
+    );
+    // A cleared manifest and a call with no recorded usage report zeroes.
+    const cleared = { ...relayManifestUpdated, hop_count: 0, expiry_ms: 0 };
+    expect(normalizeFirstReleaseKaigiCallEvent(cleared, CALL_ID)).toEqual(
+      cleared,
+    );
+    const unused = {
+      ...usageUpdated,
+      total_duration_ms: 0,
+      total_billed_gas: 0,
+      segments_recorded: 0,
+    };
+    expect(normalizeFirstReleaseKaigiCallEvent(unused, CALL_ID)).toEqual(
+      unused,
+    );
+    // Losslessly decoded u64 counters stay exact.
+    expect(
+      normalizeFirstReleaseKaigiCallEvent(
+        { ...usageUpdated, total_billed_gas: (1n << 64n) - 1n },
+        CALL_ID,
+      ),
+    ).toEqual({ ...usageUpdated, total_billed_gas: (1n << 64n) - 1n });
+  });
+
+  it.each([
+    ["relay_manifest_updated", relayManifestUpdated],
+    ["usage_updated", usageUpdated],
+  ] as const)(
+    "rejects %s call substitution and inexact fields",
+    (_kind, event) => {
+      expect(() =>
+        normalizeFirstReleaseKaigiCallEvent(
+          {
+            ...event,
+            call: {
+              call_id: OTHER_CALL_ID,
+              domain: "default.universal",
+              call_name: "kaigi-other",
+            },
+          },
+          CALL_ID,
+        ),
+      ).toThrow(/identity does not match/iu);
+      expect(() =>
+        normalizeFirstReleaseKaigiCallEvent(
+          { ...event, call: { ...call, relay: "extra" } },
+          CALL_ID,
+        ),
+      ).toThrow(/fields are not exact/iu);
+      expect(() =>
+        normalizeFirstReleaseKaigiCallEvent(
+          { ...event, status: "ended" },
+          CALL_ID,
+        ),
+      ).toThrow(/fields are not exact/iu);
+      for (const field of Object.keys(event)) {
+        if (field === "kind") continue;
+        expect(() =>
+          normalizeFirstReleaseKaigiCallEvent(
+            omitKeys(event, [field]),
+            CALL_ID,
+          ),
+        ).toThrow(/fields are not exact/iu);
+      }
+    },
+  );
+
+  it("rejects mixed, unknown, and out-of-range relay-manifest and usage data", () => {
+    // Fields of one kind never satisfy another.
+    expect(() =>
+      normalizeFirstReleaseKaigiCallEvent(
+        { ...usageUpdated, kind: "relay_manifest_updated" },
+        CALL_ID,
+      ),
+    ).toThrow(/fields are not exact/iu);
+    for (const kind of ["relay_health_updated", "constructor", 7, null]) {
+      expect(() =>
+        normalizeFirstReleaseKaigiCallEvent({ ...usageUpdated, kind }, CALL_ID),
+      ).toThrow(/kind is unsupported/iu);
+    }
+    for (const hopCount of [-1, 1.5, "3", 0x1_0000_0000, 3n, null]) {
+      expect(() =>
+        normalizeFirstReleaseKaigiCallEvent(
+          { ...relayManifestUpdated, hop_count: hopCount },
+          CALL_ID,
+        ),
+      ).toThrow(/hop_count/u);
+    }
+    for (const expiry of [-1, 1.5, "1", 2 ** 53, 1n << 64n, null]) {
+      expect(() =>
+        normalizeFirstReleaseKaigiCallEvent(
+          { ...relayManifestUpdated, expiry_ms: expiry },
+          CALL_ID,
+        ),
+      ).toThrow(/expiry_ms/u);
+    }
+    for (const field of [
+      "total_duration_ms",
+      "total_billed_gas",
+      "segments_recorded",
+    ]) {
+      for (const value of [-1, 1.5, "1", 2 ** 53, 1n << 64n, null]) {
+        expect(() =>
+          normalizeFirstReleaseKaigiCallEvent(
+            { ...usageUpdated, [field]: value },
+            CALL_ID,
+          ),
+        ).toThrow(new RegExp(field, "u"));
+      }
+    }
+  });
 });
 
 describe("first-release Torii preload integration", () => {
@@ -606,9 +738,13 @@ describe("first-release Torii preload integration", () => {
     for (const boundary of [
       "return normalizeFirstReleaseKaigiCall(",
       "return normalizeFirstReleaseKaigiCallSignals(",
-      "normalizeFirstReleaseKaigiCallEvent(event, normalizedCallId)",
+      "void deliverFirstReleaseKaigiCallEvents({",
     ]) {
       expect(preload).toContain(boundary);
     }
+    // The call-event watcher decodes inside its delivery helper.
+    expect(
+      readFileSync(resolve("electron/firstReleaseKaigiPayloads.ts"), "utf8"),
+    ).toContain("normalizeFirstReleaseKaigiCallEvent(event, callId)");
   });
 });

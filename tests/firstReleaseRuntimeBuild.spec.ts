@@ -73,6 +73,49 @@ describe("first-release runtime build verifier", () => {
     },
   );
 
+  const sdkSccpReads = [
+    'const a = await this._request("GET", "/v1/sccp/capabilities", {});',
+    'const b = await this._request("GET", "/v1/sccp/registry", {});',
+    'const c = await this._request("GET", "/v1/sccp/messages/recent", {});',
+  ].join("\n");
+
+  it("tolerates only the dormant SDK SCCP read calls inside the preload", () => {
+    const distRoot = makeBuild();
+    writeFileSync(
+      join(distRoot, "preload", "preload.mjs"),
+      `export const ready=true;\n${sdkSccpReads}`,
+      "utf8",
+    );
+    expect(verifyFirstReleaseRuntimeBuild({ distRoot })).toContain(
+      "preload/preload.mjs",
+    );
+  });
+
+  it.each([
+    [
+      "the same SDK reads in the renderer",
+      "renderer/assets/index.js",
+      sdkSccpReads,
+    ],
+    [
+      "another SCCP route in the preload",
+      "preload/preload.mjs",
+      `${sdkSccpReads}\nfetch("/v1/sccp/routes/a/b/c/1/sora-outbound-material");`,
+    ],
+    [
+      "an SDK-shaped call to another SCCP path",
+      "preload/preload.mjs",
+      'await this._request("POST", "/v1/sccp/messages/recent", {});',
+    ],
+    ["a bare SCCP prefix in the preload", "preload/preload.mjs", '"/v1/sccp"'],
+  ])("still rejects %s", (_label, relativePath, contents) => {
+    const distRoot = makeBuild();
+    writeFileSync(join(distRoot, ...relativePath.split("/")), contents, "utf8");
+    expect(() => verifyFirstReleaseRuntimeBuild({ distRoot })).toThrow(
+      'Retired first-release runtime marker "/v1/sccp"',
+    );
+  });
+
   it("rejects retired filenames and symlinked runtime entries", () => {
     const distRoot = makeBuild();
     writeFileSync(
