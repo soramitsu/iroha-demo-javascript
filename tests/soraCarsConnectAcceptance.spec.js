@@ -10,6 +10,7 @@ import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
@@ -278,7 +279,8 @@ describe("SORA Cars acceptance renderer bootstrap", () => {
       networkPrefix: 753,
       features: ["irohaConnectSessions"],
       account: { accountId: "sorau-test", publicKeyHex: "ab".repeat(32) },
-      session: { schema: "iroha-demo-public-session", version: 1 },
+      sessionStorageKey: "iroha-demo:session:v1",
+      session: { schema: "iroha-demo-session/v1" },
     };
     const script = buildRendererInitScript(config);
     expect(() => new Function(script)).not.toThrow();
@@ -312,6 +314,54 @@ describe("SORA Cars acceptance renderer bootstrap", () => {
     // The page records main-thread long tasks and heartbeat stalls.
     expect(script).toContain('observe({ type: "longtask", buffered: true })');
     expect(script).toMatch(/setInterval\(/u);
+  });
+
+  it("hydrates the public identity and acknowledges the painted appearance at launch", async () => {
+    const account = {
+      accountId: "fixture-account",
+      publicKeyHex: "AB".repeat(32),
+    };
+    const config = {
+      account,
+      networkPrefix: 753,
+      sessionStorageKey: "iroha-demo:session:v1",
+      session: { schema: "iroha-demo-session/v1" },
+    };
+    const window = {};
+    const saved = new Map();
+    runInNewContext(buildRendererInitScript(config), {
+      window,
+      performance,
+      setInterval: () => {},
+      localStorage: {
+        setItem: (key, value) => saved.set(key, value),
+      },
+    });
+    const { iroha } = window;
+    expect(JSON.parse(saved.get(config.sessionStorageKey))).toEqual(
+      config.session,
+    );
+    expect(
+      iroha.deriveAccountAddress({
+        ...account,
+        networkPrefix: 753,
+        signingAlgorithm: "ed25519",
+      }),
+    ).toEqual({ ...account, signingAlgorithm: "ed25519" });
+    expect(
+      iroha.normalizeAccountId({
+        accountId: account.accountId,
+        networkPrefix: 753,
+      }),
+    ).toBe(account.accountId);
+    expect(typeof iroha.onAppearanceChanged(() => {})).toBe("function");
+    const appearance = await iroha.getAppearance();
+    expect((await iroha.appearanceReady(appearance)).ready).toBe(true);
+    expect(
+      (await iroha.appearanceReady({ ...appearance, effective: "light" }))
+        .ready,
+    ).toBe(false);
+    expect(parseAcceptanceArguments(["--startup-only"]).cases).toEqual([]);
   });
 });
 

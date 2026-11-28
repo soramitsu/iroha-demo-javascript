@@ -3,7 +3,7 @@
 //
 //   SORA_CARS_GAME_ROOT=/path/to/sora-cars \
 //   SORA_CARS_GAME_NATIVE_DIR=/path/to/iroha_js/native \
-//   node scripts/e2e/sora-cars-connect-acceptance.mjs [--cases a,b] [--include-pending] [--headed]
+//   node scripts/e2e/sora-cars-connect-acceptance.mjs [--cases a,b] [--include-pending] [--headed] [--startup-only]
 //
 // SORA_CARS_GAME_NATIVE_DIR is the checksum-authenticated native binding the
 // game SDK needs in Node to parse account literals (the paired evidence used
@@ -194,11 +194,17 @@ export const ACCEPTANCE_CASES = Object.freeze({
 
 /** Parse `--cases a,b`, `--include-pending` and `--headed`. */
 export const parseAcceptanceArguments = (argv) => {
-  const options = { cases: null, includePending: false, headed: false };
+  const options = {
+    cases: null,
+    includePending: false,
+    headed: false,
+    startupOnly: false,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
     if (argument === "--include-pending") options.includePending = true;
     else if (argument === "--headed") options.headed = true;
+    else if (argument === "--startup-only") options.startupOnly = true;
     else if (argument === "--cases") {
       const value = argv[(index += 1)];
       assert.ok(value, "--cases requires a comma-separated list");
@@ -217,7 +223,7 @@ export const parseAcceptanceArguments = (argv) => {
     );
   }
   assert.ok(selected.length > 0, "No acceptance case selected");
-  return { ...options, cases: selected };
+  return { ...options, cases: options.startupOnly ? [] : selected };
 };
 
 // ───────────────────────────── provenance ────────────────────────────────────
@@ -1048,8 +1054,7 @@ export const buildRendererInitScript = (config) => `(() => {
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith("iroha-demo:")) localStorage.removeItem(key);
   }
-  localStorage.setItem("iroha-demo:session", JSON.stringify(config.session));
-  localStorage.setItem("iroha-demo:theme", "dark");
+  localStorage.setItem(config.sessionStorageKey, JSON.stringify(config.session));
   localStorage.setItem("iroha-demo:locale", "en-US");
   const reply = (text) => {
     const parsed = JSON.parse(text);
@@ -1074,7 +1079,14 @@ export const buildRendererInitScript = (config) => `(() => {
   };
   const now = () => Date.now();
   const account = config.account;
+  const appearance = { preference: "dark", effective: "dark" };
   const bridge = {
+    getAppearance: async () => ({ ...appearance }),
+    onAppearanceChanged: () => () => {},
+    appearanceReady: async (applied) => ({
+      ready: applied.preference === appearance.preference && applied.effective === appearance.effective,
+      state: { ...appearance },
+    }),
     // Mirrors of electron/preload.ts; the synchronous ones stay synchronous.
     // processIrohaConnectFrame is asynchronous: its review runs off-thread.
     setIrohaConnectContext: (input) => void callSync("setIrohaConnectContext", input),
@@ -1143,15 +1155,13 @@ export const buildRendererInitScript = (config) => `(() => {
     isSecureVaultAvailable: async () => true,
     listAccountSecretFlags: async ({ accountIds }) =>
       Object.fromEntries((accountIds || []).map((id) => [id, id === account.accountId])),
-    getSigningAlgorithms: async () => [{ id: "ed25519", label: "Ed25519", isDefault: true }],
-    deriveAccountAddress: () => ({
-      accountId: account.accountId,
-      i105AccountId: account.accountId,
-      i105DefaultAccountId: account.accountId,
-      publicKeyHex: account.publicKeyHex,
-      accountIdWarning: "",
-    }),
-    validateCanonicalAccountId: ({ accountId, networkPrefix }) => {
+    deriveAccountAddress: ({ publicKeyHex, networkPrefix, signingAlgorithm }) => {
+      if (publicKeyHex !== account.publicKeyHex || networkPrefix !== config.networkPrefix || signingAlgorithm !== "ed25519") {
+        throw new Error("Unexpected acceptance account identity.");
+      }
+      return { ...account, signingAlgorithm };
+    },
+    normalizeAccountId: ({ accountId, networkPrefix }) => {
       if (
         accountId !== account.accountId ||
         (networkPrefix !== undefined && networkPrefix !== config.networkPrefix)
@@ -1160,7 +1170,6 @@ export const buildRendererInitScript = (config) => `(() => {
       }
       return accountId;
     },
-    derivePublicKey: () => ({ publicKeyHex: account.publicKeyHex }),
   };
   window.iroha = new Proxy(bridge, {
     get(target, name) {
@@ -1249,6 +1258,8 @@ const startWallet = async ({
   relayOrigin,
   networkId,
   headed,
+  outputDirectory,
+  registerCleanup,
   cacheDir,
   record,
 }) => {
@@ -1301,11 +1312,14 @@ const startWallet = async ({
     pathToFileURL(join(sdkRoot, "dist/address.js")).href
   );
 
+  const { SESSION_STORAGE_KEY, SESSION_STORAGE_SCHEMA } =
+    await node.ssrLoadModule("/src/stores/session.ts");
+
   // Disposable identity: generated here, never written anywhere.
   const privateKey = ed25519.utils.randomPrivateKey();
-  const publicKeyHex = Buffer.from(ed25519.getPublicKey(privateKey)).toString(
-    "hex",
-  );
+  const publicKeyHex = Buffer.from(ed25519.getPublicKey(privateKey))
+    .toString("hex")
+    .toUpperCase();
   const networkPrefix = 753;
   const accountId = AccountAddress.fromAccount({
     publicKey: Buffer.from(publicKeyHex, "hex"),
@@ -1522,10 +1536,16 @@ const startWallet = async ({
     logLevel: "warn",
     clearScreen: false,
   });
+  let browser;
+  registerCleanup(async () => {
+    privateKey.fill(0);
+    reviewWorkers.dispose();
+    await Promise.all([browser?.close(), renderer.close(), node.close()]);
+  });
   await renderer.listen();
   const baseUrl = `http://127.0.0.1:${renderer.httpServer.address().port}/`;
 
-  const browser = await chromium.launch({
+  browser = await chromium.launch({
     headless: !headed,
     ...(process.env.SORA_CARS_BROWSER_EXECUTABLE
       ? { executablePath: process.env.SORA_CARS_BROWSER_EXECUTABLE }
@@ -1547,12 +1567,13 @@ const startWallet = async ({
       networkPrefix,
       features: ENDPOINT_FEATURES,
       account: { accountId, publicKeyHex },
+      sessionStorageKey: SESSION_STORAGE_KEY,
       session: {
-        schema: "iroha-demo-public-session",
-        version: 1,
+        schema: SESSION_STORAGE_SCHEMA,
         connection: {
           toriiUrl: relayOrigin,
           chainId: HARNESS_CHAIN_ID,
+          networkId,
           assetDefinitionId: "",
           networkPrefix,
         },
@@ -1582,17 +1603,72 @@ const startWallet = async ({
   page.setDefaultTimeout(STEP_TIMEOUT_MS);
   page.setDefaultNavigationTimeout(STEP_TIMEOUT_MS);
   const consoleErrors = [];
-  page.on("pageerror", (error) => consoleErrors.push(String(error)));
+  const consoleWarnings = [];
+  page.on("pageerror", (error) =>
+    consoleErrors.push(error.stack ?? String(error)),
+  );
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text());
+    if (message.type() === "warning") consoleWarnings.push(message.text());
   });
-  await page.goto(`${baseUrl}#/settings`, {
-    waitUntil: "domcontentloaded",
-    timeout: STEP_TIMEOUT_MS,
+  const failedRequests = [];
+  page.on("requestfailed", (request) => {
+    failedRequests.push({
+      url: request.url(),
+      error: request.failure()?.errorText,
+    });
   });
-  await page
-    .locator("[data-testid='header-irohaconnect-button']")
-    .waitFor({ state: "visible", timeout: STEP_TIMEOUT_MS });
+  page.on("response", (response) => {
+    if (response.status() >= 400) {
+      failedRequests.push({ url: response.url(), status: response.status() });
+    }
+  });
+  const startupTimeout = Math.min(STEP_TIMEOUT_MS, 120_000);
+  try {
+    await page.goto(`${baseUrl}#/settings`, {
+      waitUntil: "domcontentloaded",
+      timeout: startupTimeout,
+    });
+    await page.getByTestId("header-irohaconnect-button").waitFor({
+      state: "visible",
+      timeout: startupTimeout,
+    });
+  } finally {
+    const snapshot = await page.evaluate(() => ({
+      url: location.href,
+      title: document.title,
+      readyState: document.readyState,
+      mounted:
+        document.querySelector("#app")?.hasAttribute("data-v-app") ?? false,
+      shellVisible: !!document.querySelector(".app-shell")?.getClientRects()
+        .length,
+      connectButtonVisible: !!document
+        .querySelector("[data-testid='header-irohaconnect-button']")
+        ?.getClientRects().length,
+      bodyText: document.body?.innerText ?? "",
+      unavailableBridgeCalls: [
+        ...new Set(window.__soraCarsAcceptance?.state.unavailable),
+      ],
+    }));
+    await writeFile(
+      join(outputDirectory, "startup.json"),
+      JSON.stringify(
+        {
+          ...snapshot,
+          chromium: browser.version(),
+          consoleErrors,
+          consoleWarnings,
+          failedRequests,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    await page.screenshot({
+      path: join(outputDirectory, "startup.png"),
+      timeout: startupTimeout,
+    });
+  }
 
   return {
     accountId,
@@ -1648,13 +1724,6 @@ const startWallet = async ({
           }`,
         )
         .click(),
-    close: async () => {
-      privateKey.fill(0);
-      reviewWorkers.dispose();
-      await browser.close();
-      await renderer.close();
-      await node.close();
-    },
   };
 };
 
@@ -1769,6 +1838,7 @@ const main = async () => {
     },
   });
   let wallet = null;
+  let cleanupWallet;
   try {
     report.game.client = await game.call("init", {
       gameRoot,
@@ -1782,6 +1852,10 @@ const main = async () => {
       relayOrigin: relay.origin,
       networkId: manifest.networkId,
       headed: options.headed,
+      outputDirectory,
+      registerCleanup: (close) => {
+        cleanupWallet = close;
+      },
       // Kept across runs; never the wallet's own development cache.
       cacheDir: join(repoRoot, "output/e2e/sora-cars-connect/.vite-renderer"),
       record: (entry) => record({ source: "wallet", ...entry }),
@@ -2004,7 +2078,7 @@ const main = async () => {
     report.timeline = timeline;
     await game.call("shutdown").catch(() => {});
     game.stop();
-    await wallet?.close().catch(() => {});
+    await cleanupWallet?.().catch(() => {});
     await relay.close().catch(() => {});
     await writeFile(
       join(outputDirectory, "report.json"),
