@@ -1005,17 +1005,14 @@ const startGameClient = ({ nativeDir, onEvent }) => {
 
 const ENDPOINT_FEATURES = Object.freeze([
   "accountRegistration",
-  "accountOnboarding",
   "assetTransfers",
-  "faucetClaim",
   "kaigiMeetings",
   "governanceWrites",
   "stakingWrites",
   "subscriptionWrites",
-  "soraCloudHfSharedLease",
+  "soraCloudLeases",
   "vpnSessions",
   "irohaConnectSessions",
-  "zkProofJobs",
 ]);
 
 /**
@@ -1103,54 +1100,39 @@ export const buildRendererInitScript = (config) => `(() => {
       return uri;
     },
     // Harness seam: the loopback relay stands in for a write-authorized endpoint.
-    inspectEndpoint: async (input) => ({
-      schema: "iroha.wallet.endpoint-inspection.v1",
-      toriiUrl: input.toriiUrl,
-      expected: { chainId: input.chainId, networkPrefix: input.networkPrefix },
-      observed: {
-        chainId: input.chainId,
-        networkPrefix: input.networkPrefix,
-        networkId: config.networkId,
-        genesisHash: config.genesisHash,
-      },
-      identityStatus: "matched",
-      accessMode: "read-write",
-      checkedAtMs: now(),
-      evidence: ["account-capabilities", "genesis-block"].map((source) => ({
-        source,
-        identity: {
-          chainId: input.chainId,
-          networkPrefix: input.networkPrefix,
-          networkId: config.networkId,
+    inspectEndpoint: async (input) => {
+      const expected = config.session.connection;
+      if (input.toriiUrl !== expected.toriiUrl || input.networkId !== expected.networkId ||
+          input.networkPrefix !== expected.networkPrefix || input.chainId !== expected.chainId) {
+        throw new Error("Endpoint is outside the acceptance fixture.");
+      }
+      const identity = { chainId: expected.chainId, networkId: expected.networkId, networkPrefix: expected.networkPrefix };
+      return {
+        schema: "iroha.wallet.endpoint-inspection.v1",
+        toriiUrl: expected.toriiUrl,
+        expected: identity,
+        observed: { ...identity, genesisHash: config.genesisHash },
+        identityStatus: "matched",
+        accessMode: "read-write",
+        checkedAtMs: now(),
+        evidence: [{ source: "account-capabilities-v1", identity, observedAtMs: now() }],
+        diagnostic: {
+          code: "endpoint_identity_matched",
+          message: "Endpoint identity is injected by the SORA Cars acceptance harness.",
         },
-        observedAtMs: now(),
-      })),
-      networkIdentity: {
-        state: "matches-pin",
-        pinned: {
-          networkId: config.networkId,
-          networkPrefix: input.networkPrefix,
-          confirmedAtMs: now(),
-          confirmation: "first-use",
-        },
-        observedNetworkId: config.networkId,
-      },
-      diagnostic: {
-        code: "endpoint_identity_matched",
-        message: "Endpoint identity is injected by the SORA Cars acceptance harness.",
-      },
-      features: Object.fromEntries(
-        config.features.map((feature) => [
-          feature,
-          {
-            supported: feature === "irohaConnectSessions",
-            source: "openapi",
-            requiredOperations: [],
-            missingOperations: [],
-          },
-        ]),
-      ),
-    }),
+        features: Object.fromEntries(
+          config.features.map((feature) => [
+            feature,
+            {
+              supported: feature === "irohaConnectSessions",
+              source: feature === "irohaConnectSessions" ? "openapi" : "unavailable",
+              requiredOperations: feature === "irohaConnectSessions" ? ["POST /v1/connect/session"] : [],
+              missingOperations: [],
+            },
+          ]),
+        ),
+      };
+    },
     ping: async () => ({ status: "ok" }),
     isSecureVaultAvailable: async () => true,
     listAccountSecretFlags: async ({ accountIds }) =>
@@ -1629,6 +1611,9 @@ const startWallet = async ({
       waitUntil: "domcontentloaded",
       timeout: startupTimeout,
     });
+    await page
+      .getByTestId("settings-network-status")
+      .waitFor({ state: "visible", timeout: startupTimeout });
     await page.getByTestId("header-irohaconnect-button").waitFor({
       state: "visible",
       timeout: startupTimeout,
@@ -1669,6 +1654,12 @@ const startWallet = async ({
       timeout: startupTimeout,
     });
   }
+
+  assert.deepEqual(
+    consoleErrors,
+    [],
+    "Renderer error during startup; see startup.json",
+  );
 
   return {
     accountId,
