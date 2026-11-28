@@ -68,7 +68,7 @@ selector, authentication, and response-bound contracts.
 - **Wallet / Send / Receive** — authenticated balances and history,
   transparent asset transfers, signed alias resolution, and the explorer's
   canonical account QR contract.
-- **IrohaConnect** — pair from a wallet-role link or QR. Both approval surfaces show the SDK-decoded transaction before signing its payload hash. Raw-message requests use the account’s registered off-chain signing key and approved domain.
+- **IrohaConnect** — pair from a wallet-role link or QR. The wallet shows the SDK review before approval and checks it again before signing the payload hash. Signing requires the SDK to recognize and decode every instruction. A single game settlement the SDK reviews as `game_settlement` may use the larger execution-request frame; the SORA Cars game's current settlement layout is refused before consent. Raw-message requests use the account’s registered off-chain signing key and approved domain.
 - **Staking** — exact Nexus lifecycle v1 and public-lane validator, stake,
   reward, bond, finalize, claim, and registration contracts. New unbond
   scheduling stays disabled until Torii publishes a wallet-safe public policy

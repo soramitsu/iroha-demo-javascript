@@ -362,6 +362,21 @@ export const isIrohaConnectConfirmation = (
   );
 };
 
+/**
+ * Signing requires the SDK to have recognized and decoded every instruction;
+ * a batch with any instruction it cannot review is refused before consent.
+ */
+const requireEveryInstructionReviewed = (review: ConnectTransactionReview) => {
+  const unsupported = review.instructions.find(
+    (item) => item.kind === "unknown" || item.kind === "undecoded",
+  );
+  if (unsupported) {
+    throw new Error(
+      `the SDK cannot review instruction ${unsupported.index} (${unsupported.title}) for signing.`,
+    );
+  }
+};
+
 export type ConnectTransactionReviewResult = {
   review: ConnectTransactionReview;
   payloadHash: Uint8Array;
@@ -1093,6 +1108,7 @@ export class IrohaConnectBoundary {
             "the review is not bound to this session's account, network and payload.",
           );
         }
+        requireEveryInstructionReviewed(reviewed.review);
         if (
           executionRequest &&
           !isExecutionRequestTransactionReview(reviewed.review)
@@ -1313,6 +1329,7 @@ export class IrohaConnectBoundary {
             "The transaction review changed after it was approved.",
           );
         }
+        requireEveryInstructionReviewed(reviewed.review);
         signature = copySignature(
           await this.#dependencies.sign(
             verifiedContext,

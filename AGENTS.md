@@ -33,8 +33,12 @@ active development.
   main-process worker thread, never on the renderer or preload thread. The
   worker receives a copy of the payload bytes plus the session's account and
   NetworkId only; no key, token or session secret. Preload re-derives the
-  payload hash with the SDK's `transactionPayloadSigningHash` and refuses any
-  review not bound to that hash, account, network and length.
+  payload hash from its own bytes (the SDK's `transactionPayloadSigningHash`,
+  or `gameSettlementTransactionPayloadHashHexV1` for a review of exactly one
+  `game_settlement`) and refuses any review not bound to that hash, account,
+  network and length. Signing requires the SDK to recognize and decode every
+  instruction: a review with an `unknown` or `undecoded` instruction is refused
+  before consent.
 - A session holds one request slot. AEAD authentication, sequence checks and
   the slot reservation run synchronously in frame order; the slot stays in a
   `reviewing` (transaction) or `resolving_signing_key` (raw) phase until that
@@ -43,8 +47,8 @@ active development.
 - Each request needs its own modal plus the native dialog. At approval the
   boundary re-derives the full review from the exact bytes under the
   re-verified context and signs only if the review digest
-  (`connectTransactionReviewDigestHex`, shown in the native dialog), account,
-  network and payload hash are unchanged.
+  (`connectTransactionReviewDigestHex`, shown in the modal and the native
+  dialog), account, network and payload hash are unchanged.
 - Quote the unsigned transaction through `POST /v1/fees/quote`, bind the
   returned typed `fee_payment` intent, sign, submit, and require finalized
   block evidence.

@@ -35,9 +35,6 @@ vi.mock("@/services/iroha", async () => ({
     (await import("./helpers/accountAddressBridge")).accountAddressBridge
       .deriveAccountAddress,
   ),
-  approveIrohaConnectRequest: vi.fn(),
-  approveIrohaConnectSession: vi.fn(),
-  closeIrohaConnectSession: vi.fn(),
   copyTextToClipboard: vi.fn(),
   deriveAccountFromRecoveryPhrase: (input: unknown) =>
     deriveAccountFromRecoveryPhrase(input),
@@ -45,32 +42,9 @@ vi.mock("@/services/iroha", async () => ({
     .fn()
     .mockResolvedValue([{ id: "ed25519", label: "Ed25519", isDefault: true }]),
   inspectEndpoint: vi.fn(),
-  prepareIrohaConnectSession: vi.fn(),
-  processIrohaConnectFrame: vi.fn(),
-  rejectIrohaConnectRequest: vi.fn(),
-  resetIrohaConnectBoundary: vi.fn(),
-  setIrohaConnectContext: vi.fn(),
   storeAccountFromRecoveryPhrase: (input: unknown) =>
     storeAccountFromRecoveryPhrase(input),
 }));
-
-vi.mock("@/composables/useQrScanner", async () => {
-  const { ref } = await vi.importActual<typeof import("vue")>("vue");
-  return {
-    useQrScanner: () => ({
-      scanning: ref(false),
-      screenScanning: ref(false),
-      message: ref(""),
-      videoRef: ref(null),
-      fileInputRef: ref(null),
-      start: vi.fn(),
-      stop: vi.fn(),
-      openFilePicker: vi.fn(),
-      decodeScreen: vi.fn(),
-      decodeFile: vi.fn(),
-    }),
-  };
-});
 
 const findButton = (wrapper: ReturnType<typeof mount>, label: string) => {
   const button = wrapper
@@ -399,6 +373,27 @@ describe("AccountSetupView first-release local wallet flow", () => {
     expect(session.activeAccount?.accountId).toBe(ACCOUNT_ID);
     expect(session.hasAccount).toBe(true);
     expect(routerPush).toHaveBeenCalledWith("/wallet");
+    wrapper.unmount();
+  });
+
+  it("opens the shared Connect scanner from the saved wallets view", async () => {
+    const { session, pinia } = mountWithTaira();
+    session.addAccount({
+      displayName: "Existing wallet",
+      domain: "default",
+      publicKeyHex: SECOND_PUBLIC_KEY_HEX,
+      signingAlgorithm: "ed25519",
+      hasStoredSecret: true,
+      localOnly: true,
+    });
+    const wrapper = mount(AccountSetupView, { global: { plugins: [pinia] } });
+    const openScanner = vi.fn();
+    window.addEventListener("iroha-connect:open-scanner", openScanner, {
+      once: true,
+    });
+
+    await wrapper.get('[data-testid="account-connect-scan"]').trigger("click");
+    expect(openScanner).toHaveBeenCalledOnce();
     wrapper.unmount();
   });
 

@@ -174,6 +174,11 @@ export const connectTransactionReviewRows = (
     monospace: true,
   },
   {
+    label: "Review digest",
+    value: connectTransactionReviewDigestHex(review),
+    monospace: true,
+  },
+  {
     label: "Payload",
     value: `${review.payloadByteLength} bytes · TTL ${review.ttlMs ?? "none"} ms`,
   },
@@ -203,14 +208,12 @@ export const connectTransactionReviewRows = (
 ];
 
 /**
- * Plain-text lines for the native approval dialog: every review row, then the
- * review digest the wallet re-checks before signing.
+ * Plain-text lines for the native approval dialog: the same rows the renderer
+ * shows, including the review digest the wallet re-checks before signing.
  */
 export const formatConnectTransactionReviewLines = (
   review: ConnectTransactionReview,
-): string[] => [
-  ...connectTransactionReviewRows(review).map(
+): string[] =>
+  connectTransactionReviewRows(review).map(
     (row) => `${row.label}: ${row.value}`,
-  ),
-  `Review digest: ${connectTransactionReviewDigestHex(review)}`,
-];
+  );

@@ -402,37 +402,74 @@ describe("IrohaConnect transaction requests", () => {
     expect(sign).not.toHaveBeenCalled();
   });
 
-  it("refuses to sign when the payload hash changes between review and approval", async () => {
-    const { boundary, reviewTransaction, sign } = createHarness();
-    const session = await activateSession(boundary);
-    sign.mockClear();
-    const processed = await sendPayload(
-      boundary,
-      session,
-      txPayload(Buffer.from("payload")),
-    );
-    if (processed.kind !== "request") throw new Error("Expected a request.");
-    const original = reviewTransaction.getMockImplementation()!;
-    reviewTransaction.mockImplementationOnce((context, bytes) => {
-      const result = original(context, bytes);
-      return {
-        ...result,
-        payloadHash: Uint8Array.from({ length: 32 }, () => 1),
-      };
-    });
+  it.each(["unknown", "undecoded"] as const)(
+    "refuses a batch containing an instruction the SDK marks %s",
+    async (kind) => {
+      const { boundary, authorize, reviewTransaction, sign } = createHarness();
+      const session = await activateSession(boundary);
+      authorize.mockClear();
+      sign.mockClear();
+      const original = reviewTransaction.getMockImplementation()!;
+      reviewTransaction.mockImplementationOnce((context, bytes) => {
+        const result = original(context, bytes);
+        result.review.instructions.push({
+          index: 2,
+          kind,
+          title: "SettleGameSessionV1",
+          fields: [],
+          json: null,
+        });
+        return result;
+      });
+      const result = await sendPayload(
+        boundary,
+        session,
+        txPayload(Buffer.from("batch")),
+      );
+      if (result.kind !== "response") throw new Error("Expected a refusal.");
+      expect(decryptResponse(session, result.frameBase64)).toMatchObject({
+        type: "sign_result_err",
+        code: "INVALID_TRANSACTION",
+      });
+      expect(result.error).toContain("SettleGameSessionV1");
+      expect(authorize).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+    },
+  );
 
-    const approved = await boundary.approveRequest({
-      sessionToken: session.sessionToken,
-      requestToken: processed.requestToken,
-    });
+  it.each(["payload hash", "fee payer"] as const)(
+    "refuses to sign when the %s changes after review",
+    async (change) => {
+      const { boundary, reviewTransaction, sign } = createHarness();
+      const session = await activateSession(boundary);
+      sign.mockClear();
+      const processed = await sendPayload(
+        boundary,
+        session,
+        txPayload(Buffer.from("payload")),
+      );
+      if (processed.kind !== "request") throw new Error("Expected a request.");
+      const original = reviewTransaction.getMockImplementation()!;
+      reviewTransaction.mockImplementationOnce((context, bytes) => {
+        const result = original(context, bytes);
+        if (change === "fee payer") result.review.feePayment.payer = "sponsor";
+        else result.payloadHash = new Uint8Array(32).fill(1);
+        return result;
+      });
 
-    expect(approved.signed).toBe(false);
-    expect(sign).not.toHaveBeenCalled();
-    expect(decryptResponse(session, approved.frameBase64)).toMatchObject({
-      type: "sign_result_err",
-      code: "SIGNING_FAILED",
-    });
-  });
+      const approved = await boundary.approveRequest({
+        sessionToken: session.sessionToken,
+        requestToken: processed.requestToken,
+      });
+
+      expect(approved.signed).toBe(false);
+      expect(sign).not.toHaveBeenCalled();
+      expect(decryptResponse(session, approved.frameBase64)).toMatchObject({
+        type: "sign_result_err",
+        code: "SIGNING_FAILED",
+      });
+    },
+  );
 });
 
 describe("IrohaConnect preload-owned approval boundary", () => {
