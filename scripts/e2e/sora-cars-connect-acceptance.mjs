@@ -67,6 +67,10 @@ import {
   buildIrohaSdkAliases,
   resolveCurrentIrohaSdkRoot,
 } from "../iroha-sdk-current.mjs";
+import {
+  buildIrohaConnectWidgetAliases,
+  resolveCurrentIrohaConnectWidgetRoot,
+} from "../iroha-connect-widget-current.mjs";
 import { createHarnessConnectReviewWorker } from "./connect-review-worker.mjs";
 
 const HARNESS_FILE = fileURLToPath(import.meta.url);
@@ -1252,6 +1256,9 @@ const startWallet = async ({
   const { default: vue } = await import("@vitejs/plugin-vue");
   const { chromium } = await import("playwright");
   const { ed25519 } = await import("@noble/curves/ed25519");
+  const widgetRoot = resolveCurrentIrohaConnectWidgetRoot({
+    projectRoot: repoRoot,
+  });
   const sharedAliases = [
     { find: /^@\//u, replacement: `${rendererRoot}/` },
     {
@@ -1262,6 +1269,9 @@ const startWallet = async ({
       ),
     },
     ...buildIrohaSdkAliases(sdkRoot),
+    // The shared SORA Nexus sakura layer, from the sibling checkout as the
+    // production renderer build resolves it.
+    ...buildIrohaConnectWidgetAliases(widgetRoot),
   ];
   const dedupe = ["@noble/curves", "@noble/hashes"];
 
@@ -1507,7 +1517,7 @@ const startWallet = async ({
       strictPort: false,
       hmr: false,
       watch: { ignored: ["**/*"] },
-      fs: { allow: [repoRoot, sdkRoot] },
+      fs: { allow: [repoRoot, sdkRoot, widgetRoot] },
     },
     logLevel: "warn",
     clearScreen: false,
