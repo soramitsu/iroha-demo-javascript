@@ -4,6 +4,31 @@
 
 All runs were local, on the fixture network `hash:97104D6D…B595#D2D3`. No release endpoint, funded account or ledger submission was involved, and the packaged app still write-authorizes only the TAIRA and Minamoto release origins.
 
+## Combined tip with the takeover, November 27
+
+**Since the takeover, the wallet reviews a settlement only through the sibling SDK. With the I4 SDK it refuses the fork capture before consent.** The takeover (`623a728`, in shared master `8e401f8`) loads only the real sibling `../iroha` SDK, whose native addon must be built at that exact commit. So `387dcd29`, `IROHA_JS_SDK_ROOT` and the game SDK lineage can no longer reach any wallet build, and the sections after this one are historical.
+
+| Component | Revision | Notes |
+| --- | --- | --- |
+| Wallet | `d9fd19196e257f42146624823223efb6fd88c0f1` on `claude/settlement-takeover-integration-20261127` (signed, local) | `a789b7f` merges `39489b2` into `8e401f8` by behavior; `b0d09ae` ports the gate and harness to the SDK review; `d9fd191` re-derives a settlement's payload hash with the SDK's JavaScript hash. |
+| SDK | `9117b4de65ef1af03ef13138ec8dca4cc861f853` (I4 layer 1, signed) on the Iroha I3c landing tip `5ca71d9740c8` | A JavaScript typed review of the frozen V1 `SettleGameSessionV1`, which `reviewTransactionPayload` uses up to 4 MiB. No native change: the base already builds with stock Rust 1.99.1 and records `macos_build`. Reviewed by Codex Astra 6.2 (ultra), fixed by Fable 5.2 (xhigh), and re-reviewed by Claude Opus 5.5 because Codex had reached its usage limit. |
+| Game | `04e0ff72` / `be031bc6`, SDK `7667e62b` | Unchanged; it still builds fork-layout settlements. |
+| Node | none | The fork validators cannot accept base transactions, and no base node has the game protocol the user chose. |
+
+The user decided the protocol on November 27: a V2 family of all 14 game operations (`iroha.game.session.<verb>.v2`), ordinary nine-field admission with no `admission_intent` successor, and a new certified Stock Race adapter in `iroha_core_privacy::execution_proofs` with its tariff fail-closed. The proposal and both independent reviews live with the Iroha I4 export.
+
+| Check on the combined tip | Result |
+| --- | --- |
+| Wallet typecheck (renderer and Electron), lint, SDK gate | Passed against the I4 SDK |
+| Off-thread review spec | 32 of 32 passed |
+| Connect and settlement specs without a native addon | 79 passed; 7 files fail only because the addon is absent, including the boundary, header and corridor specs |
+| SDK settlement and race-outcome tests | 33 of 33 passed |
+| Native addon at the SDK commit, then the unit suite, production build and fixture gate | Not run yet. Queued as a host heavy stage behind 65 GiB of free disk. |
+| Eight acceptance cases, packaged build | Not run |
+| Submission within the signed deadline with a ledger receipt | Not possible: it needs the V2 node port, the game moved to V2 and a calibrated tariff |
+
+Fixture seams: the committed fixture is a ten-field fork transaction with the retired `admission_intent`, so the I4 SDK refuses it before consent; the gate and harness are expected to report that refusal. The harness's fixture-endpoint and native-dialog seams are unchanged.
+
 ## Builds
 
 | Component | Revision | Notes |
