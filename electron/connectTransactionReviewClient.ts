@@ -1,5 +1,9 @@
 import { Buffer } from "node:buffer";
-import { browserTransactionPayloadHashHex } from "@iroha/iroha-js/transaction-codec";
+import {
+  gameSettlementTransactionPayloadHashHexV1,
+  transactionPayloadSigningHash,
+} from "@iroha/iroha-js";
+import type { ConnectTransactionReview } from "../src/types/connectTransactionReview";
 import {
   IROHA_CONNECT_REVIEW_TRANSACTION_CHANNEL,
   parseConnectTransactionReviewOutcome,
@@ -19,20 +23,25 @@ export type ConnectTransactionReviewInvoke = (
 ) => Promise<unknown>;
 
 /**
- * The SDK's `HashOf<TransactionPayload>` (BLAKE2b-256 with the Iroha marker
- * bit) over the exact bytes. Its JavaScript codec admits the single
- * execution-proof instruction corridor above the native 1 MiB payload bound.
+ * The SDK's `HashOf<TransactionPayload>` over the exact bytes. A settlement
+ * uses the SDK's JavaScript hash, which admits payloads above the native 1 MiB
+ * decoder bound and refuses anything but a single settlement; every other
+ * payload uses the native hash, which decodes it canonically first. A review
+ * labelled with the wrong kind therefore fails here instead of being signed.
  */
 const sdkPayloadSigningHash = (
   payloadBytes: Uint8Array,
-  networkPrefix: number,
+  review: ConnectTransactionReview,
 ): Uint8Array =>
-  Uint8Array.from(
-    Buffer.from(
-      browserTransactionPayloadHashHex(payloadBytes, networkPrefix),
-      "hex",
-    ),
-  );
+  review.instructions.length === 1 &&
+  review.instructions[0]!.kind === "game_settlement"
+    ? Uint8Array.from(
+        Buffer.from(
+          gameSettlementTransactionPayloadHashHexV1(payloadBytes),
+          "hex",
+        ),
+      )
+    : Uint8Array.from(transactionPayloadSigningHash(payloadBytes));
 
 /**
  * The boundary's `reviewTransaction` for preload: the review runs in the main
@@ -46,7 +55,7 @@ export const createOffThreadConnectTransactionReviewer =
     invoke: ConnectTransactionReviewInvoke,
     payloadSigningHash: (
       payloadBytes: Uint8Array,
-      networkPrefix: number,
+      review: ConnectTransactionReview,
     ) => Uint8Array = sdkPayloadSigningHash,
   ) =>
   async (
@@ -69,7 +78,7 @@ export const createOffThreadConnectTransactionReviewer =
     }
     let payloadHash: Uint8Array;
     try {
-      payloadHash = payloadSigningHash(bytes, context.networkPrefix);
+      payloadHash = payloadSigningHash(bytes, outcome.review);
     } finally {
       bytes.fill(0);
     }
