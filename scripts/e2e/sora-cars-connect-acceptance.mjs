@@ -941,10 +941,13 @@ const runGameClient = async () => {
 const startGameClient = ({ nativeDir, onEvent }) => {
   const child = fork(HARNESS_FILE, ["--game-client"], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      ...(nativeDir ? { IROHA_JS_NATIVE_DIR: nativeDir } : {}),
-    },
+    // The game SDK loads only its own binding, never the wallet's.
+    env: Object.fromEntries([
+      ...Object.entries(process.env).filter(
+        ([name]) => name !== "IROHA_JS_NATIVE_DIR",
+      ),
+      ...(nativeDir ? [["IROHA_JS_NATIVE_DIR", nativeDir]] : []),
+    ]),
     serialization: "advanced",
   });
   const pending = new Map();
@@ -1658,6 +1661,12 @@ const waitFor = async (probe, label, timeoutMs = STEP_TIMEOUT_MS) => {
 };
 
 const main = async () => {
+  // Wallet side: the wallet's own verified native pair (dist/native, built at
+  // the sibling SDK's exact commit and checked by postinstall), as
+  // vitest.config.ts selects it; the sibling checkout keeps no native
+  // artifacts. The SDK loader verifies the pair again before use. The game
+  // client child never inherits this directory (see startGameClient).
+  process.env.IROHA_JS_NATIVE_DIR ??= join(repoRoot, "dist/native");
   const options = parseAcceptanceArguments(process.argv.slice(2));
   const gameRoot = process.env.SORA_CARS_GAME_ROOT;
   assert.ok(

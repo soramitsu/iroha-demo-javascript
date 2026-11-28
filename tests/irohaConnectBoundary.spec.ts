@@ -11,6 +11,7 @@ import {
 import {
   IrohaConnectBoundary,
   requireSameIrohaConnectWalletContext,
+  type ConnectTransactionReviewResult,
   type IrohaConnectBoundaryDependencies,
   type IrohaConnectWalletContext,
 } from "../electron/irohaConnectBoundary";
@@ -129,7 +130,10 @@ const createHarness = (input?: {
     },
   );
   const reviewTransaction = vi.fn(
-    (context: IrohaConnectWalletContext, payloadBytes: Uint8Array) => {
+    (
+      context: IrohaConnectWalletContext,
+      payloadBytes: Uint8Array,
+    ): ConnectTransactionReviewResult => {
       if (Buffer.from(payloadBytes).toString("utf8") === "not a payload") {
         throw new Error(
           "payload authority does not match the requested signer",

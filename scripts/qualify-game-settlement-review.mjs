@@ -33,6 +33,11 @@ import {
 import { createHarnessConnectReviewWorker } from "./e2e/connect-review-worker.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+// The SDK's native loader resolves IROHA_JS_NATIVE_DIR when it is first used.
+// Select the wallet's own verified pair (dist/native, built at the sibling
+// SDK's exact commit and checked by postinstall), as vitest.config.ts does;
+// the sibling checkout keeps no native artifacts. Review workers inherit it.
+process.env.IROHA_JS_NATIVE_DIR ??= resolve(root, "dist/native");
 const HARNESS_REVIEW_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;

@@ -110,6 +110,8 @@ export const WALLET_UX_TRANSLATION_KEYS = [
   "These words do not match. Check your written backup and try again.",
   "Transfers and network activity",
   "Word {number}",
+  "Reviewing request...",
+  "The wallet is checking this request before it asks for your approval.",
 ] as const;
 
 type WalletUxKey = (typeof WALLET_UX_TRANSLATION_KEYS)[number];
@@ -259,6 +261,9 @@ const MODERN_TRANSLATIONS = {
       "الكلمات غير متطابقة. تحقق من النسخة المكتوبة وحاول مجددًا.",
     "Transfers and network activity": "التحويلات ونشاط الشبكة",
     "Word {number}": "الكلمة {number}",
+    "Reviewing request...": "جارٍ مراجعة الطلب…",
+    "The wallet is checking this request before it asks for your approval.":
+      "تتحقق المحفظة من هذا الطلب قبل أن تطلب موافقتك.",
   },
   "az-AZ": {
     Activity: "Tarixçə",
@@ -403,6 +408,9 @@ const MODERN_TRANSLATIONS = {
       "Sözlər uyğun gəlmir. Yazılı nüsxəni yoxlayın və yenidən cəhd edin.",
     "Transfers and network activity": "Köçürmələr və şəbəkə fəaliyyəti",
     "Word {number}": "{number}-ci söz",
+    "Reviewing request...": "Sorğu yoxlanılır…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Pulqabı təsdiqinizi istəməzdən əvvəl bu sorğunu yoxlayır.",
   },
   "ca-ES": {
     Activity: "Activitat",
@@ -548,6 +556,9 @@ const MODERN_TRANSLATIONS = {
       "Les paraules no coincideixen. Comprova la còpia escrita i torna-ho a provar.",
     "Transfers and network activity": "Transferències i activitat de la xarxa",
     "Word {number}": "Paraula {number}",
+    "Reviewing request...": "S’està revisant la sol·licitud…",
+    "The wallet is checking this request before it asks for your approval.":
+      "La cartera està comprovant aquesta sol·licitud abans de demanar-te l’aprovació.",
   },
   "cs-CZ": {
     Activity: "Historie",
@@ -692,6 +703,9 @@ const MODERN_TRANSLATIONS = {
       "Slova se neshodují. Zkontrolujte zapsanou zálohu a zkuste to znovu.",
     "Transfers and network activity": "Převody a aktivita sítě",
     "Word {number}": "Slovo {number}",
+    "Reviewing request...": "Kontrola požadavku…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Peněženka tento požadavek kontroluje, než vás požádá o schválení.",
   },
   "de-DE": {
     Activity: "Verlauf",
@@ -836,6 +850,9 @@ const MODERN_TRANSLATIONS = {
       "Die Wörter stimmen nicht überein. Prüfe dein schriftliches Backup und versuche es erneut.",
     "Transfers and network activity": "Überweisungen und Netzwerkaktivität",
     "Word {number}": "Wort {number}",
+    "Reviewing request...": "Anfrage wird geprüft…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Das Wallet prüft diese Anfrage, bevor es dich um deine Zustimmung bittet.",
   },
   "es-ES": {
     Activity: "Actividad",
@@ -980,6 +997,9 @@ const MODERN_TRANSLATIONS = {
       "Las palabras no coinciden. Comprueba tu copia escrita e inténtalo de nuevo.",
     "Transfers and network activity": "Transferencias y actividad de red",
     "Word {number}": "Palabra {number}",
+    "Reviewing request...": "Revisando la solicitud…",
+    "The wallet is checking this request before it asks for your approval.":
+      "La cartera está comprobando esta solicitud antes de pedirte tu aprobación.",
   },
   "fa-IR": {
     Activity: "تاریخچه",
@@ -1123,6 +1143,9 @@ const MODERN_TRANSLATIONS = {
       "واژه‌ها مطابقت ندارند. نسخهٔ نوشته‌شده را بررسی و دوباره تلاش کنید.",
     "Transfers and network activity": "انتقال‌ها و فعالیت شبکه",
     "Word {number}": "واژهٔ {number}",
+    "Reviewing request...": "در حال بررسی درخواست…",
+    "The wallet is checking this request before it asks for your approval.":
+      "کیف پول پیش از درخواست تأیید شما، این درخواست را بررسی می‌کند.",
   },
   "fi-FI": {
     Activity: "Historia",
@@ -1267,6 +1290,9 @@ const MODERN_TRANSLATIONS = {
       "Sanat eivät täsmää. Tarkista kirjoitettu varmuuskopio ja yritä uudelleen.",
     "Transfers and network activity": "Siirrot ja verkon toiminta",
     "Word {number}": "Sana {number}",
+    "Reviewing request...": "Tarkistetaan pyyntöä…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Lompakko tarkistaa tämän pyynnön ennen kuin se pyytää hyväksyntääsi.",
   },
   "fr-FR": {
     Activity: "Historique",
@@ -1412,6 +1438,9 @@ const MODERN_TRANSLATIONS = {
       "Ces mots ne correspondent pas. Vérifiez votre sauvegarde écrite et réessayez.",
     "Transfers and network activity": "Transferts et activité du réseau",
     "Word {number}": "Mot {number}",
+    "Reviewing request...": "Vérification de la demande…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Le portefeuille vérifie cette demande avant de vous demander votre approbation.",
   },
   "he-IL": {
     Activity: "היסטוריה",
@@ -1554,6 +1583,9 @@ const MODERN_TRANSLATIONS = {
       "המילים אינן תואמות. יש לבדוק את הגיבוי הכתוב ולנסות שוב.",
     "Transfers and network activity": "העברות ופעילות רשת",
     "Word {number}": "מילה {number}",
+    "Reviewing request...": "הבקשה נבדקת…",
+    "The wallet is checking this request before it asks for your approval.":
+      "הארנק בודק את הבקשה הזו לפני שיבקש את אישורך.",
   },
   "hi-IN": {
     Activity: "इतिहास",
@@ -1697,6 +1729,9 @@ const MODERN_TRANSLATIONS = {
       "शब्द मेल नहीं खाते। लिखित बैकअप जाँचें और फिर कोशिश करें।",
     "Transfers and network activity": "हस्तांतरण और नेटवर्क गतिविधि",
     "Word {number}": "शब्द {number}",
+    "Reviewing request...": "अनुरोध की समीक्षा हो रही है…",
+    "The wallet is checking this request before it asks for your approval.":
+      "आपकी स्वीकृति माँगने से पहले वॉलेट इस अनुरोध की जाँच कर रहा है।",
   },
   "hu-HU": {
     Activity: "Előzmények",
@@ -1842,6 +1877,9 @@ const MODERN_TRANSLATIONS = {
       "A szavak nem egyeznek. Ellenőrizd a leírt mentést, és próbáld újra.",
     "Transfers and network activity": "Átutalások és hálózati tevékenység",
     "Word {number}": "{number}. szó",
+    "Reviewing request...": "Kérés ellenőrzése…",
+    "The wallet is checking this request before it asks for your approval.":
+      "A tárca ellenőrzi ezt a kérést, mielőtt a jóváhagyásodat kéri.",
   },
   "id-ID": {
     Activity: "Riwayat",
@@ -1985,6 +2023,9 @@ const MODERN_TRANSLATIONS = {
       "Kata-kata tidak cocok. Periksa cadangan tertulis dan coba lagi.",
     "Transfers and network activity": "Transfer dan aktivitas jaringan",
     "Word {number}": "Kata ke-{number}",
+    "Reviewing request...": "Meninjau permintaan…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Dompet sedang memeriksa permintaan ini sebelum meminta persetujuan Anda.",
   },
   "it-IT": {
     Activity: "Attività",
@@ -2132,6 +2173,9 @@ const MODERN_TRANSLATIONS = {
       "Le parole non corrispondono. Controlla il backup scritto e riprova.",
     "Transfers and network activity": "Trasferimenti e attività di rete",
     "Word {number}": "Parola {number}",
+    "Reviewing request...": "Verifica della richiesta…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Il portafoglio sta controllando questa richiesta prima di chiederti l’approvazione.",
   },
   "ja-JP": {
     Activity: "履歴",
@@ -2277,6 +2321,9 @@ const MODERN_TRANSLATIONS = {
       "単語が一致しません。書き留めたバックアップを確認して、もう一度お試しください。",
     "Transfers and network activity": "送金とネットワークの履歴",
     "Word {number}": "{number}番目の単語",
+    "Reviewing request...": "リクエストを確認しています…",
+    "The wallet is checking this request before it asks for your approval.":
+      "承認を求める前に、ウォレットがこのリクエストを確認しています。",
   },
   "ko-KR": {
     Activity: "거래 내역",
@@ -2419,6 +2466,9 @@ const MODERN_TRANSLATIONS = {
       "단어가 일치하지 않습니다. 기록한 백업을 확인하고 다시 시도하세요.",
     "Transfers and network activity": "송금 및 네트워크 활동",
     "Word {number}": "{number}번째 단어",
+    "Reviewing request...": "요청 검토 중…",
+    "The wallet is checking this request before it asks for your approval.":
+      "승인을 요청하기 전에 지갑이 이 요청을 확인하고 있습니다.",
   },
   "ms-MY": {
     Activity: "Sejarah",
@@ -2562,6 +2612,9 @@ const MODERN_TRANSLATIONS = {
       "Perkataan tidak sepadan. Semak sandaran bertulis dan cuba lagi.",
     "Transfers and network activity": "Pindahan dan aktiviti rangkaian",
     "Word {number}": "Perkataan ke-{number}",
+    "Reviewing request...": "Menyemak permintaan…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Dompet sedang menyemak permintaan ini sebelum meminta kelulusan anda.",
   },
   "nb-NO": {
     Activity: "Historikk",
@@ -2707,6 +2760,9 @@ const MODERN_TRANSLATIONS = {
       "Ordene stemmer ikke. Kontroller den nedskrevne sikkerhetskopien og prøv igjen.",
     "Transfers and network activity": "Overføringer og nettverksaktivitet",
     "Word {number}": "Ord {number}",
+    "Reviewing request...": "Kontrollerer forespørselen…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Lommeboken kontrollerer denne forespørselen før den ber om godkjenningen din.",
   },
   "nl-NL": {
     Activity: "Geschiedenis",
@@ -2850,6 +2906,9 @@ const MODERN_TRANSLATIONS = {
       "Deze woorden komen niet overeen. Controleer je opgeschreven back-up en probeer het opnieuw.",
     "Transfers and network activity": "Overboekingen en netwerkactiviteit",
     "Word {number}": "Woord {number}",
+    "Reviewing request...": "Verzoek wordt gecontroleerd…",
+    "The wallet is checking this request before it asks for your approval.":
+      "De wallet controleert dit verzoek voordat je om goedkeuring wordt gevraagd.",
   },
   "pl-PL": {
     Activity: "Historia",
@@ -2993,6 +3052,9 @@ const MODERN_TRANSLATIONS = {
       "Słowa nie pasują. Sprawdź zapisaną kopię i spróbuj ponownie.",
     "Transfers and network activity": "Przelewy i aktywność sieci",
     "Word {number}": "Słowo {number}",
+    "Reviewing request...": "Sprawdzanie żądania…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Portfel sprawdza to żądanie, zanim poprosi o Twoją zgodę.",
   },
   "pt-PT": {
     Activity: "Atividade",
@@ -3136,6 +3198,9 @@ const MODERN_TRANSLATIONS = {
       "As palavras não coincidem. Verifique a cópia escrita e tente novamente.",
     "Transfers and network activity": "Transferências e atividade da rede",
     "Word {number}": "Palavra {number}",
+    "Reviewing request...": "A rever o pedido…",
+    "The wallet is checking this request before it asks for your approval.":
+      "A carteira está a verificar este pedido antes de pedir a sua aprovação.",
   },
   "ru-RU": {
     Activity: "История",
@@ -3279,6 +3344,9 @@ const MODERN_TRANSLATIONS = {
       "Слова не совпадают. Проверьте записанную копию и попробуйте снова.",
     "Transfers and network activity": "Переводы и активность сети",
     "Word {number}": "Слово {number}",
+    "Reviewing request...": "Проверка запроса…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Кошелёк проверяет этот запрос, прежде чем запросить ваше подтверждение.",
   },
   "sl-SI": {
     Activity: "Zgodovina",
@@ -3423,6 +3491,9 @@ const MODERN_TRANSLATIONS = {
       "Besede se ne ujemajo. Preverite zapisano kopijo in poskusite znova.",
     "Transfers and network activity": "Prenosi in dejavnost omrežja",
     "Word {number}": "Beseda {number}",
+    "Reviewing request...": "Preverjanje zahteve…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Denarnica preverja to zahtevo, preden vas prosi za odobritev.",
   },
   "sr-RS": {
     Activity: "Историја",
@@ -3566,6 +3637,9 @@ const MODERN_TRANSLATIONS = {
       "Речи се не подударају. Проверите записану копију и покушајте поново.",
     "Transfers and network activity": "Преноси и активност мреже",
     "Word {number}": "Реч {number}",
+    "Reviewing request...": "Провера захтева…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Новчаник проверава овај захтев пре него што затражи ваше одобрење.",
   },
   "tr-TR": {
     Activity: "Geçmiş",
@@ -3709,6 +3783,9 @@ const MODERN_TRANSLATIONS = {
       "Kelimeler eşleşmiyor. Yazılı yedeğinizi kontrol edip tekrar deneyin.",
     "Transfers and network activity": "Transferler ve ağ etkinliği",
     "Word {number}": "{number}. kelime",
+    "Reviewing request...": "İstek inceleniyor…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Cüzdan, onayınızı istemeden önce bu isteği kontrol ediyor.",
   },
   "uk-UA": {
     Activity: "Історія",
@@ -3852,6 +3929,9 @@ const MODERN_TRANSLATIONS = {
       "Слова не збігаються. Перевірте записану копію та спробуйте ще раз.",
     "Transfers and network activity": "Перекази та активність мережі",
     "Word {number}": "Слово {number}",
+    "Reviewing request...": "Перевірка запиту…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Гаманець перевіряє цей запит, перш ніж попросити ваше підтвердження.",
   },
   "ur-PK": {
     Activity: "تاریخچہ",
@@ -3995,6 +4075,9 @@ const MODERN_TRANSLATIONS = {
       "الفاظ یکساں نہیں۔ تحریری بیک اپ جانچیں اور دوبارہ کوشش کریں۔",
     "Transfers and network activity": "منتقلیاں اور نیٹ ورک سرگرمی",
     "Word {number}": "لفظ {number}",
+    "Reviewing request...": "درخواست کا جائزہ لیا جا رہا ہے…",
+    "The wallet is checking this request before it asks for your approval.":
+      "آپ کی منظوری مانگنے سے پہلے والیٹ اس درخواست کی جانچ کر رہا ہے۔",
   },
   "vi-VN": {
     Activity: "Lịch sử giao dịch",
@@ -4138,6 +4221,9 @@ const MODERN_TRANSLATIONS = {
       "Các từ không khớp. Kiểm tra bản sao lưu đã ghi và thử lại.",
     "Transfers and network activity": "Chuyển tiền và hoạt động mạng",
     "Word {number}": "Từ thứ {number}",
+    "Reviewing request...": "Đang xem xét yêu cầu…",
+    "The wallet is checking this request before it asks for your approval.":
+      "Ví đang kiểm tra yêu cầu này trước khi xin bạn phê duyệt.",
   },
   "zh-CN": {
     Activity: "交易记录",
@@ -4279,6 +4365,9 @@ const MODERN_TRANSLATIONS = {
       "单词不匹配。请检查手写备份并重试。",
     "Transfers and network activity": "转账和网络活动",
     "Word {number}": "第{number}个单词",
+    "Reviewing request...": "正在核查请求…",
+    "The wallet is checking this request before it asks for your approval.":
+      "钱包会先核查此请求，再请求您的批准。",
   },
   "zh-TW": {
     Activity: "交易紀錄",
@@ -4420,6 +4509,9 @@ const MODERN_TRANSLATIONS = {
       "單詞不符。請檢查手寫備份並重試。",
     "Transfers and network activity": "轉帳及網路活動",
     "Word {number}": "第{number}個單詞",
+    "Reviewing request...": "正在核對請求…",
+    "The wallet is checking this request before it asks for your approval.":
+      "錢包會先核對此請求，再請求您的核准。",
   },
 } satisfies Record<ModernLocale, WalletUxTable>;
 
