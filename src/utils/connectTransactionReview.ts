@@ -9,6 +9,10 @@ import type { ConnectTransactionReview } from "../types/connectTransactionReview
  */
 export const CONNECT_TRANSACTION_REVIEW_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
+// Zod 4 compiles object schemas with `new Function` unless told not to. The
+// wallet's CSP forbids that, and review validation must not generate code.
+z.config({ jitless: true });
+
 const decimal = z.string().regex(/^(?:0|[1-9]\d{0,19})$/u);
 const field = z
   .object({

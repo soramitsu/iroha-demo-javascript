@@ -446,7 +446,7 @@ const canRegister = computed(() =>
   ),
 );
 
-const metadataSchema = z.record(z.any()).catch(() => ({}));
+const metadataSchema = z.record(z.string(), z.any()).catch(() => ({}));
 
 const buildConnectionFromForm = (includeAssetDraft = false) => {
   const nextAssetDefinitionId =

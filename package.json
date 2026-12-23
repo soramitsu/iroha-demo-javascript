@@ -59,9 +59,9 @@
     "buffer": "^6.0.3",
     "clsx": "^2.1.1",
     "pinia": "^2.1.7",
-    "vue": "^3.4.21",
+    "vue": "^3.5.42",
     "vue-router": "^4.3.2",
-    "zod": "^3.23.8"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.12.1",
@@ -69,12 +69,12 @@
     "@rushstack/eslint-patch": "^1.10.2",
     "@types/node": "^24.13.3",
     "@vitejs/plugin-vue": "^6.0.1",
-    "@vitest/coverage-v8": "^4.1.11",
+    "@vitest/coverage-v8": "^4.1.12",
     "@vue/eslint-config-prettier": "^9.0.0",
     "@vue/eslint-config-typescript": "^13.0.0",
     "@vue/test-utils": "^2.4.5",
     "@vue/tsconfig": "^0.5.1",
-    "electron": "^44.0.0",
+    "electron": "^44.9.1",
     "electron-builder": "^26.15.7",
     "electron-vite": "^4.0.1",
     "esbuild": "^0.27.0",
@@ -83,8 +83,8 @@
     "jsdom": "^24.0.0",
     "playwright": "^1.58.2",
     "typescript": "^5.4.5",
-    "vite": "^7.3.6",
-    "vitest": "^4.1.11",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12",
     "vue-tsc": "^2.0.21"
   },
   "engines": {
@@ -102,8 +102,8 @@
   "homepage": "https://github.com/soramitsu/iroha-demo-javascript#readme",
   "overrides": {
     "@babel/core@<=7.29.0": "7.29.7",
-    "brace-expansion@<1.1.18": "1.1.18",
-    "brace-expansion@>=2.0.0 <2.1.4": "2.1.4",
+    "brace-expansion@<1.1.21": "1.1.21",
+    "brace-expansion@>=2.0.0 <2.1.7": "2.1.7",
     "flatted@<3.4.2": "3.4.4",
     "form-data": "4.0.6",
     "js-yaml@>=4.0.0 <4.3.1": "4.3.2",
