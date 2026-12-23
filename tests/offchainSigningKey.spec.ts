@@ -38,6 +38,7 @@ const SIGNING_PUBLIC_KEY_HEX =
 const NETWORK_PREFIX = 369;
 const ACCOUNT_ID = AccountAddress.fromAccount({
   publicKey: ACCOUNT_PUBLIC_KEY,
+  algorithm: "ed25519",
 }).toI105(NETWORK_PREFIX);
 
 const multihash = (publicKeyHex: string) =>

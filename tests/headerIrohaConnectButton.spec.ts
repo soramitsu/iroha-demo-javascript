@@ -21,7 +21,6 @@ import {
   encodeControlConnectFrame,
   encodeServerEventConnectFrame,
   encryptConnectEnvelope,
-  generateConnectWalletKeyPair,
   hexToBytes,
   IROHA_CONNECT_MAX_FRAME_BYTES,
   type ConnectPermissions,
@@ -30,6 +29,7 @@ import {
   TEST_TAIRA_NETWORK_ID as TAIRA_NETWORK_ID,
   accountIdentityEvidence,
 } from "./helpers/networkIdentityFixture";
+import { generateConnectAppKeyPair } from "./helpers/irohaConnectSession";
 import { sha256 } from "@noble/hashes/sha256";
 import type { ConnectTransactionReview } from "@/types/connectTransactionReview";
 
@@ -147,23 +147,18 @@ const fakeTransactionReview = (
 const CONTRACT_CALL_SIGN_SCHEMA =
   "uranai.irohaconnect.contract-call-signature.v1";
 const RAW_DOMAIN = "example:signing:v1";
-const EXAMPLE_ACCOUNT_ID = AccountAddress.fromAccount({
-  publicKey: Uint8Array.from(
-    Buffer.from(
-      "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-      "hex",
-    ),
-  ),
-}).toI105(TAIRA_CHAIN_PRESET.connection.networkPrefix);
-const SECOND_ACCOUNT_ID = AccountAddress.fromAccount({
-  publicKey: Uint8Array.from(
-    Buffer.from(
-      "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-      "hex",
-    ),
-  ),
-}).toI105(TAIRA_CHAIN_PRESET.connection.networkPrefix);
-const CONNECT_APP_KEY_PAIR = generateConnectWalletKeyPair();
+const EXAMPLE_ACCOUNT_PUBLIC_KEY_HEX =
+  "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+const SECOND_ACCOUNT_PUBLIC_KEY_HEX =
+  "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+const accountIdOf = (publicKeyHex: string) =>
+  AccountAddress.fromAccount({
+    publicKey: Uint8Array.from(Buffer.from(publicKeyHex, "hex")),
+    algorithm: "ed25519",
+  }).toI105(TAIRA_CHAIN_PRESET.connection.networkPrefix);
+const EXAMPLE_ACCOUNT_ID = accountIdOf(EXAMPLE_ACCOUNT_PUBLIC_KEY_HEX);
+const SECOND_ACCOUNT_ID = accountIdOf(SECOND_ACCOUNT_PUBLIC_KEY_HEX);
+const CONNECT_APP_KEY_PAIR = generateConnectAppKeyPair();
 const CONNECT_NONCE = new Uint8Array(16).fill(0x42);
 const CONNECT_NETWORK_ID = NetworkId.parse(TAIRA_NETWORK_ID);
 const CONNECT_PREVIEW = createConnectSessionPreview({
@@ -374,6 +369,10 @@ describe("HeaderIrohaConnectButton", () => {
         return fakeTransactionReview(context, payloadBytes);
       },
       sign: bridgeSignature,
+      accountPublicKey: async (context) =>
+        context.accountId === SECOND_ACCOUNT_ID
+          ? SECOND_ACCOUNT_PUBLIC_KEY_HEX
+          : EXAMPLE_ACCOUNT_PUBLIC_KEY_HEX,
       // The paired account's off-chain signing key is registered; the bridge
       // double receives the exact outer bytes the off-chain signer signs.
       resolveAccountSigningKey: () => accountSigningKeyMock(),
@@ -608,16 +607,9 @@ describe("HeaderIrohaConnectButton", () => {
     const keys = deriveConnectDirectionKeys(
       {
         sid: VALID_CONNECT_SID,
-        sidBytesHex: "",
-        nonceHex: "",
         privateKeyHex: CONNECT_APP_KEY_PAIR.privateKeyHex,
-        publicKeyHex: CONNECT_APP_KEY_PAIR.publicKeyHex,
-        walletUri: "",
-        appUri: "",
-        wsUrl: "",
-        createdAt: 0,
       },
-      approvalFrame.control.walletPublicKeyHex,
+      approvalFrame.control.walletCiphertextHex,
     );
     signIrohaConnectMessageMock.mockClear();
     return { socket, approvalFrame, keys };
@@ -700,7 +692,7 @@ describe("HeaderIrohaConnectButton", () => {
     const socket = FakeWebSocket.instances[0];
     socket.emit("open");
     const firstAppKey = CONNECT_APP_KEY_PAIR;
-    const secondAppKey = generateConnectWalletKeyPair();
+    const secondAppKey = generateConnectAppKeyPair();
     for (const [index, appKey] of [firstAppKey, secondAppKey].entries()) {
       emitBinaryMessage(
         socket,

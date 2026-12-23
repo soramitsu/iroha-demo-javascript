@@ -548,7 +548,8 @@ describe("SettingsView", () => {
     const wrapper = mountView();
     const session = useSessionStore();
     const originalEndpoint = session.connection.toriiUrl;
-    const accountId = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+    const accountId =
+      "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
     session.$patch({
       accounts: [
         {

@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+// @vitest-environment node
+
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import { inspectSubscriptionTriggerAction } from "@iroha/iroha-js";
 import {
   classifySubscriptionStateConfirmation,
   decodeSubscriptionActionMutationDraft,
@@ -6,14 +11,22 @@ import {
   subscriptionPlanSnapshotsMatch,
   subscriptionStateMatchesDraft,
 } from "../electron/subscriptionMutationDraft";
+import {
+  decodeDraftInstruction,
+  type DraftInstruction,
+} from "../electron/draftInstruction";
+import { installGlobalIrohaJsNativeBinding } from "../electron/irohaJsNativeDir";
+import drafts from "./fixtures/torii-drafts/drafts.json";
 
-const SUBSCRIPTION_ID = "sub_demo$subscriptions.universal";
-const PLAN_ID = "61CtjvNd9T3THAR65GsMVHr82Bjc";
+const NETWORK_PREFIX = 369;
+const SUBSCRIPTION_ID = drafts.create.subscription_id;
+const PLAN_ID = drafts.create.plan_id;
 const CHARGE_ASSET_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
-const PROVIDER_ID = "testuﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV";
-const SUBSCRIBER_ID = "testuﾛ1NﾐヱﾇCﾍUovﾏﾊｺｸﾛJbｵVtﾍykRﾗﾊhﾄﾏKqTjUｺwﾒrym3GS93U";
-const BILLING_TRIGGER_ID = "sub_bill_demo";
+const SUBSCRIBER_ID = drafts.create.authority;
+const PROVIDER_ID = drafts.create.resulting_subscription.provider;
+const BILLING_TRIGGER_ID = drafts.create.billing_trigger_id;
 const CHARGE_AT_MS = 1_800_000_000_000;
+const ACTION_CHARGE_AT_MS = CHARGE_AT_MS + 1_000;
 const PERIOD_MS = 2_592_000_000;
 
 const fixedPlan = () => ({
@@ -71,489 +84,418 @@ const state = (
   billing_trigger_id: BILLING_TRIGGER_ID,
 });
 
-const createDraft = () => {
-  const resulting = state();
-  return {
-    version: 1,
-    authority: SUBSCRIBER_ID,
-    action: "create",
-    subscription_id: SUBSCRIPTION_ID,
-    plan_id: PLAN_ID,
-    billing_trigger_id: BILLING_TRIGGER_ID,
-    usage_trigger_id: null,
-    first_charge_ms: CHARGE_AT_MS,
-    provider_usage_grant_included: false,
-    resulting_subscription: resulting,
-    tx_instructions: [
-      { wire_id: "iroha.register", payload_hex: "aa" },
-      { wire_id: "iroha.register", payload_hex: "bb" },
-    ],
+type Json = Record<string, any>;
+type Mutation = (decoded: Json) => Json;
+type TriggerActionInspector = (action: string) => unknown;
+
+const decodeReal = (instruction: DraftInstruction) =>
+  decodeDraftInstruction(instruction, NETWORK_PREFIX);
+const inspectReal = (action: string) =>
+  inspectSubscriptionTriggerAction(action, NETWORK_PREFIX);
+
+/** Decodes the real bytes, then swaps the instruction at one position. */
+const decodeWith = (index: number, mutate: Mutation) => {
+  let position = 0;
+  return (instruction: DraftInstruction) => {
+    const decoded = decodeReal(instruction) as Json;
+    return position++ === index ? mutate(decoded) : decoded;
   };
 };
 
-const createDecoded = () => ({
-  aa: {
-    Register: {
-      Nft: {
-        id: SUBSCRIPTION_ID,
-        content: { subscription: state() },
-      },
-    },
-  },
-  bb: {
-    Register: {
-      Trigger: {
-        id: BILLING_TRIGGER_ID,
-        action: "billing-action",
-      },
-    },
-  },
+const createDraft = (withUsage = false) =>
+  structuredClone(withUsage ? drafts.create_usage : drafts.create);
+
+const createExpected = (change: Json = {}) => ({
+  authority: SUBSCRIBER_ID,
+  subscriptionId: SUBSCRIPTION_ID,
+  planId: PLAN_ID,
+  plan: fixedPlan(),
+  firstChargeMs: CHARGE_AT_MS,
+  networkPrefix: NETWORK_PREFIX,
+  ...change,
 });
 
-const decodeFrom = (instructions: Record<string, unknown>) =>
-  vi.fn((payloadHex: string) => {
-    const instruction = instructions[payloadHex];
-    if (!instruction) throw new Error("unknown instruction fixture");
-    return instruction;
-  });
+const decodeCreate = (
+  payload: unknown,
+  change: Json = {},
+  decode: (instruction: DraftInstruction) => unknown = decodeReal,
+  inspect: (action: string) => unknown = inspectReal,
+) =>
+  decodeSubscriptionCreateMutationDraft(
+    payload,
+    createExpected(change),
+    decode,
+    inspect,
+  );
 
-const inspectBilling = vi.fn((encodedAction: string) => {
-  if (encodedAction !== "billing-action") {
-    throw new Error("unexpected action");
-  }
-  return {
-    version: 1,
-    kind: "billing",
-    authority: SUBSCRIBER_ID,
-    max_cycles: "100000",
-    charge_at_ms: CHARGE_AT_MS,
-    subscription_id: SUBSCRIPTION_ID,
-  };
+const actionCases = {
+  pause: { action: "pause" },
+  resume: { action: "resume", chargeAtMs: ACTION_CHARGE_AT_MS },
+  charge_at: { action: "charge_now", chargeAtMs: ACTION_CHARGE_AT_MS },
+  charge_now: {
+    action: "charge_now",
+    resolvedChargeWindow: {
+      requestStartedAtMs: ACTION_CHARGE_AT_MS - 10,
+      responseReceivedAtMs: ACTION_CHARGE_AT_MS + 10,
+      clockSkewMs: 30_000,
+    },
+  },
+  keep: { action: "keep" },
+  cancel_period_end: { action: "cancel", cancelMode: "period_end" },
+  cancel_immediate: { action: "cancel", cancelMode: "immediate" },
+} as const;
+type ActionCase = keyof typeof actionCases;
+
+const decodeAction = (
+  name: ActionCase,
+  {
+    mutate = () => undefined,
+    decode = decodeReal,
+    inspect = inspectReal,
+    expected = {},
+  }: {
+    mutate?: (response: Json) => void;
+    decode?: (instruction: DraftInstruction) => unknown;
+    inspect?: (action: string) => unknown;
+    expected?: Json;
+  } = {},
+) => {
+  const fixture = structuredClone(drafts[name]) as Json;
+  mutate(fixture.response);
+  return decodeSubscriptionActionMutationDraft(
+    fixture.response,
+    {
+      authority: SUBSCRIBER_ID,
+      subscriptionId: SUBSCRIPTION_ID,
+      currentSubscription: fixture.current,
+      currentPlan: fixedPlan(),
+      networkPrefix: NETWORK_PREFIX,
+      ...actionCases[name],
+      ...expected,
+    },
+    decode,
+    inspect,
+  );
+};
+
+// Use the staged addon the built preload loads; source files resolve another.
+beforeAll(() => {
+  installGlobalIrohaJsNativeBinding(
+    pathToFileURL(resolve("dist/preload/preload.cjs")).href,
+  );
 });
 
 describe("subscription unsigned mutation drafts", () => {
   it("accepts a fully bound fixed-plan creation draft", () => {
-    const decoded = decodeSubscriptionCreateMutationDraft(
-      createDraft(),
-      {
-        authority: SUBSCRIBER_ID,
-        subscriptionId: SUBSCRIPTION_ID,
-        planId: PLAN_ID,
-        plan: fixedPlan(),
-        firstChargeMs: CHARGE_AT_MS,
-        networkPrefix: 369,
-      },
-      decodeFrom(createDecoded()),
-      inspectBilling,
-    );
-
+    const decoded = decodeCreate(createDraft());
     expect(decoded.action).toBe("create");
     expect(decoded.decoded_instructions).toHaveLength(2);
-    expect(inspectBilling).toHaveBeenCalledWith("billing-action");
   });
 
   it("binds provider, pricing kind, grant, period, and trigger behavior to the live plan", () => {
-    const redirected = createDraft();
-    redirected.resulting_subscription.provider = SUBSCRIBER_ID;
-    const redirectedInstructions = createDecoded();
-    (
-      redirectedInstructions.aa as {
-        Register: {
-          Nft: { content: { subscription: ReturnType<typeof state> } };
-        };
-      }
-    ).Register.Nft.content.subscription = redirected.resulting_subscription;
     expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        redirected,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(redirectedInstructions),
-        inspectBilling,
-      ),
+      decodeCreate(createDraft(), {
+        plan: { ...fixedPlan(), provider: SUBSCRIBER_ID },
+      }),
     ).toThrow("provider");
 
     const wrongPeriod = createDraft();
     wrongPeriod.resulting_subscription.current_period_end_ms += 1;
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        wrongPeriod,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        inspectBilling,
-      ),
-    ).toThrow("current_period_end_ms");
+    expect(() => decodeCreate(wrongPeriod)).toThrow("current_period_end_ms");
 
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        createDraft(),
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: usagePlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        inspectBilling,
-      ),
-    ).toThrow("usage_trigger_id presence");
+    expect(() => decodeCreate(createDraft(), { plan: usagePlan() })).toThrow(
+      "usage_trigger_id presence",
+    );
   });
 
   it("accepts only the exact usage trigger and provider permission required by a usage plan", () => {
-    const usageTriggerId = "sub_usage_demo";
-    const fixedDraft = createDraft();
-    const payload = {
-      ...fixedDraft,
-      usage_trigger_id: usageTriggerId,
-      provider_usage_grant_included: true,
-      tx_instructions: [
-        ...fixedDraft.tx_instructions,
-        { wire_id: "iroha.register", payload_hex: "cc" },
-        { wire_id: "iroha.grant", payload_hex: "dd" },
-      ],
-    };
-    const decodedInstructions = {
-      ...createDecoded(),
-      cc: {
-        Register: {
-          Trigger: {
-            id: usageTriggerId,
-            action: "usage-action",
-          },
-        },
-      },
-      dd: {
-        Grant: {
-          Permission: {
-            object: {
-              name: "iroha_executor_data_model::permission::trigger::CanExecuteTrigger",
-              payload: { trigger: usageTriggerId },
-            },
-            destination: PROVIDER_ID,
-          },
-        },
-      },
-    };
-    const inspect = vi.fn((action: string) =>
-      action === "billing-action"
-        ? {
-            version: 1,
-            kind: "billing",
-            authority: SUBSCRIBER_ID,
-            max_cycles: "100000",
-            charge_at_ms: CHARGE_AT_MS,
-            subscription_id: SUBSCRIPTION_ID,
-          }
-        : {
-            version: 1,
-            kind: "usage",
-            authority: SUBSCRIBER_ID,
-            max_cycles: "100000",
-            trigger_id: usageTriggerId,
-          },
-    );
-
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        payload,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: usagePlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(decodedInstructions),
+    const plan = usagePlan();
+    const usage = (
+      index = -1,
+      mutate: Mutation = (decoded) => decoded,
+      inspect: TriggerActionInspector = inspectReal,
+    ) =>
+      decodeCreate(
+        createDraft(true),
+        { plan },
+        decodeWith(index, mutate),
         inspect,
-      ),
-    ).not.toThrow();
-
+      );
+    expect(usage().decoded_instructions).toHaveLength(4);
     expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        payload,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: usagePlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(decodedInstructions),
-        (action) => ({
-          ...inspect(action),
-          max_cycles: action === "billing-action" ? "100000" : "99999",
-        }),
-      ),
-    ).toThrow("max_cycles consistency");
-
-    (
-      decodedInstructions.dd as {
-        Grant: { Permission: { destination: string } };
-      }
-    ).Grant.Permission.destination = SUBSCRIBER_ID;
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        payload,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: usagePlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(decodedInstructions),
-        inspect,
-      ),
+      usage(3, (decoded) => {
+        decoded.Grant.Permission.destination = SUBSCRIBER_ID;
+        return decoded;
+      }),
     ).toThrow("destination");
+    expect(() =>
+      usage(3, (decoded) => {
+        decoded.Grant.Permission.object.payload.trigger = BILLING_TRIGGER_ID;
+        return decoded;
+      }),
+    ).toThrow("payload.trigger");
+    // A usage recorder compiled for another NFT must not pass.
+    expect(() =>
+      usage(undefined, undefined, (action) => {
+        const summary = inspectReal(action) as Json;
+        return summary.kind === "usage"
+          ? { ...summary, subscription_id: "other$subscriptions.universal" }
+          : summary;
+      }),
+    ).toThrow("trigger action summary");
   });
 
-  it("binds omitted charge times to the request window and requires canonical trigger cycle ceilings", () => {
+  it("binds omitted charge times to the request window", () => {
+    const window = (requestStartedAtMs: number, clockSkewMs: number) => ({
+      firstChargeMs: undefined,
+      resolvedChargeWindow: {
+        requestStartedAtMs,
+        responseReceivedAtMs: requestStartedAtMs + 20,
+        clockSkewMs,
+      },
+    });
     expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        createDraft(),
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          resolvedChargeWindow: {
-            requestStartedAtMs: CHARGE_AT_MS - 10,
-            responseReceivedAtMs: CHARGE_AT_MS + 10,
-            clockSkewMs: 30_000,
-          },
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        inspectBilling,
-      ),
+      decodeCreate(createDraft(), window(CHARGE_AT_MS - 10, 30_000)),
     ).not.toThrow();
-
     expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        createDraft(),
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          resolvedChargeWindow: {
-            requestStartedAtMs: CHARGE_AT_MS + 60_000,
-            responseReceivedAtMs: CHARGE_AT_MS + 60_100,
-            clockSkewMs: 1_000,
-          },
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        inspectBilling,
-      ),
+      decodeCreate(createDraft(), window(CHARGE_AT_MS + 60_000, 1_000)),
     ).toThrow("plan-bound request-time window");
+  });
 
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        createDraft(),
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        (encodedAction) => ({
-          ...inspectBilling(encodedAction),
-          max_cycles: "0100000",
-        }),
-      ),
-    ).toThrow("max_cycles");
+  it("rejects trigger IDs that Torii did not derive from the subscription", () => {
+    const renamed = createDraft();
+    renamed.billing_trigger_id = "sub_bill_other";
+    expect(() => decodeCreate(renamed)).toThrow("billing_trigger_id");
   });
 
   it("rejects noncanonical, undecodable, reordered, and semantically substituted instructions", () => {
     const uppercase = createDraft();
-    uppercase.tx_instructions[0]!.payload_hex = "AA";
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        uppercase,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        inspectBilling,
-      ),
-    ).toThrow("lowercase canonical framed hex");
+    uppercase.tx_instructions[0]!.payload_hex =
+      uppercase.tx_instructions[0]!.payload_hex.toUpperCase();
+    expect(() => decodeCreate(uppercase)).toThrow(
+      "lowercase canonical framed hex",
+    );
 
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        createDraft(),
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        () => {
-          throw new Error("bad frame");
-        },
-        inspectBilling,
-      ),
-    ).toThrow("could not be decoded");
+    const relabelled = createDraft();
+    relabelled.tx_instructions[0]!.wire_id = "iroha.unregister";
+    expect(() => decodeCreate(relabelled)).toThrow("could not be decoded");
+
+    const truncated = createDraft();
+    truncated.tx_instructions[1]!.payload_hex =
+      truncated.tx_instructions[1]!.payload_hex.slice(0, -2);
+    expect(() => decodeCreate(truncated)).toThrow("could not be decoded");
 
     const reordered = createDraft();
     reordered.tx_instructions.reverse();
-    expect(() =>
-      decodeSubscriptionCreateMutationDraft(
-        reordered,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        inspectBilling,
-      ),
-    ).toThrow("missing Nft");
+    expect(() => decodeCreate(reordered)).toThrow("missing Nft");
 
     expect(() =>
-      decodeSubscriptionCreateMutationDraft(
+      decodeCreate(
         createDraft(),
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          planId: PLAN_ID,
-          plan: fixedPlan(),
-          firstChargeMs: CHARGE_AT_MS,
-          networkPrefix: 369,
-        },
-        decodeFrom(createDecoded()),
-        () => ({
-          version: 1,
-          kind: "usage",
-          authority: SUBSCRIBER_ID,
-          max_cycles: "100000",
-          trigger_id: BILLING_TRIGGER_ID,
+        {},
+        decodeWith(0, (decoded) => {
+          delete decoded.Register.Nft.content.subscription_live_0;
+          return decoded;
         }),
       ),
+    ).toThrow("missing subscription_live_0");
+    expect(() =>
+      decodeCreate(createDraft(), {}, decodeReal, () => ({
+        version: 1,
+        kind: "usage",
+        authority: SUBSCRIBER_ID,
+        subscription_id: SUBSCRIPTION_ID,
+        trigger_id: BILLING_TRIGGER_ID,
+      })),
     ).toThrow("summary");
   });
 
-  it("validates exact action transitions, tagged cancel mode, and instruction order", () => {
-    const current = state("paused");
-    const resulting = {
-      ...current,
-      status: { status: "active", value: null },
-      current_period_start_ms: CHARGE_AT_MS,
-      current_period_end_ms: CHARGE_AT_MS + PERIOD_MS,
-      next_charge_ms: CHARGE_AT_MS,
-      failure_count: 0,
-    };
-    const payload = {
-      version: 1,
-      authority: SUBSCRIBER_ID,
-      action: "resume",
-      subscription_id: SUBSCRIPTION_ID,
-      details: {
-        billing_trigger_id: BILLING_TRIGGER_ID,
-        billing_trigger_operation: "register",
-        effective_charge_ms: CHARGE_AT_MS,
-        cancel_mode: null,
-        resulting_subscription: resulting,
-      },
-      tx_instructions: [
-        { wire_id: "iroha.set_key_value", payload_hex: "aa" },
-        { wire_id: "iroha.register", payload_hex: "bb" },
-      ],
-    };
-    const decoded = decodeSubscriptionActionMutationDraft(
-      payload,
-      {
-        authority: SUBSCRIBER_ID,
-        subscriptionId: SUBSCRIPTION_ID,
-        action: "resume",
-        currentSubscription: current,
-        currentPlan: fixedPlan(),
-        chargeAtMs: CHARGE_AT_MS,
-        networkPrefix: 369,
-      },
-      decodeFrom({
-        aa: {
-          SetKeyValue: {
-            Nft: {
-              object: SUBSCRIPTION_ID,
-              key: "subscription",
-              value: resulting,
-            },
-          },
-        },
-        bb: createDecoded().bb,
-      }),
-      inspectBilling,
-    );
-    expect(decoded.details.resulting_subscription.status.status).toBe("active");
+  it.each(Object.keys(actionCases) as ActionCase[])(
+    "accepts the exact %s sequence that Torii returns",
+    (name) => {
+      const decoded = decodeAction(name);
+      expect(decoded.details.resulting_subscription).toEqual(
+        drafts[name].response.details.resulting_subscription,
+      );
+      expect(decoded.decoded_instructions).toHaveLength(
+        drafts[name].response.tx_instructions.length,
+      );
+    },
+  );
 
-    const cancel = {
-      ...payload,
-      action: "cancel",
-      details: {
-        ...payload.details,
-        billing_trigger_operation: "none",
-        effective_charge_ms: null,
-        cancel_mode: "period_end",
-      },
-      tx_instructions: [payload.tx_instructions[0]],
-    };
-    expect(() =>
-      decodeSubscriptionActionMutationDraft(
-        cancel,
-        {
-          authority: SUBSCRIBER_ID,
-          subscriptionId: SUBSCRIPTION_ID,
-          action: "cancel",
-          currentSubscription: state(),
-          currentPlan: fixedPlan(),
-          cancelMode: "period_end",
-          networkPrefix: 369,
-        },
-        decodeFrom({
-          aa: {
-            SetKeyValue: {
-              Nft: {
-                object: SUBSCRIPTION_ID,
-                key: "subscription",
-                value: cancel.details.resulting_subscription,
-              },
+  it.each(Object.keys(actionCases) as ActionCase[])(
+    "rejects a %s draft with a missing, repeated or reordered step",
+    (name) => {
+      const { length } = drafts[name].response.tx_instructions;
+      for (let index = 0; index < length; index += 1) {
+        expect(() =>
+          decodeAction(name, {
+            mutate: ({ tx_instructions }) => tx_instructions.splice(index, 1),
+          }),
+        ).toThrow("unexpected instruction sequence");
+        expect(() =>
+          decodeAction(name, {
+            mutate: ({ tx_instructions }) =>
+              tx_instructions.push(tx_instructions[index]),
+          }),
+        ).toThrow("unexpected instruction sequence");
+        expect(() =>
+          decodeAction(name, {
+            mutate: ({ tx_instructions }) => {
+              const [moved] = tx_instructions.splice(index, 1);
+              tx_instructions.splice((index + 1) % length, 0, moved);
             },
+          }),
+        ).toThrow();
+      }
+    },
+  );
+
+  it.each<[string, ActionCase, number, Mutation]>([
+    [
+      "a revision of another subscription",
+      "pause",
+      1,
+      () => ({
+        RemoveKeyValue: {
+          Nft: {
+            object: "other$subscriptions.universal",
+            key: "subscription_live_7",
           },
-        }),
-        inspectBilling,
-      ),
+        },
+      }),
+    ],
+    [
+      "a live revision for resume",
+      "resume",
+      1,
+      () => ({
+        RemoveKeyValue: {
+          Nft: { object: SUBSCRIPTION_ID, key: "subscription_live_7" },
+        },
+      }),
+    ],
+    [
+      "a noncanonical revision number",
+      "pause",
+      1,
+      () => ({
+        RemoveKeyValue: {
+          Nft: { object: SUBSCRIPTION_ID, key: "subscription_live_07" },
+        },
+      }),
+    ],
+    [
+      "an unrelated metadata key",
+      "pause",
+      1,
+      () => ({
+        RemoveKeyValue: {
+          Nft: { object: SUBSCRIPTION_ID, key: "subscription" },
+        },
+      }),
+    ],
+    [
+      "a different trigger invocation",
+      "pause",
+      2,
+      () => ({ ExecuteTrigger: { trigger: "other", args: {} } }),
+    ],
+    [
+      "extra invocation arguments",
+      "pause",
+      2,
+      (decoded) => {
+        decoded.ExecuteTrigger.args = { extra: true };
+        return decoded;
+      },
+    ],
+    [
+      "a skipped revision",
+      "pause",
+      3,
+      () => ({
+        SetKeyValue: {
+          Nft: {
+            object: SUBSCRIPTION_ID,
+            key: "subscription_pause_9",
+            value: true,
+          },
+        },
+      }),
+    ],
+    [
+      "another subscription's trigger binding",
+      "keep",
+      4,
+      (decoded) => {
+        decoded.RemoveKeyValue.Trigger.key = `subscription_binding_${"f".repeat(64)}`;
+        return decoded;
+      },
+    ],
+    [
+      "an unregistered foreign trigger",
+      "pause",
+      5,
+      () => ({ Unregister: { Trigger: "other" } }),
+    ],
+  ])("rejects an action draft with %s", (_label, name, index, mutate) => {
+    expect(() =>
+      decodeAction(name, { decode: decodeWith(index, mutate) }),
+    ).toThrow();
+  });
+
+  it("requires the guard to write the reviewed state for the reviewed action", () => {
+    const guardWith = (change: Json) => (action: string) => {
+      const summary = inspectReal(action) as Json;
+      return summary.kind === "owner" ? { ...summary, ...change } : summary;
+    };
+    for (const change of [
+      { actions: ["keep"] },
+      { paused: true },
+      { authority: PROVIDER_ID },
+      { trigger_id: "sub_guard_other" },
+      { subscription_id: "other$subscriptions.universal" },
+      { resulting_subscription: drafts.pause.current },
+    ]) {
+      expect(() =>
+        decodeAction("pause", { inspect: guardWith(change) }),
+      ).toThrow("Subscription action draft.tx_instructions[0]");
+    }
+  });
+
+  it("allows an unscheduled billing trigger only for an immediate charge", () => {
+    // The immediate draft runs at PreCommit, so it carries no schedule.
+    expect(() =>
+      decodeAction("charge_now", {
+        expected: {
+          chargeAtMs: ACTION_CHARGE_AT_MS,
+          resolvedChargeWindow: undefined,
+        },
+      }),
+    ).toThrow("trigger action summary");
+    expect(() =>
+      decodeAction("charge_at", {
+        expected: {
+          chargeAtMs: undefined,
+          resolvedChargeWindow: actionCases.charge_now.resolvedChargeWindow,
+        },
+      }),
+    ).toThrow("trigger action summary");
+  });
+
+  it("requires the tagged cancel mode the user reviewed", () => {
+    expect(() =>
+      decodeAction("cancel_period_end", {
+        mutate: ({ details }) => {
+          details.cancel_mode = "period_end";
+        },
+      }),
+    ).toThrow("cancel_mode");
+    expect(() =>
+      decodeAction("cancel_period_end", {
+        expected: { cancelMode: "immediate" },
+      }),
     ).toThrow("cancel_mode");
   });
 

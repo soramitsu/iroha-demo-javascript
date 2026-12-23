@@ -9,7 +9,8 @@ import {
 } from "../electron/governanceCapabilities";
 
 const networkId = NetworkId.fromBytes(new Uint8Array(32).fill(11)).literal;
-const escrow = "testuﾛ1NrﾑﾛﾔﾎRﾓMNｹEﾔﾙﾗdｶrﾎuﾑﾚcﾔKfﾆyﾓｸjVﾌTﾙﾖｾﾋｷGK5P4K";
+const escrow =
+  "testQｹｷWFDZyﾊ3jhfYvﾄ3ﾄNSrｱiﾘﾋw8ｽrｸNYﾊﾖｽ6ETﾋQkhﾄﾂｵﾗMｽaHnｿ5ﾛ1ﾘpｾ597M2EB";
 const capabilities = () => ({
   schema: "iroha.governance.capabilities.v1",
   version: 1,
@@ -17,7 +18,7 @@ const capabilities = () => ({
   current_height: "42000",
   network_prefix: "369",
   abi_version: "1",
-  data_model_version: "4",
+  data_model_version: "5",
   proposal_backed_referendum_ballots_supported: false,
   standalone_plain_ballots_supported: true,
   standalone_zk_ballots_supported: false,
@@ -42,7 +43,7 @@ describe("first-release governance capabilities", () => {
       networkId,
       networkPrefix: 369,
       abiVersion: 1,
-      dataModelVersion: 4,
+      dataModelVersion: 5,
       proposalBackedReferendumBallotsSupported: false,
       standaloneZkBallotsSupported: false,
     });

@@ -420,6 +420,11 @@ const registerVaultHandlers = () => {
       Array.isArray(input?.accountIds) ? input.accountIds : [],
     ),
   );
+  handleTrustedIpc("vault:migrateMinamotoAccountSecrets", (_event, input) =>
+    secureVault.migrateMinamotoAccountSecrets(
+      Array.isArray(input?.publicKeysHex) ? input.publicKeysHex : [],
+    ),
+  );
   handleTrustedIpc("vault:storeKaigiHostSessionSecret", (_event, input) =>
     secureVault.storeKaigiHostSessionSecret(input),
   );

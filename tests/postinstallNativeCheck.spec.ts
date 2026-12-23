@@ -36,6 +36,7 @@ const REQUIRED_EXPORTS = [
   "buildTransactionPayload",
   "signQuotedTransactionPayload",
   "noritoDecodeInstruction",
+  "instructionJsonFromWirePair",
   "connectNoritoBridgeAbiVersion",
   "securePrivateFileAbiVersion",
   "securePrivateDirectoryEnsure",
@@ -51,8 +52,9 @@ const currentNativeModule = () => ({
   buildTransactionPayload() {},
   signQuotedTransactionPayload() {},
   noritoDecodeInstruction() {},
+  instructionJsonFromWirePair() {},
   connectNoritoBridgeAbiVersion() {
-    return 33;
+    return 34;
   },
   securePrivateFileAbiVersion() {
     return 1;

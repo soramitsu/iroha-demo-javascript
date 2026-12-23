@@ -482,6 +482,7 @@ import {
   planPayloadFromPlanItem,
   SUBSCRIPTION_I18N_KEYS,
   subscriptionCancelAtPeriodEnd,
+  subscriptionHasPendingRetry,
   subscriptionLatestInvoice,
   subscriptionNextChargeMs,
   subscriptionPeriodEndMs,
@@ -856,16 +857,15 @@ const statusTone = (record: SubscriptionListItemView) => {
 };
 
 const canPauseOrResume = (record: SubscriptionListItemView) =>
-  !["canceled", "suspended", "unknown"].includes(
-    subscriptionStatusFromItem(record),
-  );
+  ["active", "paused"].includes(subscriptionStatusFromItem(record)) &&
+  !subscriptionHasPendingRetry(record);
 
 const canCancelOrKeep = (record: SubscriptionListItemView) =>
-  subscriptionCancelAtPeriodEnd(record) ||
   ["active", "past_due"].includes(subscriptionStatusFromItem(record));
 
 const canChargeNow = (record: SubscriptionListItemView) =>
-  ["active", "past_due"].includes(subscriptionStatusFromItem(record));
+  subscriptionStatusFromItem(record) === "active" &&
+  !subscriptionHasPendingRetry(record);
 
 const pauseOperationForRecord = (
   record: SubscriptionListItemView,

@@ -5,7 +5,8 @@ import { createPinia, setActivePinia } from "pinia";
 import WalletActivity from "@/components/WalletActivity.vue";
 import { useSessionStore } from "@/stores/session";
 import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
-const accountId = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const accountId =
+  "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
 const hash = "ab".repeat(32);
 const row = {
   block_height: 10,
@@ -144,6 +145,36 @@ describe("wallet activity", () => {
     ).not.toHaveProperty("cursor");
     expect(wrapper.text()).toContain("Page 1");
     wrapper.unmount();
+  });
+  it("shows the network fee only on the row that carries its receipt", async () => {
+    const detailText = async () => {
+      const { wrapper } = setup();
+      await flushPromises();
+      await wrapper.get(".activity-row").trigger("click");
+      await flushPromises();
+      const text = wrapper.text();
+      wrapper.unmount();
+      return text;
+    };
+    expect(await detailText()).not.toContain("0.0375");
+
+    vi.mocked(window.iroha.fetchAccountActivity).mockResolvedValue({
+      items: [
+        {
+          ...row,
+          nexus_fee_receipt: {
+            version: 2,
+            source_id: "AB".repeat(32),
+            block_height: 10,
+            debit_source: { kind: "account", value: accountId },
+            fee_asset_id: row.asset_definition_id,
+            fee_amount: "0.0375",
+          },
+        },
+      ],
+      nextCursor: null,
+    });
+    expect(await detailText()).toMatch(/Fee\s*0\.0375 XOR/u);
   });
   it("shows full evidence and explicit unavailable fields, with copy controls", async () => {
     const { wrapper } = setup();

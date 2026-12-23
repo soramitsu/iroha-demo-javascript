@@ -54,7 +54,7 @@ const capabilities = (
   currentHeight,
   networkPrefix,
   abiVersion: 1,
-  dataModelVersion: 4,
+  dataModelVersion: 5,
   proposalBackedReferendumBallotsSupported: false,
   standalonePlainBallotsSupported: false,
   standaloneZkBallotsSupported: false,

@@ -4,6 +4,8 @@ This directory is the committed form of the IrohaConnect capture in which the SO
 
 The request is a single `SettleGameSessionV1` transaction of 2,719,809 bytes. Torii relays it to the wallet in one 2,720,281-byte encrypted frame, about five times the wallet's ordinary 512 KiB frame ceiling.
 
+**Status, December 23, 2026: historical.** IrohaConnect v1 now agrees session keys with ML-KEM-768. This capture's Open frame carries a 32-byte X25519 key, so the current codec refuses it and the session below can no longer be reproduced. The spec checks that refusal and runs its frame checks on a synthetic session. Its account IDs also use the retired form. `npm run verify:sora-cars-settlement` therefore fails until a new capture is recorded. The committed files and digests are unchanged.
+
 ## Files
 
 | File | Bytes | SHA-256 |

@@ -1,8 +1,9 @@
 import { safeStorage } from "electron";
 import { AccountAddress } from "@iroha/iroha-js";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 
 const SECURE_VAULT_FILENAME = "secure-vault.json";
@@ -11,6 +12,8 @@ const ACCOUNT_SECRET_SCHEMA = "iroha-demo-account-secret/v1";
 const KAIGI_HOST_SESSION_SECRET_SCHEMA =
   "iroha-demo-kaigi-host-session-secret/v1";
 const DEFAULT_SIGNING_ALGORITHM = "ed25519";
+/** Vault name of a previous-form account ID, up to its Ed25519 public key. */
+const PREVIOUS_ED25519_ACCOUNT_NAME = "account:0x02000120";
 const WINDOWS_DPAPI_ENVELOPE = "win-dpapi:";
 const WSL_KERNEL_MARKER_RE = /microsoft|wsl/i;
 const WINDOWS_POWERSHELL_SUBPATH = [
@@ -445,6 +448,11 @@ export class SecureVault {
 
   private loadPromise: Promise<SecureVaultFile> | null = null;
 
+  /** An existing vault file could not be read, so absence proves nothing. */
+  private unreadable = false;
+
+  private lastWrite: Promise<void> = Promise.resolve();
+
   constructor(userDataPath: string, options: SecureVaultOptions = {}) {
     this.filePath = join(userDataPath, SECURE_VAULT_FILENAME);
     this.platform = options.platform ?? process.platform;
@@ -499,6 +507,50 @@ export class SecureVault {
         ),
       ]),
     );
+  }
+
+  /**
+   * One-time migration of Minamoto accounts: gives each stored Ed25519 secret
+   * the vault name of its current account ID. The previous name spelled the
+   * public key itself. The encrypted value is copied unread, the previous entry
+   * stays, and an entry that already has the current name is never replaced.
+   */
+  async migrateMinamotoAccountSecrets(publicKeysHex: string[]): Promise<void> {
+    this.ensureAvailable();
+    const vault = await this.load();
+    if (this.unreadable) {
+      throw new Error("The secure vault could not be read.");
+    }
+    const added: Record<string, string> = {};
+    for (const publicKeyHex of publicKeysHex) {
+      if (!/^[0-9A-F]{64}$/u.test(publicKeyHex)) {
+        throw new Error("publicKeysHex must hold canonical Ed25519 keys.");
+      }
+      const address = AccountAddress.fromAccount({
+        publicKey: Buffer.from(publicKeyHex, "hex"),
+        algorithm: "ed25519",
+      });
+      const currentName = `account:${address.canonicalHex()}`;
+      const secret =
+        vault.accountSecrets[
+          `${PREVIOUS_ED25519_ACCOUNT_NAME}${publicKeyHex.toLowerCase()}`
+        ];
+      if (secret && !vault.accountSecrets[currentName]) {
+        added[currentName] = secret;
+      }
+    }
+    if (Object.keys(added).length) {
+      Object.assign(vault.accountSecrets, added);
+      try {
+        await this.persist(vault);
+      } catch (error) {
+        // Only a saved entry counts, or a later attempt would skip it.
+        for (const name of Object.keys(added)) {
+          delete vault.accountSecrets[name];
+        }
+        throw error;
+      }
+    }
   }
 
   async storeKaigiHostSessionSecret(input: {
@@ -634,7 +686,8 @@ export class SecureVault {
           };
           this.cache = vault;
           return vault;
-        } catch {
+        } catch (error) {
+          this.unreadable = (error as NodeJS.ErrnoException).code !== "ENOENT";
           const vault = emptyVault();
           this.cache = vault;
           return vault;
@@ -644,9 +697,27 @@ export class SecureVault {
     return this.loadPromise;
   }
 
-  private async persist(vault: SecureVaultFile): Promise<void> {
+  private persist(vault: SecureVaultFile): Promise<void> {
     this.cache = vault;
+    // One write at a time, so an older snapshot cannot land last.
+    const write = this.lastWrite.then(() => this.write(vault));
+    this.lastWrite = write.catch(() => undefined);
+    return write;
+  }
+
+  private async write(vault: SecureVaultFile): Promise<void> {
     await mkdir(dirname(this.filePath), { recursive: true });
-    await writeFile(this.filePath, JSON.stringify(vault, null, 2), "utf8");
+    // Replace the file in one step: a write cut short must not lose the keys.
+    const temporaryPath = `${this.filePath}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporaryPath, JSON.stringify(vault, null, 2), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      await rename(temporaryPath, this.filePath);
+    } catch (error) {
+      await rm(temporaryPath, { force: true });
+      throw error;
+    }
   }
 }

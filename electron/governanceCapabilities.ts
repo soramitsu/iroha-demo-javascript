@@ -5,7 +5,7 @@ import { normalizeCanonicalAssetDefinitionId } from "./assetDefinitionId";
 
 export const TAIRA_GOVERNANCE_NETWORK_PREFIX = 369;
 export const TAIRA_GOVERNANCE_ABI_VERSION = 1;
-export const TAIRA_GOVERNANCE_DATA_MODEL_VERSION = 4;
+export const TAIRA_GOVERNANCE_DATA_MODEL_VERSION = 5;
 
 export const GOVERNANCE_BODY_KEYS = [
   "rules_committee",

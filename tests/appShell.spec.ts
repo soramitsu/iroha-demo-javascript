@@ -178,7 +178,8 @@ describe("App shell", () => {
   });
 
   it("authenticates startup identity inspection with the active wallet and rechecks account changes", async () => {
-    const accountId = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+    const accountId =
+      "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
     const previousBridge = window.iroha;
     const inspectEndpoint = vi.fn(async () => inspectionFor({}));
     window.iroha = { ...previousBridge, inspectEndpoint };

@@ -62,7 +62,6 @@ import {
   encodeQuantityNoritoValue,
   hashSignedTransaction,
   inspectSubscriptionTriggerAction,
-  noritoDecodeInstruction,
   normalizeAssetDefinitionId,
   normalizeAssetHoldingId,
   signQuotedTransactionPayload,
@@ -71,7 +70,6 @@ import {
   type ToriiAccountAssetRow,
   type ToriiTransactionRow,
 } from "@iroha/iroha-js";
-import { buildCanonicalJsonRequest } from "@iroha/iroha-js/canonical-request";
 import {
   generateKeyPair as generateSdkKeyPair,
   normalizeCryptoAlgorithm,
@@ -133,6 +131,7 @@ import {
   type TransactionFinalityProof,
 } from "./transactionFinality";
 import { nodeFetch } from "./nodeFetch";
+import { buildSignedToriiRequest } from "./signedToriiRequest";
 import {
   fetchCanonicalExplorerJson,
   type CanonicalExplorerReadAuth,
@@ -156,13 +155,17 @@ import {
   type IrohaConnectProcessedFrame,
   type IrohaConnectWalletContext,
 } from "./irohaConnectBoundary";
-import { SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL } from "./soraCloudLeaseJoinBoundary";
+import {
+  SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL,
+  requireExactSoraCloudJoinInstruction,
+} from "./soraCloudLeaseJoinBoundary";
 import {
   deriveAccountAddressView,
   normalizeCanonicalAccountIdLiteral,
 } from "./accountAddress";
 import {
   buildCanonicalInstructionFeeQuoteRequest,
+  buildSingleKeyAuthorityWitness,
   resolveCanonicalInstructionWireInput,
 } from "./transactionFeeQuote";
 import {
@@ -181,6 +184,7 @@ import {
   requireKaigiCallId,
   requireKaigiInviteSecretBase64Url,
 } from "../src/utils/kaigiInvite";
+import { decodeDraftInstruction } from "./draftInstruction";
 import { installGlobalIrohaJsNativeBinding } from "./irohaJsNativeDir";
 import {
   parseRetryAfterMs,
@@ -928,6 +932,9 @@ type IrohaBridge = OfflineBridge &
     listAccountSecretFlags(input: {
       accountIds: string[];
     }): Promise<Record<string, boolean>>;
+    migrateMinamotoAccountSecrets(input: {
+      publicKeysHex: string[];
+    }): Promise<void>;
     copyTextToClipboard(input: { text: string }): Promise<void>;
     deriveAccountAddress(input: {
       publicKeyHex: string;
@@ -1663,7 +1670,6 @@ type KaigiCallOfferPayload = {
 type KaigiCallMetadata = {
   schema: typeof KAIGI_CALL_METADATA_SCHEMA;
   meetingCode: string;
-  expiresAtMs: number;
   live: boolean;
   privacyMode: KaigiMeetingPrivacy;
   peerIdentityReveal: KaigiPeerIdentityReveal;
@@ -2042,7 +2048,6 @@ const parseKaigiCallMetadata = (
     [
       "schema",
       "meetingCode",
-      "expiresAtMs",
       "live",
       "privacyMode",
       "peerIdentityReveal",
@@ -2056,10 +2061,6 @@ const parseKaigiCallMetadata = (
   return {
     schema: KAIGI_CALL_METADATA_SCHEMA,
     meetingCode: normalizeKaigiMeetingCode(record.meetingCode, callId),
-    expiresAtMs: requireExactKaigiTimestampMs(
-      record.expiresAtMs,
-      "kaigi meeting metadata.expiresAtMs",
-    ),
     live: requireExactKaigiBoolean(record.live, "kaigi meeting metadata.live"),
     privacyMode: normalizeKaigiMeetingPrivacy(record.privacyMode),
     peerIdentityReveal: normalizeKaigiPeerIdentityReveal(
@@ -2136,8 +2137,8 @@ const resolveKaigiMeetingView = (
   if (callPayload.call_id !== normalizedCallId) {
     throw new Error("Kaigi call response does not match the requested callId.");
   }
-  if (callPayload.room_policy !== "authenticated") {
-    throw new Error("Kaigi calls must use the authenticated room policy.");
+  if (callPayload.room_policy !== "public") {
+    throw new Error("Kaigi calls must use the public room policy.");
   }
   normalizeKaigiMeetingPrivacy(callPayload.privacy_mode);
   const metadata = requireExactKaigiRecord(
@@ -2170,11 +2171,6 @@ const resolveKaigiMeetingView = (
     callPayload.scheduled_start_ms,
     "kaigi call.scheduled_start_ms",
   );
-  if (callMetadata.expiresAtMs !== scheduledStartMs + 24 * 60 * 60 * 1000) {
-    throw new Error(
-      "Kaigi call expiry must be exactly 24 hours after its scheduled start.",
-    );
-  }
   const createdAtMs = requireExactKaigiTimestampMs(
     callPayload.created_at_ms,
     "kaigi call.created_at_ms",
@@ -2200,9 +2196,13 @@ const resolveKaigiMeetingView = (
     hostParticipantId: offerPayload.hostParticipantId,
     hostKaigiPublicKeyBase64Url: offerPayload.hostKaigiPublicKeyBase64Url,
     scheduledStartMs,
-    expiresAtMs: callMetadata.expiresAtMs,
+    // The ledger's own cutoff: 24 hours after creation, whenever it starts.
+    expiresAtMs: requireExactKaigiTimestampMs(
+      callPayload.expires_at_ms,
+      "kaigi call.expires_at_ms",
+    ),
     createdAtMs,
-    live: !ended,
+    live: callPayload.status === "active",
     ended,
     ...(endedAtMs === undefined ? {} : { endedAtMs }),
     privacyMode: callMetadata.privacyMode,
@@ -2722,12 +2722,6 @@ const getSubscriptionPlanFromTorii = async (
   );
 };
 
-const decodeSubscriptionDraftInstruction = (
-  payloadHex: string,
-  networkPrefix: number,
-): unknown =>
-  noritoDecodeInstruction(Buffer.from(payloadHex, "hex"), networkPrefix);
-
 const inspectSubscriptionDraftTriggerAction = (
   encodedAction: string,
   networkPrefix: number,
@@ -2747,17 +2741,15 @@ const postExactSubscriptionDraft = async (input: {
   requestStartedAtMs: number;
   responseReceivedAtMs: number;
 }> => {
-  const request = await buildCanonicalJsonRequest({
+  const request = await buildSignedToriiRequest({
     accountId: input.accountId,
     networkId: NetworkId.parse(input.networkId),
     method: "POST",
     path: input.path,
     baseUrl: normalizeBaseUrl(input.toriiUrl),
     body: input.body,
-    sign: ({ message }) =>
-      sign(message, input.privateKey, {
-        algorithm: normalizeBridgeSigningAlgorithm(input.signingAlgorithm),
-      }),
+    privateKey: input.privateKey,
+    signingAlgorithm: input.signingAlgorithm,
   });
   const requestStartedAtMs = Date.now();
   const response = await nodeFetch(
@@ -3029,11 +3021,8 @@ const createSubscriptionOnTorii = async (
             : undefined,
         networkPrefix: writeConnection.networkPrefix,
       },
-      (payloadHex) =>
-        decodeSubscriptionDraftInstruction(
-          payloadHex,
-          writeConnection.networkPrefix,
-        ),
+      (instruction) =>
+        decodeDraftInstruction(instruction, writeConnection.networkPrefix),
       (encodedAction) =>
         inspectSubscriptionDraftTriggerAction(
           encodedAction,
@@ -3201,11 +3190,8 @@ const postSubscriptionActionToTorii = async (
         cancelMode: input.cancelMode,
         networkPrefix: writeConnection.networkPrefix,
       },
-      (payloadHex) =>
-        decodeSubscriptionDraftInstruction(
-          payloadHex,
-          writeConnection.networkPrefix,
-        ),
+      (instruction) =>
+        decodeDraftInstruction(instruction, writeConnection.networkPrefix),
       (encodedAction) =>
         inspectSubscriptionDraftTriggerAction(
           encodedAction,
@@ -3570,7 +3556,7 @@ const buildSignedSoraCloudJsonRequest = async (input: {
   privateKey: Buffer;
   signingAlgorithm: string;
 }) =>
-  buildCanonicalJsonRequest({
+  buildSignedToriiRequest({
     accountId: input.accountId,
     networkId: NetworkId.parse(input.networkId),
     method: input.method,
@@ -3578,10 +3564,8 @@ const buildSignedSoraCloudJsonRequest = async (input: {
     baseUrl: normalizeBaseUrl(input.toriiUrl),
     ...(input.query ? { query: input.query } : {}),
     ...(input.body === undefined ? {} : { body: input.body }),
-    sign: ({ message }) =>
-      sign(message, input.privateKey, {
-        algorithm: normalizeBridgeSigningAlgorithm(input.signingAlgorithm),
-      }),
+    privateKey: input.privateKey,
+    signingAlgorithm: input.signingAlgorithm,
   });
 
 const decodeExactSoraCloudJson = async (
@@ -3652,102 +3636,6 @@ const getSoraCloudHfLeaseStatusFromTorii = async (
       accountId: context.accountId,
     },
   );
-};
-
-const requireExactSoraCloudJoinInstruction = (
-  decoded: unknown,
-  expected: {
-    payload: ReturnType<typeof buildSoracloudHfSharedLeaseJoinDraft>["payload"];
-    signer: string;
-    signature: string;
-  },
-): Record<string, unknown> => {
-  if (!isPlainRecord(decoded)) {
-    throw new Error("SoraCloud lease draft instruction must be an object.");
-  }
-  const variants = Object.keys(decoded);
-  if (
-    variants.length !== 1 ||
-    variants[0] !== "JoinSoracloudHfSharedLease" ||
-    !isPlainRecord(decoded.JoinSoracloudHfSharedLease)
-  ) {
-    throw new Error(
-      "SoraCloud lease draft must decode as exactly JoinSoracloudHfSharedLease.",
-    );
-  }
-  const instruction = decoded.JoinSoracloudHfSharedLease;
-  const expectedKeys = [
-    "repo_id",
-    "resolved_revision",
-    "service_name",
-    "apartment_name",
-    "storage_class",
-    "lease_term_ms",
-    "lease_asset_definition_id",
-    "base_fee",
-    "provenance",
-  ];
-  if (
-    expectedKeys.some(
-      (field) => !Object.prototype.hasOwnProperty.call(instruction, field),
-    ) ||
-    Object.keys(instruction).some((field) => !expectedKeys.includes(field))
-  ) {
-    throw new Error("SoraCloud lease draft instruction has invalid fields.");
-  }
-  const storageClass = instruction.storage_class;
-  const expectedStorageClass =
-    expected.payload.storage_class[0].toUpperCase() +
-    expected.payload.storage_class.slice(1);
-  if (
-    !isPlainRecord(storageClass) ||
-    Object.keys(storageClass).length !== 2 ||
-    storageClass.type !== expectedStorageClass ||
-    storageClass.value !== null
-  ) {
-    throw new Error("SoraCloud lease draft storage class does not match.");
-  }
-  const provenance = instruction.provenance;
-  if (
-    !isPlainRecord(provenance) ||
-    Object.keys(provenance).length !== 2 ||
-    provenance.signer !== expected.signer ||
-    provenance.signature !== expected.signature
-  ) {
-    throw new Error("SoraCloud lease draft provenance does not match.");
-  }
-  const comparisons: Array<[unknown, unknown, string]> = [
-    [instruction.repo_id, expected.payload.repo_id, "repo_id"],
-    [
-      instruction.resolved_revision,
-      expected.payload.revision,
-      "resolved_revision",
-    ],
-    [instruction.service_name, expected.payload.service_name, "service_name"],
-    [
-      instruction.apartment_name,
-      expected.payload.apartment_name,
-      "apartment_name",
-    ],
-    [
-      instruction.lease_term_ms,
-      expected.payload.lease_term_ms,
-      "lease_term_ms",
-    ],
-    [
-      instruction.lease_asset_definition_id,
-      expected.payload.lease_asset_definition_id,
-      "lease_asset_definition_id",
-    ],
-    [instruction.base_fee, expected.payload.base_fee, "base_fee"],
-  ];
-  const mismatch = comparisons.find(([actual, wanted]) => actual !== wanted);
-  if (mismatch) {
-    throw new Error(
-      `SoraCloud lease draft ${mismatch[2]} does not match the reviewed join.`,
-    );
-  }
-  return decoded;
 };
 
 const joinSoraCloudHfLeaseOnTorii = async (
@@ -3877,8 +3765,8 @@ const joinSoraCloudHfLeaseOnTorii = async (
     );
   }
   const instruction = requireExactSoraCloudJoinInstruction(
-    noritoDecodeInstruction(
-      Buffer.from(mutation.tx_instructions[0].payload_hex, "hex"),
+    decodeDraftInstruction(
+      mutation.tx_instructions[0],
       writeConnection.networkPrefix,
     ),
     { payload: draft.payload, signer, signature },
@@ -4203,6 +4091,9 @@ const quoteAndSignInstructionTransaction = async (input: {
     networkPrefix: input.networkPrefix,
     instructions: input.instructions,
     privateKey: input.privateKey,
+    privateKeyAlgorithm: normalizeBridgeSigningAlgorithm(
+      input.privateKeyAlgorithm,
+    ),
     metadata: input.metadata,
     creationTimeMs: input.creationTimeMs,
     ttlMs: input.ttlMs,
@@ -4213,6 +4104,7 @@ const quoteAndSignInstructionTransaction = async (input: {
     networkPrefix: input.networkPrefix,
   }).quoteFees(request.payload, {
     canonicalAuth: request.canonicalAuth,
+    authorityWitness: request.authorityWitness,
   });
   return signQuotedTransactionPayload({
     payload: request.payload,
@@ -4319,37 +4211,42 @@ const prepareAssetTransferDraft = async (
     sourceAssetHoldingLiteral,
     "sourceAssetHoldingId",
   );
-  return withAssetTransferSigningMaterial(context, async (privateKey) => {
-    signal.throwIfAborted();
-    const request = buildCanonicalInstructionFeeQuoteRequest({
-      networkId: context.networkId,
-      networkPrefix: context.networkPrefix,
-      authority: accountId,
-      instructions: [
-        buildTransferAssetInstruction({
-          sourceAssetHoldingId,
-          quantity,
-          destinationAccountId,
-        }),
-      ],
-      metadata: memo ? { memo } : {},
-      privateKey,
-    });
-    const quote = await getClient(
-      context.toriiUrl,
-      undefined,
-      context,
-    ).quoteFees(request.payload, {
-      canonicalAuth: request.canonicalAuth,
-      signal,
-    });
-    return {
-      context,
-      transfer: { destinationAccountId, assetDefinitionId, quantity, memo },
-      draft: request.payload,
-      quote,
-    };
-  });
+  return withAssetTransferSigningMaterial(
+    context,
+    async (privateKey, algorithm) => {
+      signal.throwIfAborted();
+      const request = buildCanonicalInstructionFeeQuoteRequest({
+        networkId: context.networkId,
+        networkPrefix: context.networkPrefix,
+        authority: accountId,
+        instructions: [
+          buildTransferAssetInstruction({
+            sourceAssetHoldingId,
+            quantity,
+            destinationAccountId,
+          }),
+        ],
+        metadata: memo ? { memo } : {},
+        privateKey,
+        privateKeyAlgorithm: algorithm,
+      });
+      const quote = await getClient(
+        context.toriiUrl,
+        undefined,
+        context,
+      ).quoteFees(request.payload, {
+        canonicalAuth: request.canonicalAuth,
+        authorityWitness: request.authorityWitness,
+        signal,
+      });
+      return {
+        context,
+        transfer: { destinationAccountId, assetDefinitionId, quantity, memo },
+        draft: request.payload,
+        quote,
+      };
+    },
+  );
 };
 
 const assetTransferReviews = new AssetTransferReviewBoundary({
@@ -4362,9 +4259,10 @@ const assetTransferReviews = new AssetTransferReviewBoundary({
     signal.throwIfAborted();
   },
   quote: (draft, context, signal) =>
-    withAssetTransferSigningMaterial(context, (privateKey) =>
+    withAssetTransferSigningMaterial(context, (privateKey, algorithm) =>
       getClient(context.toriiUrl, undefined, context).quoteFees(draft, {
         canonicalAuth: { accountId: context.accountId, privateKey },
+        authorityWitness: buildSingleKeyAuthorityWitness(privateKey, algorithm),
         signal,
       }),
     ),
@@ -4498,18 +4396,14 @@ const fetchGovernanceCapabilities = async (input: {
   );
   let headers;
   try {
-    ({ headers } = await buildCanonicalJsonRequest({
+    ({ headers } = await buildSignedToriiRequest({
       accountId,
       networkId: NetworkId.parse(input.networkId),
       method: "GET",
       path,
       baseUrl: normalizeBaseUrl(input.toriiUrl),
-      sign: ({ message }) =>
-        sign(message, privateKey, {
-          algorithm: normalizeBridgeSigningAlgorithm(
-            signingMaterial.signingAlgorithm,
-          ),
-        }),
+      privateKey,
+      signingAlgorithm: signingMaterial.signingAlgorithm,
     }));
   } finally {
     privateKey.fill(0);
@@ -4655,6 +4549,32 @@ const signExactIrohaConnectMessage = async (
   );
 };
 
+// The key that controls the account, for the Approve frame. Derived from the
+// vault secret after approval; only the public half leaves this boundary.
+const resolveIrohaConnectAccountPublicKey = async (
+  context: IrohaConnectWalletContext,
+) => {
+  const { signingMaterial } =
+    await resolveIrohaConnectOffchainSigningMaterial(context);
+  if (signingMaterial.signingAlgorithm !== DEFAULT_SIGNING_ALGORITHM) {
+    throw new Error(
+      "IrohaConnect current v1 wallet signatures require Ed25519.",
+    );
+  }
+  return withPrivateKeyBuffer(
+    signingMaterial.privateKeyHex,
+    "privateKeyHex",
+    (privateKey) =>
+      toHex(
+        Buffer.from(
+          publicKeyFromPrivate(privateKey, {
+            algorithm: DEFAULT_SIGNING_ALGORITHM,
+          }),
+        ),
+      ),
+  );
+};
+
 // Public, unsigned committed-state read. The boundary calls this only with a
 // context `assertIrohaConnectWalletContext` has just verified, so the endpoint
 // is not inspected a second time here. The lookup bounds every attempt at the
@@ -4755,6 +4675,7 @@ const irohaConnectBoundary = new IrohaConnectBoundary({
     (channel, input) => ipcRenderer.invoke(channel, input),
   ),
   sign: signExactIrohaConnectMessage,
+  accountPublicKey: resolveIrohaConnectAccountPublicKey,
   // Raw requests are signed by the registered off-chain signing key over the
   // off-chain envelope, never by the controller key over the bare bytes.
   resolveAccountSigningKey: fetchIrohaConnectAccountSigningKey,
@@ -4940,6 +4861,11 @@ const api: IrohaBridge = {
         normalizeCanonicalAccountIdLiteral(accountId, "accountId"),
       ),
     );
+  },
+  async migrateMinamotoAccountSecrets({ publicKeysHex }) {
+    await ipcRenderer.invoke("vault:migrateMinamotoAccountSecrets", {
+      publicKeysHex,
+    });
   },
   async copyTextToClipboard({ text }) {
     await ipcRenderer.invoke("clipboard:writeText", requireClipboardText(text));
@@ -5354,7 +5280,6 @@ const api: IrohaBridge = {
       "scheduledStartMs",
     );
     const createdAtMs = Date.now();
-    const expiresAtMs = normalizedScheduledStartMs + 24 * 60 * 60 * 1000;
     const normalizedHostParticipantId =
       normalizeKaigiParticipantId(hostParticipantId);
     const inviteSecret = requireKaigiInviteSecretBase64Url(
@@ -5385,7 +5310,6 @@ const api: IrohaBridge = {
       kaigi_call: {
         schema: KAIGI_CALL_METADATA_SCHEMA,
         meetingCode: normalizeKaigiMeetingCode(meetingCode, normalizedCallId),
-        expiresAtMs,
         live: true,
         privacyMode: "transparent",
         peerIdentityReveal: "RevealAfterJoin",
@@ -5412,7 +5336,9 @@ const api: IrohaBridge = {
           title: title?.trim() || null,
           scheduledStartMs: normalizedScheduledStartMs,
           privacyMode: "Transparent",
-          roomPolicy: "authenticated",
+          // Guests sign their own join from the invite link. An authenticated
+          // room would first need a host transaction naming each guest account.
+          roomPolicy: "public",
           metadata: callMetadata,
         }),
       ],

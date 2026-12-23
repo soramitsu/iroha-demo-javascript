@@ -696,6 +696,10 @@ describe("KaigiView", () => {
   });
 
   it("uses the meeting options for the title and a scheduled start", async () => {
+    vi.useFakeTimers({
+      now: Date.parse("2030-01-02T09:00"),
+      toFake: ["Date"],
+    });
     const wrapper = mountView();
 
     await wrapper
@@ -712,6 +716,23 @@ describe("KaigiView", () => {
       scheduledStartMs: Date.parse("2030-01-02T09:30"),
     });
     expect(wrapper.get(".kaigi-stage-title").text()).toContain("Design review");
+  });
+
+  it("refuses a scheduled start the ledger would expire before anyone could join", async () => {
+    vi.useFakeTimers({
+      now: Date.parse("2030-01-02T09:00"),
+      toFake: ["Date"],
+    });
+    const wrapper = mountView();
+    await wrapper.get('.kaigi-options input[type="checkbox"]').setValue(true);
+    const startInput = wrapper.get('input[name="kaigiScheduledStart"]');
+    expect(startInput.attributes("max")).toBe("2030-01-03T08:59");
+
+    await startInput.setValue("2030-01-03T09:00");
+    await startMeeting(wrapper);
+
+    expect(createKaigiMeetingMock).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("Scheduled start is invalid.");
   });
 
   it("disables one-click meetings on unsupported endpoints and offers a manual connection", async () => {
@@ -1491,6 +1512,20 @@ describe("KaigiView", () => {
     expect(
       getButtonByText(wrapper, "Join now").attributes("disabled"),
     ).toBeDefined();
+    expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
+  });
+
+  it("offers no way to join a call the ledger already reports as expired", async () => {
+    const meeting = await getKaigiCallMock();
+    getKaigiCallMock.mockResolvedValue({ ...meeting, live: false });
+    window.location.hash = buildInviteHash();
+    const wrapper = mountView();
+    await flushPromises();
+
+    expect(
+      wrapper.findAll("button").map((button) => button.text()),
+    ).not.toContain("Join now");
+    expect(wrapper.text()).toContain("This meeting is not active.");
     expect(joinKaigiMeetingMock).not.toHaveBeenCalled();
   });
 

@@ -5,7 +5,8 @@ export const SCCP_NETWORK_ID =
 export const SCCP_NETWORK_HEX =
   "4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91";
 const HASH = "AB".repeat(32);
-const ACCOUNT = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const ACCOUNT =
+  "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
 
 export const sccpSnapshot = (): SccpSnapshot => ({
   capabilities: {

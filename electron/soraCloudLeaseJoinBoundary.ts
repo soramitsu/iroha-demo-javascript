@@ -1,3 +1,5 @@
+import type { buildSoracloudHfSharedLeaseJoinDraft } from "@iroha/iroha-js";
+
 export const SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL =
   "soracloud:confirm-hf-lease-join";
 
@@ -63,4 +65,108 @@ export const isSoraCloudLeaseJoinConfirmation = (
     isCanonicalText(record.baseFee) &&
     CANONICAL_QUANTITY.test(record.baseFee)
   );
+};
+
+type SoraCloudLeaseJoinPayload = ReturnType<
+  typeof buildSoracloudHfSharedLeaseJoinDraft
+>["payload"];
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Requires Torii's decoded draft to be exactly the join the wallet signed. */
+export const requireExactSoraCloudJoinInstruction = (
+  decoded: unknown,
+  expected: {
+    payload: SoraCloudLeaseJoinPayload;
+    signer: string;
+    signature: string;
+  },
+): Record<string, unknown> => {
+  if (!isPlainRecord(decoded)) {
+    throw new Error("SoraCloud lease draft instruction must be an object.");
+  }
+  const variants = Object.keys(decoded);
+  if (
+    variants.length !== 1 ||
+    variants[0] !== "JoinSoracloudHfSharedLease" ||
+    !isPlainRecord(decoded.JoinSoracloudHfSharedLease)
+  ) {
+    throw new Error(
+      "SoraCloud lease draft must decode as exactly JoinSoracloudHfSharedLease.",
+    );
+  }
+  const instruction = decoded.JoinSoracloudHfSharedLease;
+  const expectedKeys = [
+    "repo_id",
+    "resolved_revision",
+    "service_name",
+    "apartment_name",
+    "storage_class",
+    "lease_term_ms",
+    "lease_asset_definition_id",
+    "base_fee",
+    "provenance",
+  ];
+  if (
+    expectedKeys.some(
+      (field) => !Object.prototype.hasOwnProperty.call(instruction, field),
+    ) ||
+    Object.keys(instruction).some((field) => !expectedKeys.includes(field))
+  ) {
+    throw new Error("SoraCloud lease draft instruction has invalid fields.");
+  }
+  const storageClass = instruction.storage_class;
+  const expectedStorageClass =
+    expected.payload.storage_class[0].toUpperCase() +
+    expected.payload.storage_class.slice(1);
+  if (
+    !isPlainRecord(storageClass) ||
+    Object.keys(storageClass).length !== 2 ||
+    storageClass.type !== expectedStorageClass ||
+    storageClass.value !== null
+  ) {
+    throw new Error("SoraCloud lease draft storage class does not match.");
+  }
+  const provenance = instruction.provenance;
+  if (
+    !isPlainRecord(provenance) ||
+    Object.keys(provenance).length !== 2 ||
+    provenance.signer !== expected.signer ||
+    provenance.signature !== expected.signature
+  ) {
+    throw new Error("SoraCloud lease draft provenance does not match.");
+  }
+  const comparisons: Array<[unknown, unknown, string]> = [
+    [instruction.repo_id, expected.payload.repo_id, "repo_id"],
+    [
+      instruction.resolved_revision,
+      expected.payload.revision,
+      "resolved_revision",
+    ],
+    [instruction.service_name, expected.payload.service_name, "service_name"],
+    [
+      instruction.apartment_name,
+      expected.payload.apartment_name,
+      "apartment_name",
+    ],
+    [
+      instruction.lease_term_ms,
+      expected.payload.lease_term_ms,
+      "lease_term_ms",
+    ],
+    [
+      instruction.lease_asset_definition_id,
+      expected.payload.lease_asset_definition_id,
+      "lease_asset_definition_id",
+    ],
+    [instruction.base_fee, expected.payload.base_fee, "base_fee"],
+  ];
+  const mismatch = comparisons.find(([actual, wanted]) => actual !== wanted);
+  if (mismatch) {
+    throw new Error(
+      `SoraCloud lease draft ${mismatch[2]} does not match the reviewed join.`,
+    );
+  }
+  return decoded;
 };

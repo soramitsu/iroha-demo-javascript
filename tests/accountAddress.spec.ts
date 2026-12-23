@@ -17,6 +17,7 @@ describe("canonical account-address boundary", () => {
     });
     const expected = AccountAddress.fromAccount({
       publicKey: Buffer.from(SAMPLE_PUBLIC_KEY_HEX, "hex"),
+      algorithm: "ed25519",
     }).toI105(369);
 
     expect(derived).toEqual({
@@ -24,7 +25,7 @@ describe("canonical account-address boundary", () => {
       publicKeyHex: SAMPLE_PUBLIC_KEY_HEX,
       signingAlgorithm: "ed25519",
     });
-    expect(derived.accountId.startsWith("testu")).toBe(true);
+    expect(derived.accountId.startsWith("test")).toBe(true);
   });
 
   it("round-trips an exact canonical I105 literal", () => {

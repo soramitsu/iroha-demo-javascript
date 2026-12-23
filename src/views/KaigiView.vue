@@ -345,6 +345,7 @@
                 name="kaigiScheduledStart"
                 type="datetime-local"
                 step="60"
+                :max="latestScheduledStartInput"
               />
             </label>
           </div>
@@ -912,6 +913,10 @@ const manualAction = ref<ManualAction | null>(null);
 const meetingReceipt = ref("");
 const callConnectedAtMs = ref(0);
 const clockNowMs = ref(Date.now());
+/** Last whole minute at which a call created now would still be open. */
+const latestScheduledStartInput = computed(() =>
+  formatDateTimeLocalInput(computeKaigiMeetingExpiryMs(clockNowMs.value) - 1),
+);
 const remoteVideoMuted = ref(false);
 const remoteVideoStalled = ref(false);
 const remoteTrackRevision = ref(0);
@@ -2570,7 +2575,11 @@ const clearPackets = () => {
 
 const parseScheduledStartMs = () => {
   const timestampMs = Date.parse(scheduledStartInput.value);
-  if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+  if (
+    !Number.isFinite(timestampMs) ||
+    timestampMs <= 0 ||
+    timestampMs >= computeKaigiMeetingExpiryMs(Date.now())
+  ) {
     throw new Error(t("Scheduled start is invalid."));
   }
   return timestampMs;
@@ -2771,7 +2780,7 @@ const restoreLatestHostMeetingSession = async () => {
       inviteSecretBase64Url: sessionRecord.inviteSecretBase64Url,
     });
     requireCurrentOperation(isCurrent);
-    if (meeting.ended || isKaigiMeetingExpired(meeting)) {
+    if (!meeting.live || isKaigiMeetingExpired(meeting)) {
       await removePersistedHostSession(sessionRecord.callId);
       return;
     }
@@ -2791,7 +2800,7 @@ const restoreLatestHostMeetingSession = async () => {
     );
     hostMeetingKeys.value = sessionRecord.hostKaigiKeys;
     hostMeetingCreatedAtMs.value = sessionRecord.createdAtMs;
-    hostMeetingExpiresAtMs.value = sessionRecord.expiresAtMs;
+    hostMeetingExpiresAtMs.value = meeting.expiresAtMs;
     meetingTitle.value = meeting.title || "";
     scheduledStartInput.value = formatDateTimeLocalInput(
       meeting.scheduledStartMs,
@@ -2849,7 +2858,7 @@ const createMeetingLink = async () => {
     meetingReceipt.value = "";
 
     const createdAtMs = Date.now();
-    const expiresAtMs = computeKaigiMeetingExpiryMs(scheduledStartMs);
+    const expiresAtMs = computeKaigiMeetingExpiryMs(createdAtMs);
     const meetingCode = createKaigiMeetingCode();
     const callId = buildKaigiCallId(DEFAULT_KAIGI_CALL_DOMAIN, meetingCode);
     const inviteSecretBase64Url = createKaigiInviteSecretBase64Url();

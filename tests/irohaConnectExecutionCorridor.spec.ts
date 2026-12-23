@@ -21,13 +21,13 @@ import {
   deriveConnectDirectionKeys,
   encodeCiphertextConnectFrame,
   encryptConnectEnvelope,
-  generateConnectWalletKeyPair,
   hexToBytes,
   type ConnectEnvelopePayload,
   type ConnectPermissions,
   type ConnectPreview,
 } from "@/utils/soraswapConnectWire";
 import type { ConnectTransactionReview } from "@/types/connectTransactionReview";
+import { generateConnectAppKeyPair } from "./helpers/irohaConnectSession";
 import { TEST_TAIRA_NETWORK_ID } from "./helpers/networkIdentityFixture";
 
 const accountFor = (publicKeyHex: string) =>
@@ -35,9 +35,9 @@ const accountFor = (publicKeyHex: string) =>
     publicKeyHex,
     networkPrefix: 369,
   }).accountId;
-const ACCOUNT_A = accountFor(
-  "CE7FA46C9DCE7EA4B125E2E36BDB63EA33073E7590AC92816AE1E861B7048B03",
-);
+const ACCOUNT_A_PUBLIC_KEY_HEX =
+  "ce7fa46c9dce7ea4b125e2e36bdb63ea33073e7590ac92816ae1e861b7048b03";
+const ACCOUNT_A = accountFor(ACCOUNT_A_PUBLIC_KEY_HEX);
 const ACCOUNT_B = accountFor(
   "8E7FA46C9DCE7EA4B125E2E36BDB63EA33073E7590AC92816AE1E861B7048B03",
 );
@@ -139,6 +139,7 @@ const createHarness = (
     authorize,
     reviewTransaction,
     sign,
+    accountPublicKey: async () => ACCOUNT_A_PUBLIC_KEY_HEX,
     // Execution-size frames carry transaction requests only; raw signing is
     // never reached in these cases.
     resolveAccountSigningKey: async () => null,
@@ -163,7 +164,7 @@ const activate = async (
   boundary: IrohaConnectBoundary,
   permissions: ConnectPermissions | null = TX_PERMISSIONS,
 ): Promise<Session> => {
-  const appKeyPair = generateConnectWalletKeyPair();
+  const appKeyPair = generateConnectAppKeyPair();
   const nonce = new Uint8Array(16).fill(3);
   const preview = createConnectSessionPreview({
     networkId: NetworkId.parse(TEST_TAIRA_NETWORK_ID),
@@ -202,7 +203,7 @@ const activate = async (
     sid: preview.sidBase64Url,
     ...deriveConnectDirectionKeys(
       connectPreview,
-      approval.control.walletPublicKeyHex,
+      approval.control.walletCiphertextHex,
     ),
     nextAppSequence: 2,
     nextWalletSequence: 2,
@@ -453,7 +454,7 @@ describe(
       const { boundary, reviewTransaction } = createHarness();
       const session = await activate(boundary);
       vi.clearAllMocks();
-      const other = generateConnectWalletKeyPair();
+      const other = generateConnectAppKeyPair();
       void other;
       const payload = txPayload(largePayload());
       await expect(

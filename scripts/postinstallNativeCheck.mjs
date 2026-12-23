@@ -18,13 +18,14 @@ const REQUIRED_NATIVE_EXPORTS = [
   "buildTransactionPayload",
   "signQuotedTransactionPayload",
   "noritoDecodeInstruction",
+  "instructionJsonFromWirePair",
   "connectNoritoBridgeAbiVersion",
   "securePrivateFileAbiVersion",
   "securePrivateDirectoryEnsure",
   "securePrivateFileRead",
   "securePrivateFileWriteAtomic",
 ];
-const REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 33;
+const REQUIRED_CONNECT_NORITO_BRIDGE_ABI_VERSION = 34;
 const REQUIRED_SECURE_PRIVATE_FILE_ABI_VERSION = 1;
 
 const defaultLoadNativeModule = (nativeModulePath) => {

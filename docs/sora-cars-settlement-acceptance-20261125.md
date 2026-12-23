@@ -4,6 +4,10 @@
 
 All runs were local, on the fixture network `hash:97104D6D…B595#D2D3`. No release endpoint, funded account or ledger submission was involved, and the packaged app still write-authorizes only the TAIRA and Minamoto release origins.
 
+## Current Iroha, December 23
+
+**The wallet still refuses every settlement, and the November 20 capture can no longer be replayed.** Against Iroha `cf0ee26667`, `reviewTransactionPayload` has no game settlement review, so the wallet answers `INVALID_TRANSACTION`. Connect sessions now use ML-KEM-768, and account IDs have a new form, so `npm run verify:sora-cars-settlement` fails: the captured Open frame is refused with "open.app_pk must be 1184 bytes", and the captured account IDs no longer parse. Accepting a settlement needs a typed SDK review and a new capture from a game client on the current protocol.
+
 ## Combined tip with the takeover, November 27
 
 **Since the takeover, the wallet reviews a settlement only through the sibling SDK. With the I4 SDK it refuses the fork capture before consent.** The takeover (`623a728`, in shared master `8e401f8`) loads only the real sibling `../iroha` SDK, whose native addon must be built at that exact commit. So `387dcd29`, `IROHA_JS_SDK_ROOT` and the game SDK lineage can no longer reach any wallet build, and the sections after this one are historical.

@@ -6,10 +6,10 @@ import {
   readAccountActivity,
 } from "../electron/accountActivity";
 import { nodeFetch, ResponseByteLimitError } from "../electron/nodeFetch";
-import { buildCanonicalJsonRequest } from "@iroha/iroha-js/canonical-request";
+import { buildSignedToriiRequest } from "../electron/signedToriiRequest";
 
-vi.mock("@iroha/iroha-js/canonical-request", () => ({
-  buildCanonicalJsonRequest: vi.fn(async () => ({
+vi.mock("../electron/signedToriiRequest", () => ({
+  buildSignedToriiRequest: vi.fn(async () => ({
     method: "GET",
     headers: { "X-Iroha-Account": "signed-viewer" },
   })),
@@ -19,7 +19,8 @@ vi.mock("../electron/nodeFetch", () => ({
   ResponseByteLimitError: class extends Error {},
 }));
 
-const accountId = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const accountId =
+  "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
 const networkId =
   "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774";
 const hash = "ab".repeat(32);
@@ -154,6 +155,63 @@ describe("strict account activity projection", () => {
     );
   });
 
+  const feeReceipt = () => ({
+    version: 2,
+    source_id: hash.toUpperCase(),
+    dataspace_id: 7,
+    lane_id: 1,
+    block_height: 8,
+    debit_source: { kind: "account", value: accountId },
+    fee_asset_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+    program_revision: null,
+    lease_id: null,
+    fee_amount: "2.5",
+    settlement: { kind: "burn", value: null },
+    schedule: { tx_bytes_len: 900 },
+  });
+
+  it("keeps the settled fee that Torii attaches to the payer's debit row", () => {
+    const [row] = parseAccountActivity(
+      { ...page(), items: [{ ...item(), nexus_fee_receipt: feeReceipt() }] },
+      accountId,
+      25,
+    ).items;
+    expect(row.nexus_fee_receipt).toEqual({
+      version: 2,
+      source_id: hash.toUpperCase(),
+      block_height: 8,
+      debit_source: { kind: "account", value: accountId },
+      fee_asset_id: "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      fee_amount: "2.5",
+    });
+  });
+
+  it.each([
+    ["retired receipt version", { version: 1 }],
+    ["another block", { block_height: 9 }],
+    ["another payer", { debit_source: { kind: "account", value: "another" } }],
+    [
+      "a sponsor debit",
+      { debit_source: { kind: "sponsor_program", value: accountId } },
+    ],
+    ["another asset", { fee_asset_id: "66owaQmAQMuHxPzxUN3bqZ6FJfDa" }],
+    ["a noncanonical amount", { fee_amount: "2.50" }],
+    ["a malformed source", { source_id: hash }],
+  ])("rejects a fee receipt with %s", (_label, change) => {
+    expect(() =>
+      parseAccountActivity(
+        {
+          ...page(),
+          items: [
+            { ...item(), nexus_fee_receipt: { ...feeReceipt(), ...change } },
+          ],
+        },
+        accountId,
+        25,
+      ),
+    ).toThrow("current network contract");
+  });
+
   it("rejects a response with more rows than requested", () => {
     expect(() =>
       parseAccountActivity(
@@ -214,18 +272,19 @@ describe("bounded authenticated activity read", () => {
       decodedPage(),
     );
     const path = `/v1/accounts/${encodeURIComponent(accountId)}/history`;
-    expect(buildCanonicalJsonRequest).toHaveBeenCalledWith(
+    expect(buildSignedToriiRequest).toHaveBeenCalledWith(
       expect.objectContaining({
         accountId,
         method: "GET",
         path,
         privateKey: auth.privateKey,
+        signingAlgorithm: "ed25519",
         baseUrl: input.toriiUrl,
         query: new URLSearchParams("limit=25"),
       }),
     );
     expect(
-      String(vi.mocked(buildCanonicalJsonRequest).mock.calls[0][0].networkId),
+      String(vi.mocked(buildSignedToriiRequest).mock.calls[0][0].networkId),
     ).toBe(networkId);
     expect(fetchImpl).toHaveBeenCalledWith(
       `${input.toriiUrl}${path}?limit=25`,
@@ -254,7 +313,7 @@ describe("bounded authenticated activity read", () => {
       nextCursor: "another-page",
       total: undefined,
     });
-    const signed = vi.mocked(buildCanonicalJsonRequest).mock.calls[0][0];
+    const signed = vi.mocked(buildSignedToriiRequest).mock.calls[0][0];
     expect(signed.query).toEqual(new URLSearchParams({ limit: "25", cursor }));
     const url = new URL(String(fetchImpl.mock.calls[0][0]));
     expect(url.searchParams.get("cursor")).toBe(cursor);
@@ -349,7 +408,7 @@ describe("bounded authenticated activity read", () => {
       await expect(
         readAccountActivity({ ...input, ...invalid }, auth),
       ).rejects.toThrow("Invalid activity page");
-      expect(buildCanonicalJsonRequest).not.toHaveBeenCalled();
+      expect(buildSignedToriiRequest).not.toHaveBeenCalled();
       expect(nodeFetch).not.toHaveBeenCalled();
     },
   );

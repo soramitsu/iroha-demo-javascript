@@ -1,4 +1,11 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccountAddress } from "@iroha/iroha-js";
@@ -20,9 +27,10 @@ const PUBLIC_KEY = Buffer.from(
   "CE7FA46C9DCE7EA4B125E2E36BDB63EA33073E7590AC92816AE1E861B7048B03",
   "hex",
 );
-const ACCOUNT_ID = AccountAddress.fromAccount({ publicKey: PUBLIC_KEY }).toI105(
-  369,
-);
+const ACCOUNT_ID = AccountAddress.fromAccount({
+  publicKey: PUBLIC_KEY,
+  algorithm: "ed25519",
+}).toI105(369);
 const ACCOUNT_STORAGE_KEY = `account:${AccountAddress.parseEncoded(
   ACCOUNT_ID,
 ).address.canonicalHex()}`;
@@ -149,6 +157,134 @@ describe("SecureVault v1", () => {
     await expect(vault.listAccountSecretFlags([ACCOUNT_ID])).resolves.toEqual({
       [ACCOUNT_ID]: false,
     });
+  });
+
+  describe("Minamoto account migration", () => {
+    const publicKeyHex = PUBLIC_KEY.toString("hex").toUpperCase();
+    const previousName = `account:0x02000120${publicKeyHex.toLowerCase()}`;
+    const material = {
+      privateKeyHex: "12".repeat(32),
+      signingAlgorithm: "ed25519",
+    };
+    const writePreviousVault = async (
+      accountSecrets: Record<string, string> = {},
+    ) => {
+      const secret = Buffer.from(
+        JSON.stringify({
+          schema: "iroha-demo-account-secret/v1",
+          ...material,
+        }),
+      ).toString("base64");
+      const contents = JSON.stringify({
+        schema: "iroha-demo-secure-vault/v1",
+        accountSecrets: { [previousName]: secret, ...accountSecrets },
+        kaigiHostSessionSecrets: {},
+      });
+      await writeFile(vaultFile(tempDir), contents, "utf8");
+      return { contents, secret };
+    };
+    const savedSecrets = async () =>
+      JSON.parse(await readFile(vaultFile(tempDir), "utf8")).accountSecrets;
+
+    it("makes the stored secret available under the current account ID", async () => {
+      const { secret } = await writePreviousVault();
+      const vault = new SecureVault(tempDir);
+      await expect(
+        vault.getAccountSecretMaterial(ACCOUNT_ID),
+      ).resolves.toBeNull();
+
+      await vault.migrateMinamotoAccountSecrets([publicKeyHex]);
+
+      // Nothing was decrypted, and the previous entry is still there.
+      expect(safeStorageMock.decryptString).not.toHaveBeenCalled();
+      expect(await savedSecrets()).toEqual({
+        [previousName]: secret,
+        [ACCOUNT_STORAGE_KEY]: secret,
+      });
+      await expect(
+        new SecureVault(tempDir).getAccountSecretMaterial(ACCOUNT_ID),
+      ).resolves.toEqual(material);
+      expect(await readdir(tempDir)).toEqual(["secure-vault.json"]);
+    });
+
+    it("never replaces a current entry and moves only the named accounts", async () => {
+      const other = `account:0x02000120${"ab".repeat(32)}`;
+      const { contents } = await writePreviousVault({
+        [ACCOUNT_STORAGE_KEY]: "current",
+        [other]: "other",
+      });
+      const vault = new SecureVault(tempDir);
+      await vault.migrateMinamotoAccountSecrets([publicKeyHex]);
+      await vault.migrateMinamotoAccountSecrets([]);
+      expect(await readFile(vaultFile(tempDir), "utf8")).toBe(contents);
+    });
+
+    it("reports a failed write and succeeds when it is tried again", async () => {
+      const { contents } = await writePreviousVault();
+      const vault = new SecureVault(tempDir);
+      await chmod(tempDir, 0o500);
+      try {
+        await expect(
+          vault.migrateMinamotoAccountSecrets([publicKeyHex]),
+        ).rejects.toThrow();
+        expect(await readFile(vaultFile(tempDir), "utf8")).toBe(contents);
+        await expect(
+          vault.listAccountSecretFlags([ACCOUNT_ID]),
+        ).resolves.toEqual({ [ACCOUNT_ID]: false });
+      } finally {
+        await chmod(tempDir, 0o700);
+      }
+      await vault.migrateMinamotoAccountSecrets([publicKeyHex]);
+      expect(await savedSecrets()).toHaveProperty([ACCOUNT_STORAGE_KEY]);
+    });
+
+    it("does not mistake an unreadable vault for one without the secret", async () => {
+      await writeFile(vaultFile(tempDir), "{", "utf8");
+      await expect(
+        new SecureVault(tempDir).migrateMinamotoAccountSecrets([publicKeyHex]),
+      ).rejects.toThrow("could not be read");
+      expect(await readFile(vaultFile(tempDir), "utf8")).toBe("{");
+
+      safeStorageMock.isEncryptionAvailable.mockReturnValue(false);
+      await expect(
+        new SecureVault(tempDir, {
+          platform: "darwin",
+        }).migrateMinamotoAccountSecrets([publicKeyHex]),
+      ).rejects.toThrow(SECURE_VAULT_UNAVAILABLE_MESSAGE);
+    });
+
+    it("rejects anything but a canonical public key", async () => {
+      await writePreviousVault();
+      const vault = new SecureVault(tempDir);
+      for (const key of [publicKeyHex.toLowerCase(), "", `${publicKeyHex}00`]) {
+        await expect(
+          vault.migrateMinamotoAccountSecrets([key]),
+        ).rejects.toThrow("canonical Ed25519 keys");
+      }
+    });
+  });
+
+  it("keeps every entry when several writes overlap", async () => {
+    const vault = new SecureVault(tempDir);
+    const ids = Array.from({ length: 12 }, (_unused, index) =>
+      index.toString(16).padStart(32, "0"),
+    );
+    await Promise.all(
+      ids.map((secretId) =>
+        vault.storeKaigiHostSessionSecret({
+          secretId,
+          material: {
+            inviteSecretBase64Url: KAIGI_INVITE_SECRET,
+            hostKaigiKeys: {
+              publicKeyBase64Url: KAIGI_PUBLIC_KEY,
+              privateKeyBase64Url: KAIGI_PRIVATE_KEY,
+            },
+          },
+        }),
+      ),
+    );
+    const saved = JSON.parse(await readFile(vaultFile(tempDir), "utf8"));
+    expect(Object.keys(saved.kaigiHostSessionSecrets).sort()).toEqual(ids);
   });
 
   it("rejects an obsolete account-secret payload schema", async () => {

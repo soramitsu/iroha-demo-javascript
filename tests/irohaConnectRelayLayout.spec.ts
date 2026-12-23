@@ -1,131 +1,143 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  assertConnectSessionCommitment,
+  buildApprovePreimage,
+  bytesToHex,
   decodeConnectFrame,
+  deriveConnectDirectionKeys,
   encodeApproveConnectFrame,
   encodeCiphertextConnectFrame,
   encodeControlConnectFrame,
 } from "@/utils/soraswapConnectWire";
+import {
+  generateConnectAppKeyPair,
+  readIrohaConnectRelayFrameVectors,
+  readIrohaConnectSessionVectors,
+} from "./helpers/irohaConnectSession";
 
 /*
- * Frames captured from the live TAIRA Connect relay (https://taira.sora.org,
- * Torii 3ed2c80) on 2026-10-13. The relay decodes and re-encodes every frame,
- * so these bytes are its canonical layout: `[u8; 32]` is element-framed
- * (each byte a u64-length-prefixed element), while the Open constraints'
- * NetworkId stays a raw 32-byte payload.
+ * Iroha's Connect v1 vectors. Torii decodes and re-encodes every frame it
+ * relays, so the relay frames are its canonical layout: `[u8; 32]` is
+ * element-framed (each byte a u64-length-prefixed element), while the ML-KEM
+ * key and ciphertext and the Open constraints' NetworkId are raw payloads.
  */
-const LIVE_RELAYED_OPEN_HEX = [
-  "200100000000000001000000000000006601000000000000009201000000000000004201",
-  "000000000000007a01000000000000001e01000000000000005f01000000000000004001",
-  "000000000000009f0100000000000000550100000000000000840100000000000000f901",
-  "000000000000002301000000000000009f01000000000000007201000000000000001d01",
-  "00000000000000f101000000000000001f01000000000000007c01000000000000001701",
-  "00000000000000e601000000000000005e0100000000000000000100000000000000e701",
-  "00000000000000a90100000000000000c40100000000000000bd01000000000000002801",
-  "00000000000000b60100000000000000ea0100000000000000d001000000000000004701",
-  "00000000000000a804000000000000000000000008000000000000000100000000000000",
-  "8201000000000000000000007601000000000000000000006a0100000000000020010000",
-  "000000000100000000000000db0100000000000000c80100000000000000160100000000",
-  "0000000401000000000000003a01000000000000001a0100000000000000750100000000",
-  "000000bf0100000000000000960100000000000000290100000000000000cc0100000000",
-  "000000960100000000000000f60100000000000000430100000000000000bf0100000000",
-  "000000c10100000000000000fc0100000000000000350100000000000000ab0100000000",
-  "0000002b0100000000000000610100000000000000d70100000000000000610100000000",
-  "0000009c0100000000000000970100000000000000290100000000000000430100000000",
-  "000000470100000000000000900100000000000000420100000000000000ac0100000000",
-  "0000003c010000000000000000280000000000000020000000000000005c3e66c94e0790",
-  "79ff4fc46f59810b9c4ec7b2646dd45ce937831c0fdce20c9b010000000000000000",
-].join("");
-const LIVE_RELAY_CLOSE_HEX = [
-  "20010000000000000100000000000000af01000000000000008101000000000000006201",
-  "00000000000000a80100000000000000a70100000000000000b20100000000000000d001",
-  "00000000000000ec01000000000000004301000000000000008301000000000000007501",
-  "000000000000008c0100000000000000c90100000000000000e701000000000000008e01",
-  "00000000000000dc0100000000000000080100000000000000e50100000000000000b901",
-  "000000000000005901000000000000002001000000000000007e01000000000000000501",
-  "000000000000000801000000000000007c01000000000000008c01000000000000000201",
-  "00000000000000b001000000000000009d0100000000000000730100000000000000ae01",
-  "00000000000000df04000000000000000000000008000000000000000100000000000000",
-  "5f0000000000000000000000530000000000000003000000470000000000000004000000",
-  "00000000000000000200000000000000a20f20000000000000001800000000000000636f",
-  "6e6e6563745f7472616e73706f72745f636c6f736564010000000000000000",
-].join("");
-/** A wallet Approve the live relay verified and relayed to the app. */
-const LIVE_RELAYED_APPROVE_HEX = [
-  "200100000000000001000000000000009e0100000000000000ec01000000000000002801",
-  "000000000000004401000000000000003301000000000000006101000000000000004601",
-  "000000000000007c0100000000000000250100000000000000de01000000000000002401",
-  "000000000000006e01000000000000009a0100000000000000e701000000000000001e01",
-  "00000000000000450100000000000000620100000000000000ad0100000000000000c201",
-  "00000000000000e70100000000000000220100000000000000de0100000000000000a601",
-  "00000000000000990100000000000000cd01000000000000008901000000000000001d01",
-  "000000000000003a01000000000000001b01000000000000002701000000000000004601",
-  "000000000000000004000000000000000100000008000000000000000100000000000000",
-  "1e0400000000000000000000120400000000000001000000060400000000000020010000",
-  "000000000100000000000000a20100000000000000a101000000000000007d0100000000",
-  "000000a30100000000000000090100000000000000690100000000000000fa0100000000",
-  "0000003a0100000000000000640100000000000000080100000000000000c00100000000",
-  "000000d40100000000000000dd01000000000000005a0100000000000000bd0100000000",
-  "0000003e0100000000000000ef0100000000000000450100000000000000a80100000000",
-  "0000008d0100000000000000ea0100000000000000080100000000000000e70100000000",
-  "000000cb01000000000000004001000000000000003f0100000000000000820100000000",
-  "000000cc0100000000000000490100000000000000530100000000000000de0100000000",
-  "00000032600000000000000058000000000000007465737475efbe9b314eefbe9347efbe",
-  "8aefbe975135efbe9457efbe986654efbe9cefbdb7efbe8f5a66efbe83efbe883337efbe",
-  "8e7345efbe8d59efbe886b5a514aefbe9870efbe956eefbdbf6fefbe9c72515856464531",
-  "0100000000000000000100000000000000005c0200000000000004000000000000000000",
-  "000048020000000000004000000000000000010000000000000091010000000000000007",
-  "0100000000000000120100000000000000af0100000000000000a001000000000000003b",
-  "0100000000000000a50100000000000000000100000000000000b60100000000000000be",
-  "01000000000000006101000000000000003a0100000000000000660100000000000000d4",
-  "0100000000000000bb01000000000000000f0100000000000000ad0100000000000000b0",
-  "01000000000000008a0100000000000000580100000000000000a90100000000000000bf",
-  "0100000000000000390100000000000000ef01000000000000003b010000000000000031",
-  "0100000000000000c701000000000000005301000000000000001b01000000000000006d",
-  "01000000000000001301000000000000002701000000000000008401000000000000005b",
-  "0100000000000000f20100000000000000290100000000000000820100000000000000f8",
-  "01000000000000009c0100000000000000700100000000000000c201000000000000009e",
-  "01000000000000000b01000000000000003b010000000000000080010000000000000070",
-  "0100000000000000fe0100000000000000ee01000000000000002e010000000000000044",
-  "01000000000000002a01000000000000009c010000000000000076010000000000000041",
-  "010000000000000043010000000000000002010000000000000019010000000000000091",
-  "0100000000000000bc01000000000000008701000000000000009d01000000000000006f",
-  "0100000000000000f501000000000000000a",
-].join("");
-const LIVE_OPEN_SID_HEX =
-  "6692427a1e5f409f5584f9239f721df11f7c17e65e00e7a9c4bd28b6ead047a8";
-const LIVE_OPEN_APP_PK_HEX =
-  "dbc816043a1a75bf9629cc96f643bfc1fc35ab2b61d7619c972943479042ac3c";
-const LIVE_NETWORK_ID =
-  "hash:5C3E66C94E079079FF4FC46F59810B9C4EC7B2646DD45CE937831C0FDCE20C9B#44D9";
+const RELAY = readIrohaConnectRelayFrameVectors();
+const SESSION = readIrohaConnectSessionVectors();
 
-const fromHex = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"));
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+const fromHex = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"));
 const sidBase64Url = (hex: string) =>
   Buffer.from(hex, "hex").toString("base64url");
+const u64 = (value: number) => {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(value));
+  return bytes.toString("hex");
+};
+/** One Norito field: u64 byte length, then the bytes. */
+const field = (hex: string) => u64(hex.length / 2) + hex;
 
-/** `u64 len` + element-framed 32-byte array, as the relay requires. */
+/** `u64 len` + element-framed byte array, as the relay requires. */
 const elementFramed = (hex: string) =>
-  Buffer.concat(
-    Array.from(Buffer.from(hex, "hex"), (byte) =>
-      Buffer.from([1, 0, 0, 0, 0, 0, 0, 0, byte]),
-    ),
-  ).toString("hex");
+  Array.from(Buffer.from(hex, "hex"), (byte) => {
+    const element = Buffer.from([1, 0, 0, 0, 0, 0, 0, 0, byte]);
+    return element.toString("hex");
+  }).join("");
 
-describe("IrohaConnect live relay frame layout", () => {
-  it("decodes and byte-identically re-encodes a live relayed Open frame", () => {
-    const bytes = fromHex(LIVE_RELAYED_OPEN_HEX);
-    const frame = decodeConnectFrame(bytes);
+const ED25519_KEY_HEX =
+  "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+const signature = {
+  algorithmCode: 0,
+  signatureHex: "33".repeat(64),
+  signatureBase64: Buffer.from("33".repeat(64), "hex").toString("base64"),
+};
+
+describe("IrohaConnect v1 session vectors", () => {
+  it("accepts Iroha's SID commitment and refuses any changed input", () => {
+    const committed = {
+      sid: SESSION.sid_base64url,
+      networkId: SESSION.network_id,
+      appPublicKeyHex: SESSION.app_pk_hex,
+      nonceBase64Url: SESSION.nonce_base64url,
+    };
+    expect(() => assertConnectSessionCommitment(committed)).not.toThrow();
+    for (const changed of [
+      { appPublicKeyHex: generateConnectAppKeyPair().publicKeyHex },
+      { nonceBase64Url: Buffer.alloc(16, 3).toString("base64url") },
+      { nonceBase64Url: Buffer.alloc(16).toString("base64url") },
+      // The X25519-era key size no longer opens a session.
+      { appPublicKeyHex: "11".repeat(32) },
+    ]) {
+      expect(() =>
+        assertConnectSessionCommitment({ ...committed, ...changed }),
+      ).toThrow();
+    }
+  });
+
+  it("derives Iroha's direction keys from the ML-KEM-768 ciphertext", () => {
+    const keys = deriveConnectDirectionKeys(
+      { sid: SESSION.sid_base64url, privateKeyHex: SESSION.app_sk_hex },
+      SESSION.approval.wallet_ct_hex,
+    );
+    expect(bytesToHex(keys.appKey)).toBe(SESSION.k_app_hex);
+    expect(bytesToHex(keys.walletKey)).toBe(SESSION.k_wallet_hex);
+  });
+
+  it("builds Iroha's approval preimage around the wallet's own account key", () => {
+    const { approval } = SESSION;
+    const preimage = toHex(
+      buildApprovePreimage({
+        sid: SESSION.sid_base64url,
+        networkId: SESSION.network_id,
+        appPublicKeyHex: SESSION.app_pk_hex,
+        walletCiphertextHex: approval.wallet_ct_hex,
+        accountId: approval.account_id,
+        accountPublicKeyHex: ED25519_KEY_HEX,
+        relayToken: SESSION.tokens.relay,
+      }),
+    );
+    // The vector signs with ML-DSA and the wallet with Ed25519, so exactly the
+    // `account_public_key` value may differ.
+    const vectorKeyFrame = approval.account_public_key_frame_hex;
+    const [before, after] = approval.approve_preimage_hex.split(
+      field(vectorKeyFrame),
+    );
+    expect(after.length).toBeGreaterThan(0);
+    expect(preimage.startsWith(before)).toBe(true);
+    expect(preimage.endsWith(after)).toBe(true);
+
+    const keyFrame = preimage.slice(before.length + 16, -after.length);
+    expect(preimage.slice(before.length, before.length + 16)).toBe(
+      u64(keyFrame.length / 2),
+    );
+    // Same Norito header: magic, version, `PublicKey` schema, no compression.
+    expect(keyFrame.slice(0, 46)).toBe(vectorKeyFrame.slice(0, 46));
+    // Same COMPACT_LEN layout flag, then a count and one-byte-framed elements.
+    expect(keyFrame.slice(78, 80)).toBe(vectorKeyFrame.slice(78, 80));
+    expect(vectorKeyFrame.slice(80, 96)).toBe(u64(1953));
+    expect(vectorKeyFrame.slice(96, 100)).toBe("0104");
+    expect(keyFrame.slice(80)).toBe(
+      u64(33) +
+        Array.from(Buffer.from(`00${ED25519_KEY_HEX}`, "hex"), (byte) =>
+          Buffer.from([1, byte]).toString("hex"),
+        ).join(""),
+    );
+  });
+});
+
+describe("IrohaConnect relay frame layout", () => {
+  it("decodes and byte-identically re-encodes the relayed Open frame", () => {
+    const frame = decodeConnectFrame(fromHex(RELAY.open.hex));
     expect(frame).toEqual({
-      sid: sidBase64Url(LIVE_OPEN_SID_HEX),
-      sidHex: LIVE_OPEN_SID_HEX,
+      sid: sidBase64Url(RELAY.open.sid_hex),
+      sidHex: RELAY.open.sid_hex,
       direction: "app_to_wallet",
       seq: 1,
       kind: "control",
       control: {
         type: "open",
-        appPublicKeyHex: LIVE_OPEN_APP_PK_HEX,
-        constraints: { networkId: LIVE_NETWORK_ID },
+        appPublicKeyHex: RELAY.open.app_pk_hex,
+        constraints: { networkId: RELAY.network_id },
         appMeta: null,
         permissions: null,
       },
@@ -138,16 +150,16 @@ describe("IrohaConnect live relay frame layout", () => {
       seq: frame.seq,
       control: frame.control,
     });
-    expect(toHex(reencoded)).toBe(LIVE_RELAYED_OPEN_HEX);
+    expect(toHex(reencoded)).toBe(RELAY.open.hex);
     // frame.sid occupies 8 + 32 * 9 bytes, followed by the direction field.
-    expect(LIVE_RELAYED_OPEN_HEX.slice(0, 16)).toBe("2001000000000000");
-    expect(LIVE_RELAYED_OPEN_HEX.slice(16, 16 + 576)).toBe(
-      elementFramed(LIVE_OPEN_SID_HEX),
+    expect(RELAY.open.hex.slice(0, 16)).toBe(u64(288));
+    expect(RELAY.open.hex.slice(16, 16 + 576)).toBe(
+      elementFramed(RELAY.open.sid_hex),
     );
   });
 
-  it("decodes and byte-identically re-encodes a live relay Close frame", () => {
-    const frame = decodeConnectFrame(fromHex(LIVE_RELAY_CLOSE_HEX));
+  it("decodes and byte-identically re-encodes the relay's Close frame", () => {
+    const frame = decodeConnectFrame(fromHex(RELAY.close.hex));
     expect(frame).toMatchObject({
       direction: "app_to_wallet",
       seq: 1,
@@ -170,77 +182,66 @@ describe("IrohaConnect live relay frame layout", () => {
           control: frame.control,
         }),
       ),
-    ).toBe(LIVE_RELAY_CLOSE_HEX);
+    ).toBe(RELAY.close.hex);
   });
 
-  it("decodes and byte-identically re-encodes a live relayed Approve frame", () => {
-    const frame = decodeConnectFrame(fromHex(LIVE_RELAYED_APPROVE_HEX));
-    expect(frame).toMatchObject({
-      sidHex:
-        "9eec28443361467c25de246e9ae71e4562adc2e722dea699cd891d3a1b274600",
-      direction: "wallet_to_app",
-      seq: 1,
-      kind: "control",
-      control: {
-        type: "approve",
-        walletPublicKeyHex:
-          "a2a17da30969fa3a6408c0d4dd5abd3eef45a88dea08e7cb403f82cc4953de32",
-        permissions: null,
-        proof: null,
-        signature: {
-          algorithmCode: 0,
-          algorithmLabel: "Ed25519",
-          signatureHex:
-            "910712afa03ba500b6be613a66d4bb0fadb08a58a9bf39ef3b31c7531b6d1327" +
-            "845bf22982f89c70c29e0b3b8070feee2e442a9c764143021991bc879d6ff50a",
-        },
-      },
-    });
-    if (frame.control?.type !== "approve") throw new Error("expected Approve");
-    const reencoded = encodeApproveConnectFrame(frame.sid, frame.seq, {
-      walletPublicKeyHex: frame.control.walletPublicKeyHex,
-      accountId: frame.control.accountId,
-      signature: frame.control.signature,
-    });
-    expect(toHex(reencoded)).toBe(LIVE_RELAYED_APPROVE_HEX);
-    // sig_wallet: u32 Ed25519 discriminant, then u64 64 + element-framed bytes.
-    expect(LIVE_RELAYED_APPROVE_HEX).toContain(
-      "0400000000000000" +
-        "00000000" +
-        "4802000000000000" +
-        "4000000000000000" +
-        elementFramed(frame.control.signature.signatureHex),
+  it("encodes Approve in the layout of the relayed vector", () => {
+    const { approve } = RELAY;
+    const accountIdHex = Buffer.from(approve.account_id, "utf8").toString(
+      "hex",
     );
+    const frame = encodeApproveConnectFrame(
+      sidBase64Url(RELAY.open.sid_hex),
+      1,
+      {
+        walletCiphertextHex: approve.wallet_ct_hex,
+        accountId: approve.account_id,
+        accountPublicKeyHex: ED25519_KEY_HEX,
+        signature,
+      },
+    );
+    // wallet_ct (raw bytes) and account_id, exactly as the vector has them.
+    const leadingFields =
+      field(approve.wallet_ct_hex) + field(field(accountIdHex));
+    // Both vary only in the algorithm and key: an element-framed tag and key.
+    const vectorKeyField = approve.hex.split(leadingFields)[1];
+    expect(vectorKeyField?.slice(16, 50)).toBe(u64(1953) + elementFramed("04"));
+    expect(toHex(frame).split(leadingFields)[1]).toBe(
+      field(u64(33) + elementFramed(`00${ED25519_KEY_HEX}`)) +
+        field("00") + // permissions: None
+        field("00") + // proof: None
+        // sig_wallet: u32 Ed25519 discriminant, u64 64 + element-framed bytes.
+        field(
+          field("00000000") +
+            field(u64(64) + elementFramed(signature.signatureHex)),
+        ),
+    );
+    expect(decodeConnectFrame(frame).control).toMatchObject({
+      type: "approve",
+      walletCiphertextHex: approve.wallet_ct_hex,
+      accountId: approve.account_id,
+      accountPublicKeyHex: ED25519_KEY_HEX,
+      permissions: null,
+      proof: null,
+      signature: { ...signature, algorithmLabel: "Ed25519" },
+    });
+    // The vector's ML-DSA signature decodes nowhere in this wallet: it signs
+    // Connect approvals with Ed25519 only.
+    expect(() => decodeConnectFrame(fromHex(approve.hex))).toThrow(/Ed25519/u);
   });
 
   it("rejects the pre-relay raw [u8; 32] layout", () => {
-    const framed = fromHex(LIVE_RELAYED_OPEN_HEX);
+    const framed = fromHex(RELAY.open.hex);
     const raw = Buffer.concat([
       Buffer.from([32, 0, 0, 0, 0, 0, 0, 0]),
-      Buffer.from(LIVE_OPEN_SID_HEX, "hex"),
+      Buffer.from(RELAY.open.sid_hex, "hex"),
       framed.subarray(8 + 32 * 9),
     ]);
     expect(() => decodeConnectFrame(raw)).toThrow(/frame\.sid/u);
   });
 
-  it("element-frames Approve wallet keys and ciphertext frame sids", () => {
-    const sid = sidBase64Url(LIVE_OPEN_SID_HEX);
-    const walletPublicKeyHex = "11".repeat(31) + "22";
-    const approve = encodeApproveConnectFrame(sid, 1, {
-      walletPublicKeyHex,
-      accountId: "account",
-      signature: {
-        algorithmCode: 0,
-        signatureHex: "33".repeat(64),
-        signatureBase64: Buffer.from("33".repeat(64), "hex").toString("base64"),
-      },
-    });
-    expect(toHex(approve)).toContain(elementFramed(walletPublicKeyHex));
-    expect(decodeConnectFrame(approve).control).toMatchObject({
-      type: "approve",
-      walletPublicKeyHex,
-      accountId: "account",
-    });
+  it("element-frames ciphertext frame sids and Approve account keys", () => {
+    const sid = sidBase64Url(RELAY.open.sid_hex);
     const ciphertext = encodeCiphertextConnectFrame({
       sid,
       direction: "wallet_to_app",
@@ -248,7 +249,7 @@ describe("IrohaConnect live relay frame layout", () => {
       aead: new Uint8Array([1, 2, 3]),
     });
     expect(toHex(ciphertext).slice(16, 16 + 576)).toBe(
-      elementFramed(LIVE_OPEN_SID_HEX),
+      elementFramed(RELAY.open.sid_hex),
     );
     expect(decodeConnectFrame(ciphertext)).toMatchObject({
       sid,
@@ -256,9 +257,16 @@ describe("IrohaConnect live relay frame layout", () => {
       ciphertext: { aeadHex: "010203" },
     });
     // A relay-layout array whose element is not exactly one byte is rejected.
+    const approve = encodeApproveConnectFrame(sid, 1, {
+      walletCiphertextHex: RELAY.approve.wallet_ct_hex,
+      accountId: "account",
+      accountPublicKeyHex: ED25519_KEY_HEX,
+      signature,
+    });
     const corrupted = Uint8Array.from(approve);
     const firstElement =
-      toHex(approve).indexOf(elementFramed(walletPublicKeyHex)) / 2;
+      toHex(approve).indexOf(elementFramed(ED25519_KEY_HEX)) / 2;
+    expect(firstElement).toBeGreaterThan(0);
     corrupted[firstElement] = 2;
     expect(() => decodeConnectFrame(corrupted)).toThrow();
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ed25519, x25519 } from "@noble/curves/ed25519";
+import { ed25519 } from "@noble/curves/ed25519";
 import { AccountAddress, NetworkId } from "@iroha/iroha-js";
 import {
   OffchainSignaturePurposeV1,
@@ -17,12 +17,12 @@ import {
   decodeConnectEnvelope,
   decodeConnectFrame,
   decryptConnectEnvelope,
-  deriveConnectWalletDirectionKeys,
+  deriveConnectDirectionKeys,
   encodeApproveConnectFrame,
   encodeCiphertextConnectFrame,
   encodeConnectEnvelope,
   encryptConnectEnvelope,
-  generateConnectWalletKeyPair,
+  establishConnectWalletSession,
 } from "@/utils/soraswapConnectWire";
 import {
   IrohaConnectBoundary,
@@ -38,12 +38,15 @@ import {
   signingKeyResponseBody,
   walletRawSigningDependencies,
 } from "./helpers/irohaConnectRawSigning";
+import { generateConnectAppKeyPair } from "./helpers/irohaConnectSession";
 
 const NETWORK_PREFIX = 369;
 // The account's controller (transaction) key.
 const ACCOUNT_PRIVATE_KEY = new Uint8Array(32).fill(0x77);
+const ACCOUNT_PUBLIC_KEY = ed25519.getPublicKey(ACCOUNT_PRIVATE_KEY);
 const ACCOUNT_ID = AccountAddress.fromAccount({
-  publicKey: ed25519.getPublicKey(ACCOUNT_PRIVATE_KEY),
+  publicKey: ACCOUNT_PUBLIC_KEY,
+  algorithm: "ed25519",
 }).toI105(NETWORK_PREFIX);
 
 type SocketHandler = (event: Event | MessageEvent) => void;
@@ -103,19 +106,48 @@ class RecordingWebSocket {
 }
 
 describe("IrohaConnect linked SDK interoperability", () => {
-  it("wipes the generated X25519 private-key bytes after exporting the pair", () => {
-    const generatedPrivateKey = new Uint8Array(32).fill(0x5a);
-    const randomPrivateKey = vi
-      .spyOn(x25519.utils, "randomPrivateKey")
-      .mockReturnValue(generatedPrivateKey);
-    try {
-      const pair = generateConnectWalletKeyPair();
-      expect(pair.privateKeyHex).toBe("5a".repeat(32));
-      expect(pair.publicKeyHex).toMatch(/^[0-9a-f]{64}$/u);
-      expect(generatedPrivateKey).toEqual(new Uint8Array(32));
-    } finally {
-      randomPrivateKey.mockRestore();
-    }
+  it("encapsulates a fresh ML-KEM-768 secret per session that only the app key opens", () => {
+    const sid = Buffer.alloc(32, 0x21).toString("base64url");
+    const app = generateConnectAppKeyPair();
+    const establish = () =>
+      establishConnectWalletSession({
+        sid,
+        appPublicKeyHex: app.publicKeyHex,
+      });
+    const wallet = establish();
+    expect(wallet.walletCiphertextHex).toMatch(/^[0-9a-f]{2176}$/u);
+    expect(wallet.appKey).toHaveLength(32);
+    expect(wallet.appKey).not.toEqual(wallet.walletKey);
+    expect(
+      deriveConnectDirectionKeys(
+        { sid, privateKeyHex: app.privateKeyHex },
+        wallet.walletCiphertextHex,
+      ),
+    ).toEqual({ appKey: wallet.appKey, walletKey: wallet.walletKey });
+
+    const again = establish();
+    expect(again.walletCiphertextHex).not.toBe(wallet.walletCiphertextHex);
+    expect(again.appKey).not.toEqual(wallet.appKey);
+    // ML-KEM rejects implicitly: a foreign key derives unrelated keys.
+    expect(
+      deriveConnectDirectionKeys(
+        { sid, privateKeyHex: generateConnectAppKeyPair().privateKeyHex },
+        wallet.walletCiphertextHex,
+      ).appKey,
+    ).not.toEqual(wallet.appKey);
+  });
+
+  it.each([
+    ["an X25519-size key", "11".repeat(32), "1184"],
+    ["an all-zero key", "00".repeat(1184), "must not be all zero"],
+    ["unreduced coefficients", "ff".repeat(1184), "not a valid ML-KEM-768"],
+  ])("refuses to encapsulate to %s", (_name, appPublicKeyHex, message) => {
+    expect(() =>
+      establishConnectWalletSession({
+        sid: Buffer.alloc(32, 0x21).toString("base64url"),
+        appPublicKeyHex,
+      }),
+    ).toThrow(message);
   });
 
   it("enforces exact first-release Open signing grants", () => {
@@ -324,15 +356,10 @@ describe("IrohaConnect linked SDK interoperability", () => {
       ),
     );
     const relayToken = "relay-token-v1";
-    const appPrivateKey = new Uint8Array(32).fill(0x31);
     const preview = createConnectSessionPreview({
       networkId,
       node: "https://taira.sora.org",
       nonce: new Uint8Array(16).fill(0x42),
-      appKeyPair: {
-        privateKey: appPrivateKey,
-        publicKey: x25519.getPublicKey(appPrivateKey),
-      },
     });
     const session = createConnectAppSession({
       baseUrl: "https://taira.sora.org",
@@ -364,14 +391,17 @@ describe("IrohaConnect linked SDK interoperability", () => {
       },
     });
 
-    const walletPrivateKey = new Uint8Array(32).fill(0x53);
-    const walletPublicKey = x25519.getPublicKey(walletPrivateKey);
+    const { walletCiphertextHex, ...keys } = establishConnectWalletSession({
+      sid: preview.sidBase64Url,
+      appPublicKeyHex: bytesToHex(preview.appKeyPair.publicKey),
+    });
     const approvalPreimage = buildApprovePreimage({
       sid: preview.sidBase64Url,
       networkId: preview.networkId.toString(),
       appPublicKeyHex: bytesToHex(preview.appKeyPair.publicKey),
-      walletPublicKeyHex: bytesToHex(walletPublicKey),
+      walletCiphertextHex,
       accountId: ACCOUNT_ID,
+      accountPublicKeyHex: bytesToHex(ACCOUNT_PUBLIC_KEY),
       relayToken,
       permissions: null,
       proof: null,
@@ -384,8 +414,9 @@ describe("IrohaConnect linked SDK interoperability", () => {
     const approvalPromise = session.waitForApproval();
     socket.receive(
       encodeApproveConnectFrame(preview.sidBase64Url, 1, {
-        walletPublicKeyHex: bytesToHex(walletPublicKey),
+        walletCiphertextHex,
         accountId: ACCOUNT_ID,
+        accountPublicKeyHex: bytesToHex(ACCOUNT_PUBLIC_KEY),
         permissions: null,
         proof: null,
         signature: {
@@ -400,11 +431,6 @@ describe("IrohaConnect linked SDK interoperability", () => {
       accountId: ACCOUNT_ID,
     });
 
-    const keys = deriveConnectWalletDirectionKeys({
-      sid: preview.sidBase64Url,
-      appPublicKeyHex: bytesToHex(preview.appKeyPair.publicKey),
-      walletPrivateKeyHex: bytesToHex(walletPrivateKey),
-    });
     const replyWith = (signature: Uint8Array) => {
       const sequence = 2;
       socket.receive(
@@ -578,15 +604,10 @@ describe("IrohaConnect linked SDK interoperability", () => {
     );
     const relayToken = "relay-token-v1";
     const nonce = new Uint8Array(16).fill(0x42);
-    const appPrivateKey = new Uint8Array(32).fill(0x31);
     const preview = createConnectSessionPreview({
       networkId,
       node: "https://taira.sora.org",
       nonce,
-      appKeyPair: {
-        privateKey: appPrivateKey,
-        publicKey: x25519.getPublicKey(appPrivateKey),
-      },
     });
     const session = createConnectAppSession({
       baseUrl: "https://taira.sora.org",
@@ -637,6 +658,7 @@ describe("IrohaConnect linked SDK interoperability", () => {
         throw new Error("This session signs no transactions.");
       },
       sign: controllerSign,
+      accountPublicKey: async () => bytesToHex(ACCOUNT_PUBLIC_KEY),
       ...walletRawSigningDependencies({
         accountPrivateKey: ACCOUNT_PRIVATE_KEY,
         resolveAccountSigningKey: async () => walletCommittedState(),

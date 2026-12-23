@@ -65,6 +65,14 @@ export interface GameSettlementCapture {
   requestFrameBytes: number;
   requestFrameSha256: string;
   walletTransportPrivateKeyHex: string;
+  /** Null for v1 captures, which predate ML-KEM-768 Connect sessions. */
+  connectSession: GameSettlementConnectSession | null;
+}
+
+/** What an app holds after a wallet approves: enough to derive both keys. */
+export interface GameSettlementConnectSession {
+  appPrivateKeyHex: string;
+  walletCiphertextHex: string;
 }
 
 /** The subset of `src/utils/soraswapConnectWire.ts` the gate calls. */
@@ -72,7 +80,7 @@ export type GameSettlementWireModule = Pick<
   typeof import("../src/utils/soraswapConnectWire"),
   | "decodeConnectFrame"
   | "readIrohaConnectRelayFrame"
-  | "deriveConnectWalletDirectionKeys"
+  | "deriveConnectDirectionKeys"
   | "encryptConnectEnvelope"
   | "encodeCiphertextConnectFrame"
   | "decryptConnectEnvelope"
@@ -119,7 +127,7 @@ export function deriveRelayedSettlementRequestFrame(
   input: {
     open: Uint8Array;
     payload: Uint8Array;
-    walletTransportPrivateKeyHex?: string;
+    connectSession: GameSettlementConnectSession | null;
     sequence?: number;
   },
 ): Uint8Array;
@@ -129,7 +137,7 @@ export function decryptRelayedSettlementRequestFrame(
   input: {
     open: Uint8Array;
     frame: Uint8Array;
-    walletTransportPrivateKeyHex?: string;
+    connectSession: GameSettlementConnectSession | null;
   },
 ): Buffer;
 

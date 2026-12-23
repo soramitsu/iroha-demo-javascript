@@ -12,6 +12,7 @@ import { getTrustedEndpointIdentityScopeInput } from "@/utils/endpointScope";
 import {
   assertConnectSessionCommitment,
   bytesToHex,
+  CONNECT_APP_PUBLIC_KEY_BYTES,
 } from "@/utils/soraswapConnectWire";
 
 export type IrohaConnectRole = "app" | "wallet";
@@ -369,7 +370,7 @@ export const parseIrohaConnectUri = (input: string): ParsedIrohaConnectUri => {
   const appPublicKeyBase64Url = requireConnectParam(query, "app_pk");
   const appPublicKey = decodeCanonicalBase64Url(
     appPublicKeyBase64Url,
-    32,
+    CONNECT_APP_PUBLIC_KEY_BYTES,
     "IrohaConnect app_pk",
   );
   const nonceBase64Url = requireConnectParam(query, "nonce");

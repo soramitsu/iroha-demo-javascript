@@ -71,6 +71,7 @@ const subscriptionRecord = (subscriptionId: string): SubscriptionListItemView =>
     subscription: {
       status: { status: "active", value: null },
       plan_id: `${subscriptionId}-plan`,
+      failure_count: 0,
     },
     invoice: null,
     plan: null,
@@ -347,6 +348,35 @@ describe("SubscriptionHubView live capability gating", () => {
 
     expect(wrapper.find("form").exists()).toBe(true);
     expect(wrapper.text()).not.toContain("Subscription writes unavailable");
+  });
+
+  it.each([
+    ["a past-due subscription", { status: "past_due", failure_count: 1 }],
+    ["a payment retry in its grace period", { failure_count: 1 }],
+  ])("offers only cancellation for %s", async (_label, change) => {
+    const record = subscriptionRecord("subscription-live");
+    record.subscription = {
+      ...record.subscription,
+      failure_count: change.failure_count,
+      ...("status" in change
+        ? { status: { status: change.status, value: null } }
+        : {}),
+    };
+    vi.mocked(listSubscriptions).mockResolvedValue({
+      items: [record],
+      total: 1,
+    });
+    vi.mocked(listSubscriptionPlans).mockResolvedValue({ items: [], total: 0 });
+    const wrapper = await mountView(true);
+    const disabled = (text: string) =>
+      wrapper
+        .findAll("button")
+        .find((button) => button.text() === text)!
+        .attributes("disabled") !== undefined;
+
+    expect(disabled("Pause")).toBe(true);
+    expect(disabled("Charge now")).toBe(true);
+    expect(disabled("Cancel at period end")).toBe(false);
   });
 
   it("preserves exact invoice quantities and the Unix epoch", async () => {

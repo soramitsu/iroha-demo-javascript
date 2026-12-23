@@ -18,9 +18,10 @@ vi.mock("@iroha/iroha-js", async (importOriginal) => ({
   buildTransactionPayload: buildTransactionPayloadMock,
 }));
 
-const PUBLIC_KEY_HEX =
-  "CE7FA46C9DCE7EA4B125E2E36BDB63EA33073E7590AC92816AE1E861B7048B03";
 const PRIVATE_KEY = Buffer.alloc(32, 17);
+// The Ed25519 public key of PRIVATE_KEY.
+const PUBLIC_KEY_HEX =
+  "D04AB232742BB4AB3A1368BD4615E4E6D0224AB71A016BAF8520A332C9778737";
 const AUTHORITY = deriveAccountAddressView({
   publicKeyHex: PUBLIC_KEY_HEX,
   networkPrefix: 369,
@@ -39,6 +40,7 @@ describe("canonical transaction fee quotes", () => {
         networkPrefix: 369,
         instructions: [],
         privateKey: PRIVATE_KEY,
+        privateKeyAlgorithm: "ed25519",
         metadata: {},
       }),
     ).toThrow("account address literals must not include '@domain'");
@@ -57,10 +59,17 @@ describe("canonical transaction fee quotes", () => {
       networkPrefix: 369,
       instructions: [wire.instruction],
       privateKey: PRIVATE_KEY,
+      privateKeyAlgorithm: "ed25519",
       metadata: { purpose: "test" },
     });
 
     expect(result.authority).toBe(AUTHORITY);
+    // Torii bills and checks the witness key: an account ID commits to its key
+    // without containing it.
+    expect(result.authorityWitness).toEqual({
+      kind: "Single",
+      payload: `ed0120${PUBLIC_KEY_HEX}`,
+    });
     expect(buildTransactionPayloadMock).toHaveBeenCalledWith(
       expect.objectContaining({
         authority: AUTHORITY,

@@ -1338,6 +1338,7 @@ const startWallet = async ({
       );
       return { ...input };
     },
+    accountPublicKey: async () => publicKeyHex.toLowerCase(),
     // Stands in for the main-process native dialog: record exactly what it
     // would receive, then answer from the case plan.
     authorize: async (confirmation) => {

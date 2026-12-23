@@ -20,7 +20,8 @@ const otherNetworkId = NetworkId.fromBytes(new Uint8Array(32).fill(11)).literal;
 const chainId = "fc56984b-2be7-431d-840e-21514d1883f0";
 const archivedGenesis =
   "hash:CC62233AC63EC4131207A35C28B84D5FB22F0C954BD7B2D0F2EDC50541117121#1C42";
-const escrow = "testuﾛ1NrﾑﾛﾔﾎRﾓMNｹEﾔﾙﾗdｶrﾎuﾑﾚcﾔKfﾆyﾓｸjVﾌTﾙﾖｾﾋｷGK5P4K";
+const escrow =
+  "testQｹｷWFDZyﾊ3jhfYvﾄ3ﾄNSrｱiﾘﾋw8ｽrｸNYﾊﾖｽ6ETﾋQkhﾄﾂｵﾗMｽaHnｿ5ﾛ1ﾘpｾ597M2EB";
 
 const network = {
   toriiUrl: "https://taira.sora.org",
@@ -36,7 +37,7 @@ const governanceCapabilities = (id = networkId) => ({
   current_height: "42000",
   network_prefix: "369",
   abi_version: "1",
-  data_model_version: "4",
+  data_model_version: "5",
   proposal_backed_referendum_ballots_supported: false,
   standalone_plain_ballots_supported: true,
   standalone_zk_ballots_supported: false,

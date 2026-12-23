@@ -8,10 +8,18 @@ import { extractTransferInsight } from "@/utils/transactions";
 
 describe("extractTransferInsight", () => {
   const aliceAccountId = AccountAddress.fromAccount({
-    publicKey: generateKeyPair({ seed: Buffer.alloc(32, 1) }).publicKey,
+    publicKey: generateKeyPair({
+      seed: Buffer.alloc(32, 1),
+      algorithm: "ed25519",
+    }).publicKey,
+    algorithm: "ed25519",
   }).toI105(369);
   const bobAccountId = AccountAddress.fromAccount({
-    publicKey: generateKeyPair({ seed: Buffer.alloc(32, 2) }).publicKey,
+    publicKey: generateKeyPair({
+      seed: Buffer.alloc(32, 2),
+      algorithm: "ed25519",
+    }).publicKey,
+    algorithm: "ed25519",
   }).toI105(369);
   const baseTx = {
     instructions: [

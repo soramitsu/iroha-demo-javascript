@@ -146,6 +146,7 @@ export const createCurrentReadApiFixture = async ({ tls, networkId }) => {
       "x-iroha-signature",
       "x-iroha-timestamp-ms",
       "x-iroha-nonce",
+      "x-iroha-public-key",
     ].every(
       (name) =>
         typeof req.headers[name] === "string" && req.headers[name].length > 0,

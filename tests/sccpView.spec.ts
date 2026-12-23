@@ -65,6 +65,14 @@ describe("SCCP public metadata", () => {
     await wrapper.get('[data-testid="sccp-network"]').setValue("ton-mainnet");
     await flushPromises();
     expect(readMock.mock.lastCall?.[0].network).toBe("ton-mainnet");
+    await wrapper.get('[data-testid="sccp-network"]').setValue("ton-testnet");
+    await flushPromises();
+    expect(readMock.mock.lastCall?.[0].network).toBe("ton-testnet");
+    await wrapper
+      .get('[data-testid="sccp-network"]')
+      .setValue("ton-testnet-kusd");
+    await flushPromises();
+    expect(readMock.mock.lastCall?.[0].network).toBe("ton-testnet-kusd");
     expect(wrapper.findAll('[data-testid="sccp-route"]')).toHaveLength(0);
     wrapper.unmount();
   });

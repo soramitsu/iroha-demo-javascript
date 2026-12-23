@@ -1,4 +1,4 @@
-import type { TransactionReview as ConnectTransactionReview } from "@iroha/iroha-js";
+import type { ConnectTransactionReview } from "./connectTransactionReview";
 import type { OfflineBridge } from "./offline";
 import type { SccpBridge } from "./sccp";
 import type { BackupBridge } from "./backup";
@@ -750,6 +750,9 @@ export interface IrohaBridge
   listAccountSecretFlags(input: {
     accountIds: string[];
   }): Promise<Record<string, boolean>>;
+  migrateMinamotoAccountSecrets(input: {
+    publicKeysHex: string[];
+  }): Promise<void>;
   copyTextToClipboard(input: { text: string }): Promise<void>;
   deriveAccountAddress(input: {
     publicKeyHex: string;

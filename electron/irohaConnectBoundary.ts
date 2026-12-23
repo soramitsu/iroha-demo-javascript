@@ -11,13 +11,13 @@ import {
   decodeConnectCiphertextFrame,
   decodeConnectFrame,
   decryptConnectEnvelope,
-  deriveConnectWalletDirectionKeys,
   encodeApproveConnectFrame,
   encodeCiphertextConnectFrame,
   encodeControlConnectFrame,
   encryptConnectEnvelope,
-  generateConnectWalletKeyPair,
+  establishConnectWalletSession,
   hexToBytes,
+  CONNECT_APP_PUBLIC_KEY_BYTES,
   IROHA_CONNECT_MAX_FRAME_BYTES,
   type ConnectEnvelopePayload,
   type ConnectPermissions,
@@ -31,7 +31,10 @@ import {
 } from "../src/utils/connectTransactionReview";
 import type { ConnectTransactionReview } from "../src/types/connectTransactionReview";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
-import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
+import {
+  deriveAccountAddressView,
+  normalizeCanonicalAccountIdLiteral,
+} from "./accountAddress";
 import {
   OffchainSigningRefusal,
   assertConnectRawDomainTagSignable,
@@ -409,6 +412,11 @@ export type IrohaConnectBoundaryDependencies = {
     message: Uint8Array,
   ): Promise<ConnectWalletSignature>;
   /**
+   * Lowercase hex of the Ed25519 public key that controls the account and that
+   * `sign` signs with. Called only after the session was approved.
+   */
+  accountPublicKey(context: IrohaConnectWalletContext): Promise<string>;
+  /**
    * Read the account's registered off-chain signing key from committed state;
    * `null` when the account has none. A public read: the boundary passes only
    * a context `assertContext` has just verified.
@@ -445,11 +453,12 @@ type PendingSession = {
   generation: number;
   context: IrohaConnectWalletContext;
   sid: string;
-  walletPublicKeyHex: string;
+  appPublicKeyHex: string;
+  relayToken: string;
+  walletCiphertextHex: string;
   appKey: Uint8Array;
   walletKey: Uint8Array;
   permissions: ConnectPermissions | null;
-  approvalPreimage: Uint8Array;
   expiresAtMs: number;
 };
 
@@ -603,6 +612,31 @@ const normalizeContext = (
   };
 };
 
+/**
+ * The Approve frame names the key that controls the account. The account ID is
+ * only a commitment to it, so the wallet recomputes the ID from the key and
+ * refuses to approve with any other key.
+ */
+const requireAccountControllerKey = (
+  context: IrohaConnectWalletContext,
+  publicKeyHex: string,
+): string => {
+  if (
+    typeof publicKeyHex !== "string" ||
+    !LOWER_HEX_ED25519_PUBLIC_KEY.test(publicKeyHex) ||
+    deriveAccountAddressView({
+      publicKeyHex,
+      networkPrefix: context.networkPrefix,
+      signingAlgorithm: "ed25519",
+    }).accountId !== context.accountId
+  ) {
+    throw new Error(
+      "The wallet's account key does not control the approved account.",
+    );
+  }
+  return publicKeyHex;
+};
+
 const contextKey = (context: IrohaConnectWalletContext) =>
   createHash("sha256")
     .update(
@@ -691,7 +725,7 @@ export class IrohaConnectBoundary {
     const appPublicKeyHex = normalizeText(
       input.appPublicKeyHex,
       "appPublicKeyHex",
-      128,
+      CONNECT_APP_PUBLIC_KEY_BYTES * 2,
     );
     const nonceBase64Url = normalizeText(
       input.nonceBase64Url,
@@ -715,25 +749,10 @@ export class IrohaConnectBoundary {
         "The verified IrohaConnect context changed the requested NetworkId.",
       );
     }
-    const walletKeyPair = generateConnectWalletKeyPair();
-    const directionKeys = deriveConnectWalletDirectionKeys({
-      sid,
-      appPublicKeyHex,
-      walletPrivateKeyHex: walletKeyPair.privateKeyHex,
-    });
-    let approvalPreimage: Uint8Array | null = null;
+    const { walletCiphertextHex, appKey, walletKey } =
+      establishConnectWalletSession({ sid, appPublicKeyHex });
     let transferred = false;
     try {
-      approvalPreimage = buildApprovePreimage({
-        sid,
-        networkId: expectedNetworkId,
-        appPublicKeyHex,
-        walletPublicKeyHex: walletKeyPair.publicKeyHex,
-        accountId: verifiedContext.accountId,
-        relayToken,
-        permissions: null,
-        proof: null,
-      });
       const approvalToken = this.#uniqueToken();
       this.#pendingSessions.set(approvalToken, {
         approvalToken,
@@ -741,20 +760,20 @@ export class IrohaConnectBoundary {
         generation,
         context: verifiedContext,
         sid,
-        walletPublicKeyHex: walletKeyPair.publicKeyHex,
-        appKey: directionKeys.appKey,
-        walletKey: directionKeys.walletKey,
+        appPublicKeyHex,
+        relayToken,
+        walletCiphertextHex,
+        appKey,
+        walletKey,
         permissions,
-        approvalPreimage,
         expiresAtMs: this.#dependencies.now() + SESSION_APPROVAL_TTL_MS,
       });
       transferred = true;
       return { approvalToken };
     } finally {
       if (!transferred) {
-        directionKeys.appKey.fill(0);
-        directionKeys.walletKey.fill(0);
-        approvalPreimage?.fill(0);
+        appKey.fill(0);
+        walletKey.fill(0);
       }
     }
   }
@@ -777,6 +796,7 @@ export class IrohaConnectBoundary {
     }
     this.#pendingSessions.delete(approvalToken);
     this.#authorizingSessions.set(approvalToken, pending);
+    let approvalPreimage: Uint8Array | null = null;
     let promoted = false;
     try {
       this.#requireNotExpired(
@@ -804,10 +824,27 @@ export class IrohaConnectBoundary {
         await this.#dependencies.assertContext(pending.context),
       );
       this.#requireContextKey(contextKey(verifiedContext));
+      const accountPublicKeyHex = requireAccountControllerKey(
+        verifiedContext,
+        await this.#dependencies.accountPublicKey(verifiedContext),
+      );
+      this.#requireGeneration(pending.generation);
+      this.#requireContextKey(pending.contextKey);
+      approvalPreimage = buildApprovePreimage({
+        sid: pending.sid,
+        networkId: verifiedContext.networkId,
+        appPublicKeyHex: pending.appPublicKeyHex,
+        walletCiphertextHex: pending.walletCiphertextHex,
+        accountId: verifiedContext.accountId,
+        accountPublicKeyHex,
+        relayToken: pending.relayToken,
+        permissions: null,
+        proof: null,
+      });
       const signature = copySignature(
         await this.#dependencies.sign(
           verifiedContext,
-          Uint8Array.from(pending.approvalPreimage),
+          Uint8Array.from(approvalPreimage),
         ),
       );
       this.#requireGeneration(pending.generation);
@@ -828,8 +865,9 @@ export class IrohaConnectBoundary {
         this.#requireContextKey(pending.contextKey);
       }
       const frame = encodeApproveConnectFrame(pending.sid, 1, {
-        walletPublicKeyHex: pending.walletPublicKeyHex,
+        walletCiphertextHex: pending.walletCiphertextHex,
         accountId: verifiedContext.accountId,
+        accountPublicKeyHex,
         permissions: null,
         proof: null,
         signature,
@@ -858,7 +896,7 @@ export class IrohaConnectBoundary {
       if (this.#authorizingSessions.get(approvalToken) === pending) {
         this.#authorizingSessions.delete(approvalToken);
       }
-      pending.approvalPreimage.fill(0);
+      approvalPreimage?.fill(0);
       if (!promoted) {
         pending.appKey.fill(0);
         pending.walletKey.fill(0);
@@ -1631,12 +1669,10 @@ export class IrohaConnectBoundary {
     this.#pendingSessions.forEach((pending) => {
       pending.appKey.fill(0);
       pending.walletKey.fill(0);
-      pending.approvalPreimage.fill(0);
     });
     this.#authorizingSessions.forEach((pending) => {
       pending.appKey.fill(0);
       pending.walletKey.fill(0);
-      pending.approvalPreimage.fill(0);
     });
     this.#sessions.forEach((session) => {
       session.requestSlot?.request?.message.fill(0);

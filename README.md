@@ -4,7 +4,8 @@ Electron + Vue 3 wallet for the current Iroha API in the sibling `../iroha`
 checkout. This is a first-release codebase: current Torii, Norito, and
 `@iroha/iroha-js` contracts are the only supported contracts. Historical route
 adapters, transaction encodings, proof formats, and migration paths are not
-shipped.
+shipped. The one exception is saved Minamoto accounts whose IDs predate key
+commitments: the wallet moves them to their current IDs when it starts.
 
 ## Requirements
 

@@ -235,7 +235,9 @@ const counterpartyLabel = (item: AccountActivityItem) => {
       : t("Network activity"))
   );
 };
-const amountLabel = (item: AccountActivityItem) =>
+const amountLabel = (
+  item: Pick<AccountActivityItem, "amount" | "asset_definition_id">,
+) =>
   item.amount !== undefined && item.asset_definition_id
     ? `${formatDisplayQuantity(item.amount, localeStore.current)} ${formatAssetDisplayLabel(item.asset_definition_id)}`
     : t("Unavailable");
@@ -258,6 +260,17 @@ const detailItems = computed(() => {
   const unavailable = t("Unavailable");
   return [
     { label: t("Amount"), value: amountLabel(row) },
+    ...(row.nexus_fee_receipt
+      ? [
+          {
+            label: t("Fee"),
+            value: amountLabel({
+              amount: row.nexus_fee_receipt.fee_amount,
+              asset_definition_id: row.nexus_fee_receipt.fee_asset_id,
+            }),
+          },
+        ]
+      : []),
     {
       label: t("Asset Definition ID"),
       value: row.asset_definition_id || unavailable,

@@ -1,10 +1,14 @@
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { x25519 } from "@noble/curves/ed25519";
 import { blake2b } from "@noble/hashes/blake2b";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import { NetworkId } from "@iroha/iroha-js/connect-browser";
 const NETWORK_ID_BYTE_LENGTH = 32;
+
+/** ML-KEM-768 sizes of the Connect v1 key exchange. */
+export const CONNECT_APP_PUBLIC_KEY_BYTES = 1184;
+export const CONNECT_WALLET_CIPHERTEXT_BYTES = 1088;
 
 export type ConnectDirection = "app_to_wallet" | "wallet_to_app";
 
@@ -127,8 +131,11 @@ export interface ConnectEnvelopeSummary {
 export type ConnectControlPayload =
   | {
       type: "approve";
-      walletPublicKeyHex: string;
+      /** ML-KEM-768 ciphertext encapsulated to the app's Open key. */
+      walletCiphertextHex: string;
       accountId: string;
+      /** The key that controls `accountId` and signs the approval preimage. */
+      accountPublicKeyHex: string;
       permissions: ConnectPermissions | null;
       proof: ConnectSignInProof | null;
       signature: ConnectWalletSignature;
@@ -232,18 +239,25 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const APPROVE_DOMAIN = encoder.encode("iroha-connect|approve|v1");
 const RELAY_AUTH_DOMAIN = encoder.encode("iroha-connect|relay-auth|v1");
-const SALT_PREFIX = encoder.encode("iroha-connect|salt|");
+const KEM_LABEL = encoder.encode("ml-kem-768");
+const SALT_PREFIX = encoder.encode("iroha-connect|salt|ml-kem-768|");
 const APP_INFO = encoder.encode("iroha-connect|k_app");
 const WALLET_INFO = encoder.encode("iroha-connect|k_wallet");
-const X25519_HKDF_SALT = encoder.encode("iroha:x25519:hkdf:v1");
-const X25519_HKDF_INFO = encoder.encode("iroha:x25519:session-key");
 const NORITO_MAGIC = encoder.encode("NRT0");
 const CONNECT_AAD_PREFIX = encoder.encode("connect:v1");
-const CONNECT_SID_PREFIX = encoder.encode("iroha-connect|sid|");
+const CONNECT_SID_PREFIX = encoder.encode("iroha-connect|sid|ml-kem-768|");
 const ENVELOPE_V1_SCHEMA = Uint8Array.from([
   0x69, 0x47, 0xaf, 0xe3, 0xe8, 0xa8, 0x54, 0x46, 0xd6, 0xa3, 0xee, 0x7b, 0xb1,
   0xa3, 0x7c, 0x0a,
 ]);
+// Norito schema hash of `iroha_crypto::PublicKey`: the first 16 bytes of
+// SHA-256("norito:v1:type-name\0" || type name).
+const PUBLIC_KEY_SCHEMA = sha256(
+  encoder.encode("norito:v1:type-name\0iroha_crypto::PublicKey"),
+).slice(0, 16);
+const NORITO_COMPACT_LEN_FLAG = 0x02;
+/** Norito `PublicKey` wire tag of Ed25519, the wallet's only Connect signer. */
+const ED25519_PUBLIC_KEY_TAG = 0;
 const CRC64_XZ_POLY = 0xc96c5795d7870f42n;
 const CRC64_XZ_INIT = 0xffff_ffff_ffff_ffffn;
 
@@ -562,6 +576,24 @@ export const crc64Xz = (bytes: Uint8Array) => {
   return ((BigInt(high) << 32n) | BigInt(low)) ^ CRC64_XZ_INIT;
 };
 
+/** One uncompressed Norito v0.0 frame: 40-byte header, then the payload. */
+const encodeNoritoFrame = (
+  schema: Uint8Array,
+  payload: Uint8Array,
+  layoutFlags: number,
+) => {
+  const out = new Uint8Array(40 + payload.length);
+  const view = new DataView(out.buffer);
+  out.set(NORITO_MAGIC, 0);
+  // Bytes 4-5 are the version and byte 22 the compression; all stay zero.
+  out.set(schema, 6);
+  view.setBigUint64(23, BigInt(payload.length), true);
+  view.setBigUint64(31, crc64Xz(payload), true);
+  out[39] = layoutFlags;
+  out.set(payload, 40);
+  return out;
+};
+
 const encodeDirection = (value: ConnectDirection) =>
   encodeU32(value === "wallet_to_app" ? 1 : 0);
 
@@ -652,6 +684,88 @@ const exactNetworkIdBytes = (networkId: string, label = "networkId") => {
 const encodeConstraintsPayload = (networkId: string) =>
   encodeStruct([exactNetworkIdBytes(networkId, "open.constraints.network_id")]);
 
+/**
+ * An app's ML-KEM-768 encapsulation key: exact length, not all zero, and every
+ * coefficient reduced (the FIPS 203 modulus check `prepare` performs).
+ */
+const requireConnectAppPublicKey = (
+  publicKeyHex: string,
+  label: string,
+): Uint8Array => {
+  const publicKey = requireByteLength(
+    hexToBytes(publicKeyHex),
+    CONNECT_APP_PUBLIC_KEY_BYTES,
+    label,
+  );
+  if (!publicKey.some(Boolean)) {
+    throw new RangeError(`${label} must not be all zero`);
+  }
+  try {
+    ml_kem768.prepare(publicKey).clean();
+  } catch (cause) {
+    throw new RangeError(`${label} is not a valid ML-KEM-768 key`, { cause });
+  }
+  return publicKey;
+};
+
+const requireConnectWalletCiphertext = (
+  ciphertext: Uint8Array,
+  label: string,
+): Uint8Array => {
+  requireByteLength(ciphertext, CONNECT_WALLET_CIPHERTEXT_BYTES, label);
+  if (!ciphertext.some(Boolean)) {
+    throw new RangeError(`${label} must not be all zero`);
+  }
+  return ciphertext;
+};
+
+const requireEd25519AccountPublicKey = (
+  publicKey: Uint8Array,
+  label: string,
+): Uint8Array => {
+  requireByteLength(publicKey, 32, label);
+  if (!publicKey.some(Boolean)) {
+    throw new RangeError(`${label} must not be all zero`);
+  }
+  return publicKey;
+};
+
+/** The `ConstVec<u8>` elements of a Norito `PublicKey`: wire tag, then key. */
+const ed25519PublicKeyElements = (publicKeyHex: string, label: string) =>
+  concatBytes(
+    Uint8Array.of(ED25519_PUBLIC_KEY_TAG),
+    requireEd25519AccountPublicKey(hexToBytes(publicKeyHex), label),
+  );
+
+/** `Approve.account_public_key` in the plaintext layout the relay decodes. */
+const encodeRelayAccountPublicKey = (publicKeyHex: string) => {
+  const elements = ed25519PublicKeyElements(
+    publicKeyHex,
+    "approve.account_public_key",
+  );
+  return concatBytes(encodeU64(elements.length), encodeByteElements(elements));
+};
+
+/**
+ * `norito::encode_canonical(&PublicKey)`, the complete frame the approval
+ * preimage signs: the default COMPACT_LEN layout, so every element carries a
+ * one-byte varint length.
+ */
+const encodeCanonicalAccountPublicKeyFrame = (publicKeyHex: string) => {
+  const elements = ed25519PublicKeyElements(
+    publicKeyHex,
+    "approval account key",
+  );
+  return encodeNoritoFrame(
+    PUBLIC_KEY_SCHEMA,
+    concatBytes(
+      encodeU64(elements.length),
+      ...Array.from(elements, (byte) => Uint8Array.of(1, byte)),
+    ),
+    NORITO_COMPACT_LEN_FLAG,
+  );
+};
+
 export const assertConnectSessionCommitment = (input: {
   sid: string;
   networkId: string;
@@ -674,9 +788,11 @@ export const assertConnectSessionCommitment = (input: {
   if (bytesToBase64Url(nonce) !== input.nonceBase64Url) {
     throw new Error("Connect nonce must be canonical 16-byte base64url");
   }
-  const appPublicKey = requireByteLength(
-    hexToBytes(input.appPublicKeyHex),
-    32,
+  if (!nonce.some(Boolean)) {
+    throw new Error("Connect nonce must not be all zero");
+  }
+  const appPublicKey = requireConnectAppPublicKey(
+    input.appPublicKeyHex,
     "Connect app public key",
   );
   const expectedSid = blake2b(
@@ -707,25 +823,12 @@ const requireEd25519WalletSignature = (payload: {
 };
 
 /**
- * `WalletSignatureV1` inside the end-to-end encrypted envelope, in the layout
- * the `@iroha/iroha-js` app session decodes (u8 algorithm, raw byte vector).
- * The relay never sees it; change it only in lockstep with the SDK.
+ * `WalletSignatureV1` in the layout Torii and the `@iroha/iroha-js` app session
+ * decode, in a plaintext Approve frame and inside the encrypted sign result
+ * alike: `Algorithm` as a u32 discriminant and `Signature` as a u64 element
+ * count followed by element-framed bytes.
  */
 const encodeWalletSignaturePayload = (payload: {
-  algorithmCode: number;
-  signatureBase64: string;
-}) =>
-  encodeStruct([
-    Uint8Array.of(payload.algorithmCode),
-    encodeByteVec(requireEd25519WalletSignature(payload)),
-  ]);
-
-/**
- * `WalletSignatureV1` in a plaintext Approve frame, in the layout the live
- * Torii relay decodes before relaying: `Algorithm` as a u32 discriminant and
- * `Signature` as a u64 element count followed by element-framed bytes.
- */
-const encodeRelayWalletSignaturePayload = (payload: {
   algorithmCode: number;
   signatureBase64: string;
 }) => {
@@ -743,11 +846,7 @@ const encodeControlPayload = (payload: ConnectControlPayload) => {
   switch (payload.type) {
     case "open": {
       const body = encodeStruct([
-        encodeFixedBytes(
-          hexToBytes(payload.appPublicKeyHex),
-          32,
-          "open.app_pk",
-        ),
+        requireConnectAppPublicKey(payload.appPublicKeyHex, "open.app_pk"),
         encodeOption(payload.appMeta, (appMeta) =>
           encodeAppMetaPayload(appMeta.name, appMeta.url, appMeta.iconHash),
         ),
@@ -758,15 +857,15 @@ const encodeControlPayload = (payload: ConnectControlPayload) => {
     }
     case "approve": {
       const body = encodeStruct([
-        encodeFixedBytes(
-          hexToBytes(payload.walletPublicKeyHex),
-          32,
-          "approve.wallet_pk",
+        requireConnectWalletCiphertext(
+          hexToBytes(payload.walletCiphertextHex),
+          "approve.wallet_ct",
         ),
         encodeString(payload.accountId),
+        encodeRelayAccountPublicKey(payload.accountPublicKeyHex),
         encodeOption(payload.permissions, encodePermissionsPayload),
         encodeOption(payload.proof, encodeSignInProofPayload),
-        encodeRelayWalletSignaturePayload(payload.signature),
+        encodeWalletSignaturePayload(payload.signature),
       ]);
       return concatBytes(encodeU32(1), encodeU64(body.length), body);
     }
@@ -884,8 +983,9 @@ export const encodeApproveConnectFrame = (
   sid: string,
   seq: number,
   input: {
-    walletPublicKeyHex: string;
+    walletCiphertextHex: string;
     accountId: string;
+    accountPublicKeyHex: string;
     permissions?: ConnectPermissions | null;
     proof?: ConnectSignInProof | null;
     signature: {
@@ -902,8 +1002,9 @@ export const encodeApproveConnectFrame = (
     seq,
     control: {
       type: "approve",
-      walletPublicKeyHex: input.walletPublicKeyHex,
+      walletCiphertextHex: input.walletCiphertextHex,
       accountId: input.accountId,
+      accountPublicKeyHex: input.accountPublicKeyHex,
       permissions: input.permissions ?? null,
       proof: input.proof ?? null,
       signature: {
@@ -1176,35 +1277,23 @@ const decodeSignInProofPayload = (
   };
 };
 
-const decodeWalletSignaturePayload = (bytes: Uint8Array, label: string) => {
+/** Strict inverse of {@link encodeRelayAccountPublicKey}. */
+const decodeRelayAccountPublicKey = (bytes: Uint8Array, label: string) => {
   const cursor = createCursor(bytes);
-  const algorithmField = readField(cursor, `${label}.algorithm`);
-  if (algorithmField.length !== 1) {
-    throw new Error(`${label}.algorithm must be 1 byte`);
+  const count = readU64(cursor, `${label}.length`);
+  if (count !== 33) {
+    throw new RangeError(`${label} must be an Ed25519 public key`);
   }
-  const algorithmCode = algorithmField[0] ?? 0;
-  const signatureBytes = decodeByteVecPayload(
-    readField(cursor, `${label}.signature`),
-    `${label}.signature`,
-  );
+  const elements = readByteElements(cursor, count, label);
   ensureExact(cursor, label);
-  if (algorithmCode !== 0) {
-    throw new Error(`${label}.algorithm must be Ed25519`);
+  if (elements[0] !== ED25519_PUBLIC_KEY_TAG) {
+    throw new Error(`${label} must be an Ed25519 public key`);
   }
-  requireByteLength(signatureBytes, 64, `${label}.signature`);
-  return {
-    algorithmCode,
-    algorithmLabel: algorithmLabel(algorithmCode),
-    signatureHex: bytesToHex(signatureBytes),
-    signatureBase64: bytesToBase64(signatureBytes),
-  };
+  return requireEd25519AccountPublicKey(elements.slice(1), label);
 };
 
-/** Strict inverse of {@link encodeRelayWalletSignaturePayload}. */
-const decodeRelayWalletSignaturePayload = (
-  bytes: Uint8Array,
-  label: string,
-) => {
+/** Strict inverse of {@link encodeWalletSignaturePayload}. */
+const decodeWalletSignaturePayload = (bytes: Uint8Array, label: string) => {
   const cursor = createCursor(bytes);
   const algorithmField = readField(cursor, `${label}.algorithm`);
   if (algorithmField.length !== 4) {
@@ -1239,11 +1328,8 @@ const decodeRelayWalletSignaturePayload = (
 
 const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   const cursor = createCursor(bytes);
-  const appPublicKey = decodeFixedBytes(
-    readField(cursor, "open.app_pk"),
-    32,
-    "open.app_pk",
-  );
+  const appPublicKeyHex = bytesToHex(readField(cursor, "open.app_pk"));
+  requireConnectAppPublicKey(appPublicKeyHex, "open.app_pk");
   const appMeta = decodeOptionPayload(
     readField(cursor, "open.app_meta"),
     "open.app_meta",
@@ -1293,7 +1379,7 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   ensureExact(cursor, "open");
   return {
     type: "open",
-    appPublicKeyHex: bytesToHex(appPublicKey),
+    appPublicKeyHex,
     constraints: { networkId },
     appMeta,
     permissions,
@@ -1302,14 +1388,17 @@ const decodeOpenControlBody = (bytes: Uint8Array): ConnectControlPayload => {
 
 const decodeApproveControlBody = (bytes: Uint8Array): ConnectControlPayload => {
   const cursor = createCursor(bytes);
-  const walletPublicKey = decodeFixedBytes(
-    readField(cursor, "approve.wallet_pk"),
-    32,
-    "approve.wallet_pk",
+  const walletCiphertext = requireConnectWalletCiphertext(
+    readField(cursor, "approve.wallet_ct"),
+    "approve.wallet_ct",
   );
   const accountId = decodeStringPayload(
     readField(cursor, "approve.account_id"),
     "approve.account_id",
+  );
+  const accountPublicKey = decodeRelayAccountPublicKey(
+    readField(cursor, "approve.account_public_key"),
+    "approve.account_public_key",
   );
   const permissions = decodeOptionPayload(
     readField(cursor, "approve.permissions"),
@@ -1321,15 +1410,16 @@ const decodeApproveControlBody = (bytes: Uint8Array): ConnectControlPayload => {
     "approve.proof",
     decodeSignInProofPayload,
   );
-  const signature = decodeRelayWalletSignaturePayload(
+  const signature = decodeWalletSignaturePayload(
     readField(cursor, "approve.sig_wallet"),
     "approve.sig_wallet",
   );
   ensureExact(cursor, "approve");
   return {
     type: "approve",
-    walletPublicKeyHex: bytesToHex(walletPublicKey),
+    walletCiphertextHex: bytesToHex(walletCiphertext),
     accountId,
+    accountPublicKeyHex: bytesToHex(accountPublicKey),
     permissions,
     proof,
     signature,
@@ -1745,17 +1835,7 @@ export const encodeConnectEnvelope = (
     encodeU64(seq),
     encodeEnvelopePayload(payload),
   ]);
-  const out = new Uint8Array(40 + barePayload.length);
-  out.set(NORITO_MAGIC, 0);
-  out[4] = 0;
-  out[5] = 0;
-  out.set(ENVELOPE_V1_SCHEMA, 6);
-  out[22] = 0; // compression byte
-  new DataView(out.buffer).setBigUint64(23, BigInt(barePayload.length), true);
-  new DataView(out.buffer).setBigUint64(31, crc64Xz(barePayload), true);
-  out[39] = 0;
-  out.set(barePayload, 40);
-  return out;
+  return encodeNoritoFrame(ENVELOPE_V1_SCHEMA, barePayload, 0);
 };
 
 const aadForCiphertextFrame = (
@@ -1965,8 +2045,9 @@ export const buildApprovePreimage = (input: {
   sid: string;
   networkId: string;
   appPublicKeyHex: string;
-  walletPublicKeyHex: string;
+  walletCiphertextHex: string;
   accountId: string;
+  accountPublicKeyHex: string;
   relayToken: string;
   permissions?: ConnectPermissions | null;
   proof?: ConnectSignInProof | null;
@@ -2001,26 +2082,26 @@ export const buildApprovePreimage = (input: {
   const constraints = encodeConstraintsPayload(input.networkId);
   const fields = [
     taggedField("domain", APPROVE_DOMAIN),
+    taggedField("kem", KEM_LABEL),
     taggedField("network_id", networkIdBytes),
     taggedField("constraints", blake2b(constraints, { dkLen: 32 })),
     taggedField("sid", sidBytes),
     taggedField(
       "app_pk",
-      requireByteLength(
-        hexToBytes(input.appPublicKeyHex),
-        32,
-        "approval app key",
-      ),
+      requireConnectAppPublicKey(input.appPublicKeyHex, "approval app key"),
     ),
     taggedField(
-      "wallet_pk",
-      requireByteLength(
-        hexToBytes(input.walletPublicKeyHex),
-        32,
-        "approval wallet key",
+      "wallet_ct",
+      requireConnectWalletCiphertext(
+        hexToBytes(input.walletCiphertextHex),
+        "approval wallet ciphertext",
       ),
     ),
     taggedField("account_id", encoder.encode(input.accountId)),
+    taggedField(
+      "account_public_key",
+      encodeCanonicalAccountPublicKeyFrame(input.accountPublicKeyHex),
+    ),
   ];
   fields.push(
     taggedField(
@@ -2033,89 +2114,60 @@ export const buildApprovePreimage = (input: {
   return concatBytes(...fields);
 };
 
-export const deriveConnectDirectionKeys = (
-  preview: ConnectPreview,
-  walletPublicKeyHex: string,
-) => {
-  const privateKey = hexToBytes(preview.privateKeyHex);
-  const walletPublicKey = hexToBytes(walletPublicKeyHex);
-  let sharedSecret: Uint8Array | null = null;
-  let sessionKey: Uint8Array | null = null;
-  try {
-    sharedSecret = x25519.getSharedSecret(privateKey, walletPublicKey);
-    sessionKey = hkdf(
-      sha256,
-      sharedSecret,
-      X25519_HKDF_SALT,
-      X25519_HKDF_INFO,
-      32,
-    );
-    const salt = blake2b(
-      concatBytes(SALT_PREFIX, base64UrlToBytes(preview.sid)),
-      { dkLen: 32 },
-    );
-    try {
-      return {
-        appKey: hkdf(sha256, sessionKey, salt, APP_INFO, 32),
-        walletKey: hkdf(sha256, sessionKey, salt, WALLET_INFO, 32),
-      };
-    } finally {
-      salt.fill(0);
-    }
-  } finally {
-    privateKey.fill(0);
-    walletPublicKey.fill(0);
-    sharedSecret?.fill(0);
-    sessionKey?.fill(0);
-  }
-};
-
-export const generateConnectWalletKeyPair = () => {
-  const privateKey = x25519.utils.randomPrivateKey();
+const deriveDirectionKeys = (sharedSecret: Uint8Array, sid: string) => {
+  const salt = blake2b(concatBytes(SALT_PREFIX, base64UrlToBytes(sid)), {
+    dkLen: 32,
+  });
   try {
     return {
-      privateKeyHex: bytesToHex(privateKey),
-      publicKeyHex: bytesToHex(x25519.getPublicKey(privateKey)),
+      appKey: hkdf(sha256, sharedSecret, salt, APP_INFO, 32),
+      walletKey: hkdf(sha256, sharedSecret, salt, WALLET_INFO, 32),
     };
   } finally {
-    privateKey.fill(0);
+    salt.fill(0);
   }
 };
 
-export const deriveConnectWalletDirectionKeys = (input: {
-  sid: string;
-  appPublicKeyHex: string;
-  walletPrivateKeyHex: string;
-}) => {
-  const privateKey = hexToBytes(input.walletPrivateKeyHex);
-  const appPublicKey = hexToBytes(input.appPublicKeyHex);
+/** App side: decapsulate the wallet's Approve ciphertext. */
+export const deriveConnectDirectionKeys = (
+  preview: Pick<ConnectPreview, "sid" | "privateKeyHex">,
+  walletCiphertextHex: string,
+) => {
+  const privateKey = hexToBytes(preview.privateKeyHex);
   let sharedSecret: Uint8Array | null = null;
-  let sessionKey: Uint8Array | null = null;
   try {
-    sharedSecret = x25519.getSharedSecret(privateKey, appPublicKey);
-    sessionKey = hkdf(
-      sha256,
-      sharedSecret,
-      X25519_HKDF_SALT,
-      X25519_HKDF_INFO,
-      32,
+    sharedSecret = ml_kem768.decapsulate(
+      requireConnectWalletCiphertext(
+        hexToBytes(walletCiphertextHex),
+        "Connect wallet ciphertext",
+      ),
+      privateKey,
     );
-    const salt = blake2b(
-      concatBytes(SALT_PREFIX, base64UrlToBytes(input.sid)),
-      { dkLen: 32 },
-    );
-    try {
-      return {
-        appKey: hkdf(sha256, sessionKey, salt, APP_INFO, 32),
-        walletKey: hkdf(sha256, sessionKey, salt, WALLET_INFO, 32),
-      };
-    } finally {
-      salt.fill(0);
-    }
+    return deriveDirectionKeys(sharedSecret, preview.sid);
   } finally {
     privateKey.fill(0);
-    appPublicKey.fill(0);
     sharedSecret?.fill(0);
-    sessionKey?.fill(0);
+  }
+};
+
+/**
+ * Wallet side: encapsulate a fresh secret to the app's Open key. The wallet
+ * keeps only the two direction keys; the shared secret is wiped and the
+ * ciphertext is public.
+ */
+export const establishConnectWalletSession = (input: {
+  sid: string;
+  appPublicKeyHex: string;
+}) => {
+  const { cipherText, sharedSecret } = ml_kem768.encapsulate(
+    requireConnectAppPublicKey(input.appPublicKeyHex, "Connect app public key"),
+  );
+  try {
+    return {
+      walletCiphertextHex: bytesToHex(cipherText),
+      ...deriveDirectionKeys(sharedSecret, input.sid),
+    };
+  } finally {
+    sharedSecret.fill(0);
   }
 };

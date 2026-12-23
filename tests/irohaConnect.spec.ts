@@ -18,18 +18,13 @@ import {
 } from "./helpers/networkIdentityFixture";
 
 const NETWORK_ID = NetworkId.parse(TAIRA_NETWORK_ID);
-const APP_PUBLIC_KEY = new Uint8Array(32).fill(0x31);
-const APP_PRIVATE_KEY = new Uint8Array(32).fill(0x32);
 const NONCE = new Uint8Array(16).fill(0x42);
 const PREVIEW = createConnectSessionPreview({
   networkId: NETWORK_ID,
   node: "https://taira.sora.org",
   nonce: NONCE,
-  appKeyPair: {
-    publicKey: APP_PUBLIC_KEY,
-    privateKey: APP_PRIVATE_KEY,
-  },
 });
+const APP_PUBLIC_KEY = PREVIEW.appKeyPair.publicKey;
 const VALID_SID = PREVIEW.sidBase64Url;
 const VALID_WALLET_TOKEN = Buffer.alloc(32, 0xa1).toString("base64url");
 const VALID_RELAY_TOKEN = Buffer.alloc(32, 0xa2).toString("base64url");
@@ -149,7 +144,7 @@ describe("irohaConnect URI parsing", () => {
   });
 
   it("rejects a URI whose SID does not bind its app key and nonce", () => {
-    const foreignKey = Buffer.alloc(32, 0x77).toString("base64url");
+    const foreignKey = Buffer.alloc(1184, 0x77).toString("base64url");
     expect(() =>
       parseIrohaConnectUri(
         WALLET_URI.replace(

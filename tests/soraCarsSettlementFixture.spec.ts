@@ -5,9 +5,12 @@
  *
  * The committed fixture is public test material only: a fixture-network
  * transaction that was never signed, the game's fixed transport test key and
- * two native-corpus test seeds. The relayed 2.7 MB request frame is not
- * committed; these tests re-derive it with the wallet codec and require the
- * exact digest Torii's wallet egress recorded.
+ * two native-corpus test seeds.
+ *
+ * The capture predates ML-KEM-768 Connect sessions and account IDs that commit
+ * to their key, so the current codec and SDK refuse it. The frame tests carry
+ * its unsigned payload through a current session instead, which keeps the size
+ * and corridor checks on a real 2.7 MB settlement.
  *
  * Opt-in regeneration check (needs the SORA Cars evidence directory):
  * SORA_CARS_SETTLEMENT_EVIDENCE_DIR=/path/to/sora-cars/output/reviews/live-staking-qualification-20261120/wallet \
@@ -26,6 +29,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ed25519 } from "@noble/curves/ed25519";
 import { AccountAddress } from "@iroha/iroha-js/address";
+import { NetworkId } from "@iroha/iroha-js/browser";
+import { createConnectSessionPreview } from "@iroha/iroha-js/connect-browser";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import * as wire from "@/utils/soraswapConnectWire";
@@ -131,11 +136,6 @@ const SETTLEMENT_FIELDS = {
   winners: DISPLAY_FIELDS.winners,
 };
 
-const accountOfSeed = (seedHex: string) =>
-  AccountAddress.fromAccount({
-    publicKey: Buffer.from(ed25519.getPublicKey(Buffer.from(seedHex, "hex"))),
-  }).toI105(NETWORK_PREFIX);
-
 /**
  * Stands in for the production reviewer (`reviewConnectTransactionWithSdk` in
  * electron/connectTransactionReviewWorkerCore.ts, the SDK's
@@ -209,6 +209,73 @@ let loadedFixture: GameSettlementCapture | undefined;
 /** The committed fixture, verified and decompressed once. Do not mutate. */
 const committedFixture = () => (loadedFixture ??= loadGameSettlementCapture());
 
+/** A current app session for the fixture network and a wallet's answer to it. */
+const connectSession = (nonceByte = 0x2a) => {
+  const preview = createConnectSessionPreview({
+    networkId: NetworkId.parse(NETWORK_ID),
+    nonce: new Uint8Array(16).fill(nonceByte),
+  });
+  const appPublicKeyHex = wire.bytesToHex(preview.appKeyPair.publicKey);
+  const appPrivateKeyHex = wire.bytesToHex(preview.appKeyPair.privateKey);
+  const { walletCiphertextHex } = wire.establishConnectWalletSession({
+    sid: preview.sidBase64Url,
+    appPublicKeyHex,
+  });
+  return {
+    open: Buffer.from(
+      wire.encodeOpenConnectFrame(
+        {
+          sid: preview.sidBase64Url,
+          sidBytesHex: wire.bytesToHex(preview.sidBytes),
+          nonceHex: wire.bytesToHex(preview.nonce),
+          privateKeyHex: appPrivateKeyHex,
+          publicKeyHex: appPublicKeyHex,
+          walletUri: "",
+          appUri: "",
+          wsUrl: "",
+          createdAt: 0,
+        },
+        {
+          networkId: NETWORK_ID,
+          appName: "SORA Cars",
+          appUrl: null,
+          permissions: {
+            methods: ["sign_transaction"],
+            events: [],
+            resources: null,
+          },
+        },
+      ),
+    ),
+    connectSession: { appPrivateKeyHex, walletCiphertextHex },
+  };
+};
+const currentSession = connectSession();
+
+/** The committed capture's payload relayed through the current session. */
+const relayedCapture = (payload: Buffer): GameSettlementCapture => {
+  const fixture = committedFixture();
+  const frame = deriveRelayedSettlementRequestFrame(wire, {
+    ...currentSession,
+    payload,
+  });
+  return {
+    ...fixture,
+    ...currentSession,
+    payload,
+    requestFrame: null,
+    requestFrameBytes: frame.length,
+    requestFrameSha256: sha256Hex(frame),
+    relayReceipt: {
+      ...fixture.relayReceipt,
+      relayed: {
+        ...fixture.relayReceipt.relayed,
+        [REQUEST_FRAME.path]: sha256Hex(frame),
+      },
+    },
+  };
+};
+
 const temporaryDirectories: string[] = [];
 const temporaryDirectory = () => {
   const directory = mkdtempSync(join(tmpdir(), "sora-cars-settlement-"));
@@ -267,6 +334,7 @@ describe("SORA Cars settlement fixture", { timeout: TEST_TIMEOUT_MS }, () => {
     expect(capture.requestFrame).toBeNull();
     expect(capture.requestFrameBytes).toBe(REQUEST_FRAME.bytes);
     expect(capture.requestFrameSha256).toBe(REQUEST_FRAME.sha256);
+    expect(capture.connectSession).toBeNull();
     expect(capture.relayReceipt.relayed).toEqual({
       [OPEN_FRAME.path]: OPEN_FRAME.sha256,
       [REQUEST_FRAME.path]: REQUEST_FRAME.sha256,
@@ -313,12 +381,6 @@ describe("SORA Cars settlement fixture", { timeout: TEST_TIMEOUT_MS }, () => {
     const vectors = SORA_CARS_SETTLEMENT_PUBLIC_TEST_VECTORS;
     expect(vectors.authorityEd25519SeedHex).toBe("0b".repeat(32));
     expect(vectors.wrongAuthorityEd25519SeedHex).toBe("0c".repeat(32));
-    expect(accountOfSeed(vectors.authorityEd25519SeedHex)).toBe(
-      capture.manifest.authority,
-    );
-    expect(accountOfSeed(vectors.wrongAuthorityEd25519SeedHex)).toBe(
-      capture.manifest.wrongAuthority,
-    );
     expect(capture.manifest.publicTestVectors).toEqual({
       walletTransportX25519PrivateKeyHex: "55".repeat(32),
       authorityEd25519SeedHex: vectors.authorityEd25519SeedHex,
@@ -339,20 +401,26 @@ describe("SORA Cars settlement fixture", { timeout: TEST_TIMEOUT_MS }, () => {
     );
   });
 
-  it("decodes the relayed Open frame for the fixture network", async () => {
+  it("holds a capture that the current session and account formats refuse", async () => {
     const capture = committedFixture();
-    const opening = wire.decodeConnectFrame(
-      await wire.readIrohaConnectRelayFrame(capture.open),
-    );
-    expect(opening.direction).toBe("app_to_wallet");
-    expect(opening.seq).toBe(1);
-    expect(opening.control).toMatchObject({
-      type: "open",
-      constraints: { networkId: NETWORK_ID },
+    // Its Open frame carries a 32-byte X25519 app key.
+    expect(() => wire.decodeConnectFrame(capture.open)).toThrow();
+    // Its account IDs contain the key instead of committing to it.
+    for (const literal of [AUTHORITY, WRONG_AUTHORITY]) {
+      expect(() =>
+        AccountAddress.parseEncoded(literal, NETWORK_PREFIX),
+      ).toThrow();
+    }
+    const outcome = await qualifyGameSettlementReview({
+      capture,
+      wire,
+      reviewer: settlementReviewer(),
+      ui: reviewUi,
     });
-    // Torii's wallet egress frames the 32-byte session ID as 288 bytes.
-    expect(capture.open.readBigUInt64LE(0)).toBe(288n);
-    expect(Buffer.from(opening.sid, "base64url").length).toBe(32);
+    expect(outcome.passed).toBe(false);
+    expect(outcome.results.openingFrame.passed).toBe(false);
+    expect(outcome.results.relayedRequestFrameDerivation.passed).toBe(false);
+    expect(outcome.artifacts.requestFrame).toBeNull();
   });
 
   it("rejects fixtures whose bytes or manifest were altered", () => {
@@ -467,7 +535,7 @@ describe(
     let qualification: GameSettlementQualification;
 
     beforeAll(async () => {
-      capture = committedFixture();
+      capture = relayedCapture(committedFixture().payload);
       qualification = await qualifyGameSettlementReview({
         capture,
         wire,
@@ -476,13 +544,12 @@ describe(
       });
     }, FULL_SIZE_TIMEOUT_MS);
 
-    it("re-derives the exact frame Torii's wallet egress recorded", () => {
+    it("derives a frame of the size Torii's wallet egress recorded", () => {
       const frame = qualification.artifacts.requestFrame;
       expect(qualification.results.relayedRequestFrameDerivation).toEqual({
         passed: true,
       });
       expect(frame?.length).toBe(REQUEST_FRAME.bytes);
-      expect(sha256Hex(frame!)).toBe(REQUEST_FRAME.sha256);
       expect(sha256Hex(frame!)).toBe(
         capture.relayReceipt.relayed[REQUEST_FRAME.path],
       );
@@ -542,35 +609,14 @@ describe("game settlement gate helpers", { timeout: TEST_TIMEOUT_MS }, () => {
   const tinyCapture = (
     edit: (capture: GameSettlementCapture) => void = () => {},
   ): GameSettlementCapture => {
-    const fixture = committedFixture();
-    const frame = Buffer.from(
-      deriveRelayedSettlementRequestFrame(wire, {
-        open: fixture.open,
-        payload: tinyPayload,
-      }),
-    );
-    const capture: GameSettlementCapture = {
-      ...fixture,
-      payload: tinyPayload,
-      requestFrame: null,
-      requestFrameBytes: frame.length,
-      requestFrameSha256: sha256Hex(frame),
-      relayReceipt: {
-        ...fixture.relayReceipt,
-        relayed: {
-          ...fixture.relayReceipt.relayed,
-          [REQUEST_FRAME.path]: sha256Hex(frame),
-        },
-      },
-    };
+    const capture = relayedCapture(tinyPayload);
     edit(capture);
     return capture;
   };
 
   it("frames a three-byte request in 475 bytes and decrypts it", () => {
-    const { open } = committedFixture();
     const frame = deriveRelayedSettlementRequestFrame(wire, {
-      open,
+      ...currentSession,
       payload: tinyPayload,
     });
     // Matches the Rust signing request Torii relayed for a three-byte payload.
@@ -578,15 +624,16 @@ describe("game settlement gate helpers", { timeout: TEST_TIMEOUT_MS }, () => {
     expect(
       Buffer.from(
         deriveRelayedSettlementRequestFrame(wire, {
-          open,
+          ...currentSession,
           payload: tinyPayload,
         }),
       ).equals(Buffer.from(frame)),
     ).toBe(true);
     expect(
-      decryptRelayedSettlementRequestFrame(wire, { open, frame }).equals(
-        tinyPayload,
-      ),
+      decryptRelayedSettlementRequestFrame(wire, {
+        ...currentSession,
+        frame,
+      }).equals(tinyPayload),
     ).toBe(true);
     expect(wire.decodeConnectFrame(frame)).toMatchObject({
       kind: "ciphertext",
@@ -596,20 +643,27 @@ describe("game settlement gate helpers", { timeout: TEST_TIMEOUT_MS }, () => {
   });
 
   it("does not decrypt with another key, sequence or session", () => {
-    const { open } = committedFixture();
+    const { open } = currentSession;
     const frame = deriveRelayedSettlementRequestFrame(wire, {
-      open,
+      ...currentSession,
       payload: tinyPayload,
     });
     expect(() =>
       decryptRelayedSettlementRequestFrame(wire, {
         open,
         frame,
-        walletTransportPrivateKeyHex: "56".repeat(32),
+        connectSession: connectSession(0x2b).connectSession,
       }),
     ).toThrow();
+    expect(() =>
+      decryptRelayedSettlementRequestFrame(wire, {
+        open,
+        frame,
+        connectSession: null,
+      }),
+    ).toThrow(/predates ML-KEM-768/u);
     const laterFrame = deriveRelayedSettlementRequestFrame(wire, {
-      open,
+      ...currentSession,
       payload: tinyPayload,
       sequence: 3,
     });
@@ -617,16 +671,26 @@ describe("game settlement gate helpers", { timeout: TEST_TIMEOUT_MS }, () => {
     const tampered = Buffer.from(frame);
     tampered[tampered.length - 1] ^= 1;
     expect(() =>
-      decryptRelayedSettlementRequestFrame(wire, { open, frame: tampered }),
+      decryptRelayedSettlementRequestFrame(wire, {
+        ...currentSession,
+        frame: tampered,
+      }),
     ).toThrow();
     // Another session ID in the frame is refused before any decryption.
     const otherSession = Buffer.from(frame);
     otherSession[16] ^= 1;
     expect(() =>
-      decryptRelayedSettlementRequestFrame(wire, { open, frame: otherSession }),
+      decryptRelayedSettlementRequestFrame(wire, {
+        ...currentSession,
+        frame: otherSession,
+      }),
     ).toThrow(/session does not match opening frame/u);
     expect(() =>
-      deriveRelayedSettlementRequestFrame(wire, { open: frame, payload: open }),
+      deriveRelayedSettlementRequestFrame(wire, {
+        ...currentSession,
+        open: frame,
+        payload: open,
+      }),
     ).toThrow();
   });
 
@@ -727,7 +791,7 @@ describe("game settlement gate helpers", { timeout: TEST_TIMEOUT_MS }, () => {
       tinyCapture((capture) => {
         const frame = Buffer.from(
           deriveRelayedSettlementRequestFrame(wire, {
-            open: capture.open,
+            ...currentSession,
             payload: tinyPayload,
           }),
         );

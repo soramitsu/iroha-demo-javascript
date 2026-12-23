@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { x25519 } from "@noble/curves/ed25519";
 import {
   NetworkId,
   createConnectSessionPreview,
@@ -82,15 +81,10 @@ describe("Kaigi deep-link helpers", () => {
   });
 });
 
-const appPrivateKey = new Uint8Array(32).fill(0x31);
 const CONNECT_PREVIEW = createConnectSessionPreview({
   networkId: NetworkId.parse(TEST_TAIRA_NETWORK_ID),
   node: "https://taira.sora.org",
   nonce: new Uint8Array(16).fill(0x42),
-  appKeyPair: {
-    privateKey: appPrivateKey,
-    publicKey: x25519.getPublicKey(appPrivateKey),
-  },
 });
 const WALLET_TOKEN = Buffer.alloc(32, 0xa1).toString("base64url");
 const RELAY_TOKEN = Buffer.alloc(32, 0xa2).toString("base64url");

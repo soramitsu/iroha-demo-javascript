@@ -1,6 +1,6 @@
 # AGENT NOTES — iroha-demo-javascript
 
-Last updated: 2026-11-27
+Last updated: 2026-12-23
 
 ## Contract policy
 
@@ -19,6 +19,21 @@ active development.
   `NetworkId`; `chainId` is display/session metadata, not a signing domain.
 - Use `LocalSigningContext` plus canonical authentication for permission-aware
   Torii reads. Resolve keys from the Electron secure vault.
+- An account ID commits to its key instead of containing it, so Torii requires
+  `X-Iroha-Public-Key` on every signed request. Requests the wallet signs itself
+  go through `electron/signedToriiRequest.ts`; the SDK's Node client adds the
+  header on its own.
+- One exception to the no-compatibility policy, approved on December 23, 2026:
+  a saved session on the official Minamoto profile whose Ed25519 account IDs
+  predate key commitments is migrated once, when it is loaded.
+  `src/utils/minamotoAccountMigration.ts` rewrites the IDs, and
+  `SecureVault.migrateMinamotoAccountSecrets` copies each still-encrypted secret
+  to its current vault name, retrying at the next start until it succeeds. Do
+  not extend it to TAIRA or accept previous-form IDs anywhere else.
+- SDK key and address helpers default to ML-DSA. Always pass the wallet's
+  algorithm explicitly.
+- Draft routes return `(wire_id, payload_hex)` pairs that frame the concrete
+  instruction. Decode them only with `electron/draftInstruction.ts`.
 - Before writes, verify endpoint identity and the exact required OpenAPI
   operations. A hostname, prefix, preset, or route alone never authorizes a
   write.
@@ -33,10 +48,9 @@ active development.
   main-process worker thread, never on the renderer or preload thread. The
   worker receives a copy of the payload bytes plus the session's account and
   NetworkId only; no key, token or session secret. Preload re-derives the
-  payload hash from its own bytes (the SDK's `transactionPayloadSigningHash`,
-  or `gameSettlementTransactionPayloadHashHexV1` for a review of exactly one
-  `game_settlement`) and refuses any review not bound to that hash, account,
-  network and length. Signing requires the SDK to recognize and decode every
+  payload hash from its own bytes with the SDK's
+  `transactionPayloadSigningHash` and refuses any review not bound to that hash,
+  account, network and length. Signing requires the SDK to recognize and decode every
   instruction: a review with an `unknown` or `undecoded` instruction is refused
   before consent.
 - A session holds one request slot. AEAD authentication, sequence checks and
@@ -78,8 +92,12 @@ active development.
   `INVALID_TRANSACTION`. The settlement protocol on the current sibling SDK and
   its evidence are in `docs/sora-cars-settlement-acceptance-20261125.md`.
 - Kaigi: transparent current create/join/end instructions and authenticated
-  bounded signal polling. No private proof or unauthenticated event fallback.
+  bounded signal polling. Rooms use the `public` policy so a guest can sign its
+  own join from the invite; `authenticated` rooms need a host invitation naming
+  each guest account first. The ledger ends a call 24 hours after creation. No private proof or unauthenticated event fallback.
 - Subscriptions: current typed plan/list/detail and authenticated mutations.
+  Every action draft spends one NFT revision key and runs a one-shot owner guard;
+  `electron/subscriptionMutationDraft.ts` checks the complete ordered list.
 - SoraCloud: current HF shared-lease status and join. Leave/renew stay disabled
   until the sibling SDK provides typed provenance and instruction codecs.
 - VPN: current profile/quote/session/receipt/finality contract and native

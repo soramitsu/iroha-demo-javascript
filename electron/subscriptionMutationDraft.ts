@@ -1,3 +1,4 @@
+import { blake2b } from "@noble/hashes/blake2.js";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
 import { normalizeCanonicalAssetDefinitionId } from "./assetDefinitionId";
 
@@ -108,7 +109,7 @@ export interface SubscriptionActionMutationDraft {
   decoded_instructions: Record<string, unknown>[];
 }
 
-type DecodeInstruction = (payloadHex: string) => unknown;
+type DecodeInstruction = (draft: SubscriptionInstructionDraft) => unknown;
 type InspectTriggerAction = (encodedAction: string) => unknown;
 
 const STATUS_VALUES = new Set([
@@ -126,7 +127,7 @@ const TRIGGER_OPERATIONS = new Set([
 ]);
 const LOWERCASE_EVEN_HEX = /^(?:[0-9a-f]{2})+$/u;
 const CANONICAL_QUANTITY = /^(?:0|[1-9][0-9]*)(?:\.(?:[0-9]{0,27}[1-9]))?$/u;
-const POSITIVE_DECIMAL_INTEGER = /^[1-9][0-9]*$/u;
+const REVISION_KEY = /^subscription_(live|pause)_(0|[1-9][0-9]{0,19})$/u;
 const MAX_U64 = (1n << 64n) - 1n;
 const UTC_DAY_MS = 86_400_000;
 
@@ -748,7 +749,10 @@ const decodeInstructionDrafts = (
     }
     let decoded: unknown;
     try {
-      decoded = decodeInstruction(payloadHex);
+      decoded = decodeInstruction({
+        wire_id: wireId,
+        payload_hex: payloadHex,
+      });
     } catch (error) {
       const detail = error instanceof Error ? ` ${error.message}` : "";
       throw new Error(`${itemLabel} could not be decoded.${detail}`);
@@ -803,8 +807,13 @@ const requireRegisterNft = (
   );
   requireExactKeys(
     content,
-    ["subscription"],
+    ["subscription", "subscription_live_0"],
     `${label} decoded.Register.Nft.content`,
+  );
+  requireEqual(
+    content.subscription_live_0,
+    true,
+    `${label} decoded.Register.Nft.content.subscription_live_0`,
   );
   requireJsonEqual(
     content.subscription,
@@ -813,19 +822,43 @@ const requireRegisterNft = (
   );
 };
 
+const inspectRegisteredAction = (
+  action: unknown,
+  inspectTriggerAction: InspectTriggerAction,
+  label: string,
+): Record<string, unknown> => {
+  const encodedAction = requireText(
+    action,
+    `${label} decoded.Register.Trigger.action`,
+  );
+  let inspected: unknown;
+  try {
+    inspected = inspectTriggerAction(encodedAction);
+  } catch (error) {
+    const detail = error instanceof Error ? ` ${error.message}` : "";
+    throw new Error(`${label} trigger action is not permitted.${detail}`);
+  }
+  return requireRecord(inspected, `${label} trigger action summary`);
+};
+
 const requireRegisterTrigger = (
   draft: SubscriptionInstructionDraft,
   decoded: Record<string, unknown>,
   expected: {
     triggerId: string;
-    kind: "billing" | "usage";
     authority: string;
-    subscriptionId?: string;
-    chargeAtMs?: number;
-  },
+    subscriptionId: string;
+  } & (
+    | {
+        kind: "billing";
+        /** Null only for an immediate charge, which runs at PreCommit. */
+        chargeAtMs: number | null;
+      }
+    | { kind: "usage" }
+  ),
   inspectTriggerAction: InspectTriggerAction,
   label: string,
-): string => {
+) => {
   const trigger = requireRecord(
     requireInstructionVariant(
       draft.wire_id,
@@ -847,125 +880,39 @@ const requireRegisterTrigger = (
     expected.triggerId,
     `${label} decoded.Register.Trigger.id`,
   );
-  const encodedAction = requireText(
-    trigger.action,
-    `${label} decoded.Register.Trigger.action`,
-  );
-  let inspected: unknown;
-  try {
-    inspected = inspectTriggerAction(encodedAction);
-  } catch (error) {
-    const detail = error instanceof Error ? ` ${error.message}` : "";
-    throw new Error(`${label} trigger action is not permitted.${detail}`);
-  }
-  const summary = requireRecord(inspected, `${label} trigger action summary`);
-  const expectedKeys =
-    expected.kind === "billing"
-      ? [
-          "version",
-          "kind",
-          "authority",
-          "max_cycles",
-          "charge_at_ms",
-          "subscription_id",
-        ]
-      : ["version", "kind", "authority", "max_cycles", "trigger_id"];
-  requireExactKeys(summary, expectedKeys, `${label} trigger action summary`);
-  requireEqual(summary.version, 1, `${label} trigger action summary.version`);
-  requireEqual(
-    summary.kind,
-    expected.kind,
-    `${label} trigger action summary.kind`,
-  );
-  requireEqual(
-    summary.authority,
-    expected.authority,
-    `${label} trigger action summary.authority`,
-  );
-  const maxCycles = requireText(
-    summary.max_cycles,
-    `${label} trigger action summary.max_cycles`,
-  );
-  if (
-    !POSITIVE_DECIMAL_INTEGER.test(maxCycles) ||
-    BigInt(maxCycles) > MAX_U64
-  ) {
-    throw new Error(
-      `${label} trigger action summary.max_cycles must be a canonical positive u64.`,
-    );
-  }
-  if (expected.kind === "billing") {
-    requireEqual(
-      summary.subscription_id,
-      expected.subscriptionId,
-      `${label} trigger action summary.subscription_id`,
-    );
-    requireEqual(
-      summary.charge_at_ms,
-      expected.chargeAtMs,
-      `${label} trigger action summary.charge_at_ms`,
-    );
-  } else {
-    requireEqual(
-      summary.trigger_id,
-      expected.triggerId,
-      `${label} trigger action summary.trigger_id`,
-    );
-  }
-  return maxCycles;
-};
-
-const requireUnregisterTrigger = (
-  draft: SubscriptionInstructionDraft,
-  decoded: Record<string, unknown>,
-  triggerId: string,
-  label: string,
-) => {
-  const decodedTriggerId = requireInstructionVariant(
-    draft.wire_id,
-    decoded,
-    "Unregister",
-    "Trigger",
-    "iroha.unregister",
-    label,
-  );
-  requireEqual(
-    decodedTriggerId,
-    triggerId,
-    `${label} decoded.Unregister.Trigger`,
+  requireJsonEqual(
+    inspectRegisteredAction(trigger.action, inspectTriggerAction, label),
+    {
+      version: 1,
+      kind: expected.kind,
+      authority: expected.authority,
+      subscription_id: expected.subscriptionId,
+      ...(expected.kind === "billing"
+        ? { charge_at_ms: expected.chargeAtMs }
+        : { trigger_id: expected.triggerId }),
+    },
+    `${label} trigger action summary`,
   );
 };
 
-const requireSetSubscriptionState = (
+const requireInstruction = (
   draft: SubscriptionInstructionDraft,
   decoded: Record<string, unknown>,
-  subscriptionId: string,
-  state: SubscriptionStateDraft,
+  wireId: string,
+  expected: Record<string, unknown>,
   label: string,
 ) => {
-  const set = requireRecord(
-    requireInstructionVariant(
-      draft.wire_id,
-      decoded,
-      "SetKeyValue",
-      "Nft",
-      "iroha.set_key_value",
-      label,
-    ),
-    `${label} decoded.SetKeyValue.Nft`,
-  );
-  requireExactKeys(
-    set,
-    ["object", "key", "value"],
-    `${label} decoded.SetKeyValue.Nft`,
-  );
-  requireEqual(
-    set.object,
-    subscriptionId,
-    `${label} decoded.SetKeyValue.Nft.object`,
-  );
-  requireEqual(set.key, "subscription", `${label} decoded.SetKeyValue.Nft.key`);
-  requireJsonEqual(set.value, state, `${label} decoded.SetKeyValue.Nft.value`);
+  requireEqual(draft.wire_id, wireId, `${label}.wire_id`);
+  requireJsonEqual(decoded, expected, `${label} decoded`);
+};
+
+/** Hex of the marked NFT digest that Torii puts in trigger IDs and keys. */
+const subscriptionDigestHex = (subscriptionId: string): string => {
+  const digest = blake2b(new TextEncoder().encode(subscriptionId), {
+    dkLen: 32,
+  });
+  digest[31]! |= 1;
+  return Buffer.from(digest).toString("hex");
 };
 
 const requireUsageGrant = (
@@ -1009,10 +956,7 @@ const requireUsageGrant = (
     permission.name,
     `${label} decoded.Grant.Permission.object.name`,
   );
-  if (
-    permissionName !==
-    "iroha_executor_data_model::permission::trigger::CanExecuteTrigger"
-  ) {
+  if (permissionName !== "CanExecuteTrigger") {
     throw new Error(`${label} grants an unexpected permission.`);
   }
   const payload = requireRecord(
@@ -1159,6 +1103,20 @@ export const decodeSubscriptionCreateMutationDraft = (
     payload.usage_trigger_id === null
       ? null
       : requireName(payload.usage_trigger_id, `${label}.usage_trigger_id`);
+  // The request names neither trigger, so Torii must derive both IDs.
+  const subscriptionDigest = subscriptionDigestHex(expected.subscriptionId);
+  requireEqual(
+    billingTriggerId,
+    `sub_bill_${subscriptionDigest}`,
+    `${label}.billing_trigger_id`,
+  );
+  if (usageTriggerId !== null) {
+    requireEqual(
+      usageTriggerId,
+      `sub_usage_${subscriptionDigest}`,
+      `${label}.usage_trigger_id`,
+    );
+  }
   const firstChargeMs = requireSafeInteger(
     payload.first_charge_ms,
     `${label}.first_charge_ms`,
@@ -1238,7 +1196,7 @@ export const decodeSubscriptionCreateMutationDraft = (
     resultingSubscription,
     `${label}.tx_instructions[0]`,
   );
-  const triggerMaxCycles = requireRegisterTrigger(
+  requireRegisterTrigger(
     txInstructions[1]!,
     decodedInstructions[1]!,
     {
@@ -1253,21 +1211,17 @@ export const decodeSubscriptionCreateMutationDraft = (
   );
   let cursor = 2;
   if (usageTriggerId !== null) {
-    const usageTriggerMaxCycles = requireRegisterTrigger(
+    requireRegisterTrigger(
       txInstructions[cursor]!,
       decodedInstructions[cursor]!,
       {
         triggerId: usageTriggerId,
         kind: "usage",
         authority: expected.authority,
+        subscriptionId: expected.subscriptionId,
       },
       inspectTriggerAction,
       `${label}.tx_instructions[${cursor}]`,
-    );
-    requireEqual(
-      usageTriggerMaxCycles,
-      triggerMaxCycles,
-      `${label}.tx_instructions trigger max_cycles consistency`,
     );
     cursor += 1;
   }
@@ -1416,69 +1370,181 @@ const assertActionStateTransition = (
   );
 };
 
+/**
+ * Every owner action spends one exact revision key, runs a one-shot guard that
+ * compares the whole subscription NFT before writing the reviewed state, and
+ * then touches the billing trigger only through its binding key.
+ */
 const assertActionInstructionSequence = (
   draft: SubscriptionActionMutationDraft,
+  scheduledChargeMs: number | null,
   inspectTriggerAction: InspectTriggerAction,
 ) => {
-  const { tx_instructions, decoded_instructions, subscription_id, details } =
-    draft;
-  requireSetSubscriptionState(
-    tx_instructions[0]!,
-    decoded_instructions[0]!,
-    subscription_id,
-    details.resulting_subscription,
-    "Subscription action draft.tx_instructions[0]",
+  const { action, subscription_id: id, details } = draft;
+  const triggerId = details.billing_trigger_id;
+  const operation = details.billing_trigger_operation;
+  const immediateCancel = details.cancel_mode?.mode === "immediate";
+  const keepsTrigger =
+    action === "keep" || details.cancel_mode?.mode === "period_end";
+  const removesTrigger = operation === "unregister" || operation === "replace";
+  const registersTrigger = operation === "register" || operation === "replace";
+  const label = "Subscription action draft.tx_instructions";
+  const expectedLength =
+    (immediateCancel ? 3 : 4) +
+    (removesTrigger || keepsTrigger ? 2 : 0) +
+    (registersTrigger ? 1 : 0);
+  if (draft.tx_instructions.length !== expectedLength) {
+    throw new Error(`${label} has an unexpected instruction sequence.`);
+  }
+  let cursor = 0;
+  const next = () => {
+    const index = cursor++;
+    return {
+      instruction: draft.tx_instructions[index]!,
+      decoded: draft.decoded_instructions[index]!,
+      label: `${label}[${index}]`,
+    };
+  };
+  const requireNext = (wireId: string, expected: Record<string, unknown>) => {
+    const item = next();
+    requireInstruction(
+      item.instruction,
+      item.decoded,
+      wireId,
+      expected,
+      item.label,
+    );
+  };
+
+  const guard = next();
+  const guardTrigger = requireRecord(
+    requireInstructionVariant(
+      guard.instruction.wire_id,
+      guard.decoded,
+      "Register",
+      "Trigger",
+      "iroha.register",
+      guard.label,
+    ),
+    `${guard.label} decoded.Register.Trigger`,
+  );
+  requireExactKeys(
+    guardTrigger,
+    ["id", "action"],
+    `${guard.label} decoded.Register.Trigger`,
+  );
+  const guardId = requireName(
+    guardTrigger.id,
+    `${guard.label} decoded.Register.Trigger.id`,
+  );
+  if (guardId === triggerId) {
+    throw new Error(`${guard.label} reuses the billing trigger ID.`);
+  }
+
+  const spent = next();
+  const removal = requireRecord(
+    requireInstructionVariant(
+      spent.instruction.wire_id,
+      spent.decoded,
+      "RemoveKeyValue",
+      "Nft",
+      "iroha.remove_key_value",
+      spent.label,
+    ),
+    `${spent.label} decoded.RemoveKeyValue.Nft`,
+  );
+  requireExactKeys(
+    removal,
+    ["object", "key"],
+    `${spent.label} decoded.RemoveKeyValue.Nft`,
+  );
+  requireEqual(
+    removal.object,
+    id,
+    `${spent.label} decoded.RemoveKeyValue.Nft.object`,
+  );
+  const revision = REVISION_KEY.exec(String(removal.key));
+  const revisionNumber = BigInt(revision?.[2] ?? MAX_U64 + 1n);
+  const paused = revision?.[1] === "pause";
+  if (
+    revisionNumber > MAX_U64 ||
+    (!immediateCancel &&
+      (revisionNumber === MAX_U64 || paused !== (action === "resume")))
+  ) {
+    throw new Error(`${spent.label} spends an invalid subscription revision.`);
+  }
+
+  // The native inspector rebuilds the complete guard program, so its summary
+  // binds the exact state write and the transitions the snapshot permits.
+  const summary = inspectRegisteredAction(
+    guardTrigger.action,
+    inspectTriggerAction,
+    guard.label,
+  );
+  if (!Array.isArray(summary.actions) || !summary.actions.includes(action)) {
+    throw new Error(`${guard.label} does not permit ${action}.`);
+  }
+  requireJsonEqual(
+    summary,
+    {
+      version: 1,
+      kind: "owner",
+      authority: draft.authority,
+      trigger_id: guardId,
+      subscription_id: id,
+      paused,
+      actions: summary.actions,
+      resulting_subscription: details.resulting_subscription,
+    },
+    `${guard.label} trigger action summary`,
   );
 
-  const expectedLength =
-    details.billing_trigger_operation === "none"
-      ? 1
-      : details.billing_trigger_operation === "replace"
-        ? 3
-        : 2;
-  if (tx_instructions.length !== expectedLength) {
-    throw new Error(
-      "Subscription action draft.tx_instructions has an unexpected instruction sequence.",
-    );
+  requireNext("iroha.execute_trigger", {
+    ExecuteTrigger: { trigger: guardId, args: {} },
+  });
+  if (!immediateCancel) {
+    requireNext("iroha.set_key_value", {
+      SetKeyValue: {
+        Nft: {
+          object: id,
+          key: `subscription_${action === "pause" ? "pause" : "live"}_${
+            revisionNumber + 1n
+          }`,
+          value: true,
+        },
+      },
+    });
   }
-  if (
-    details.billing_trigger_operation === "unregister" ||
-    details.billing_trigger_operation === "replace"
-  ) {
-    requireUnregisterTrigger(
-      tx_instructions[1]!,
-      decoded_instructions[1]!,
-      details.billing_trigger_id,
-      "Subscription action draft.tx_instructions[1]",
-    );
+  if (removesTrigger || keepsTrigger) {
+    const binding = {
+      object: triggerId,
+      key: `subscription_binding_${subscriptionDigestHex(id)}`,
+    };
+    requireNext("iroha.remove_key_value", {
+      RemoveKeyValue: { Trigger: binding },
+    });
+    if (removesTrigger) {
+      requireNext("iroha.unregister", { Unregister: { Trigger: triggerId } });
+    } else {
+      requireNext("iroha.set_key_value", {
+        SetKeyValue: { Trigger: { ...binding, value: true } },
+      });
+    }
   }
-  if (details.billing_trigger_operation === "register") {
+  if (registersTrigger) {
+    const billing = next();
     requireRegisterTrigger(
-      tx_instructions[1]!,
-      decoded_instructions[1]!,
+      billing.instruction,
+      billing.decoded,
       {
-        triggerId: details.billing_trigger_id,
+        triggerId,
         kind: "billing",
         authority: draft.authority,
-        subscriptionId: subscription_id,
-        chargeAtMs: details.effective_charge_ms ?? undefined,
+        subscriptionId: id,
+        chargeAtMs: scheduledChargeMs,
       },
       inspectTriggerAction,
-      "Subscription action draft.tx_instructions[1]",
-    );
-  } else if (details.billing_trigger_operation === "replace") {
-    requireRegisterTrigger(
-      tx_instructions[2]!,
-      decoded_instructions[2]!,
-      {
-        triggerId: details.billing_trigger_id,
-        kind: "billing",
-        authority: draft.authority,
-        subscriptionId: subscription_id,
-        chargeAtMs: details.effective_charge_ms ?? undefined,
-      },
-      inspectTriggerAction,
-      "Subscription action draft.tx_instructions[2]",
+      billing.label,
     );
   }
 };
@@ -1690,7 +1756,14 @@ export const decodeSubscriptionActionMutationDraft = (
     tx_instructions: txInstructions,
     decoded_instructions: decodedInstructions,
   };
-  assertActionInstructionSequence(draft, inspectTriggerAction);
+  assertActionInstructionSequence(
+    draft,
+    // "Charge now" without a requested time runs at the next PreCommit.
+    expected.action === "charge_now" && expected.chargeAtMs === undefined
+      ? null
+      : effectiveChargeMs,
+    inspectTriggerAction,
+  );
   return draft;
 };
 

@@ -24,7 +24,6 @@ import {
   deriveConnectDirectionKeys,
   encodeCiphertextConnectFrame,
   encryptConnectEnvelope,
-  generateConnectWalletKeyPair,
   hexToBytes,
   type ConnectEnvelopePayload,
   type ConnectPermissions,
@@ -39,6 +38,7 @@ import {
   signingKeyResponseBody,
   walletRawSigningDependencies,
 } from "./helpers/irohaConnectRawSigning";
+import { generateConnectAppKeyPair } from "./helpers/irohaConnectSession";
 
 // The transaction (controller) key of account A; raw requests never use it.
 const ACCOUNT_A_PRIVATE_KEY = Buffer.alloc(32, 0x41);
@@ -53,9 +53,10 @@ const ACCOUNT_A = deriveAccountAddressView({
 const REGISTERED_SIGNING_KEY = registeredWalletSigningKey(
   ACCOUNT_A_PRIVATE_KEY,
 );
+const ACCOUNT_B_PUBLIC_KEY_HEX =
+  "8e7fa46c9dce7ea4b125e2e36bdb63ea33073e7590ac92816ae1e861b7048b03";
 const ACCOUNT_B = deriveAccountAddressView({
-  publicKeyHex:
-    "8E7FA46C9DCE7EA4B125E2E36BDB63EA33073E7590AC92816AE1E861B7048B03",
+  publicKeyHex: ACCOUNT_B_PUBLIC_KEY_HEX,
   networkPrefix: 369,
 }).accountId;
 
@@ -185,11 +186,17 @@ const createHarness = (input?: {
   );
   const walletSigningPublicKey = vi.fn(rawSigning.walletSigningPublicKey);
   const signRaw = vi.fn(rawSigning.signRaw);
+  const accountPublicKey = vi.fn(async (context: IrohaConnectWalletContext) =>
+    context.accountId === ACCOUNT_B
+      ? ACCOUNT_B_PUBLIC_KEY_HEX
+      : ACCOUNT_A_PUBLIC_KEY.toString("hex"),
+  );
   const boundary = new IrohaConnectBoundary({
     assertContext,
     authorize,
     reviewTransaction,
     sign,
+    accountPublicKey,
     resolveAccountSigningKey,
     walletSigningPublicKey,
     signRaw,
@@ -202,6 +209,7 @@ const createHarness = (input?: {
     authorize,
     reviewTransaction,
     sign,
+    accountPublicKey,
     resolveAccountSigningKey,
     walletSigningPublicKey,
     signRaw,
@@ -226,7 +234,7 @@ const activateSession = async (
   } = {},
 ): Promise<ActiveHarnessSession> => {
   const context = input.context ?? CONTEXT_A;
-  const appKeyPair = generateConnectWalletKeyPair();
+  const appKeyPair = generateConnectAppKeyPair();
   const identity = exactSessionInput(appKeyPair, input.sidByte ?? 1);
   const sid = identity.input.sid;
   boundary.setContext(context);
@@ -253,7 +261,7 @@ const activateSession = async (
   };
   const keys = deriveConnectDirectionKeys(
     preview,
-    approvalFrame.control.walletPublicKeyHex,
+    approvalFrame.control.walletCiphertextHex,
   );
   return {
     sessionToken: approved.sessionToken,
@@ -482,7 +490,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       randomToken: () => "renderer-shaped-token",
     });
     boundary.setContext(CONTEXT_A);
-    const appKeyPair = generateConnectWalletKeyPair();
+    const appKeyPair = generateConnectAppKeyPair();
     const identity = exactSessionInput(appKeyPair, 40);
 
     await expect(
@@ -501,7 +509,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
   it("rejects noncanonical text and native confirmation controls", async () => {
     const { boundary, assertContext, authorize, sign } = createHarness();
     boundary.setContext(CONTEXT_A);
-    const appKeyPair = generateConnectWalletKeyPair();
+    const appKeyPair = generateConnectAppKeyPair();
     const identity = exactSessionInput(appKeyPair, 42);
 
     await expect(
@@ -545,7 +553,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
   it("rejects an unbound SID tuple before authorization or vault access", async () => {
     const { boundary, assertContext, authorize, sign } = createHarness();
     boundary.setContext(CONTEXT_A);
-    const appKeyPair = generateConnectWalletKeyPair();
+    const appKeyPair = generateConnectAppKeyPair();
     const identity = exactSessionInput(appKeyPair, 2);
 
     await expect(
@@ -581,7 +589,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     for (const permissions of malformed) {
       const { boundary, assertContext, authorize, sign } = createHarness();
       boundary.setContext(CONTEXT_A);
-      const appKeyPair = generateConnectWalletKeyPair();
+      const appKeyPair = generateConnectAppKeyPair();
       const identity = exactSessionInput(appKeyPair, 41);
 
       await expect(
@@ -602,7 +610,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
       authorize: async () => false,
     });
     boundary.setContext(CONTEXT_A);
-    const appKeyPair = generateConnectWalletKeyPair();
+    const appKeyPair = generateConnectAppKeyPair();
     const identity = exactSessionInput(appKeyPair, 2);
     const prepared = await boundary.prepareSession({
       context: CONTEXT_A,
@@ -627,7 +635,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
         }),
     });
     boundary.setContext(CONTEXT_A);
-    const appKeyPair = generateConnectWalletKeyPair();
+    const appKeyPair = generateConnectAppKeyPair();
     const identity = exactSessionInput(appKeyPair, 3);
     const prepared = await boundary.prepareSession({
       context: CONTEXT_A,
@@ -646,6 +654,47 @@ describe("IrohaConnect preload-owned approval boundary", () => {
     expect(sign).toHaveBeenCalledTimes(1);
   });
 
+  it("names the account's controller key in the Approve frame and refuses any other key", async () => {
+    const { boundary, accountPublicKey, authorize, sign } = createHarness();
+    boundary.setContext(CONTEXT_A);
+    const prepare = (nonceByte: number) =>
+      boundary.prepareSession({
+        context: CONTEXT_A,
+        ...exactSessionInput(generateConnectAppKeyPair(), nonceByte).input,
+        permissions: PERMISSIONS,
+      });
+
+    const prepared = await prepare(4);
+    // The vault is not read until the user has approved the session.
+    expect(accountPublicKey).not.toHaveBeenCalled();
+    const approved = await boundary.approveSession(prepared);
+    expect(authorize.mock.invocationCallOrder[0]).toBeLessThan(
+      accountPublicKey.mock.invocationCallOrder[0]!,
+    );
+    expect(
+      decodeConnectFrame(base64ToBytes(approved.frameBase64)).control,
+    ).toMatchObject({
+      type: "approve",
+      accountId: ACCOUNT_A,
+      accountPublicKeyHex: ACCOUNT_A_PUBLIC_KEY.toString("hex"),
+    });
+    boundary.closeSession(approved.sessionToken);
+
+    sign.mockClear();
+    for (const [index, wrongKey] of [
+      ACCOUNT_B_PUBLIC_KEY_HEX,
+      ACCOUNT_A_PUBLIC_KEY.toString("hex").toUpperCase(),
+      ACCOUNT_A_PUBLIC_KEY.toString("hex").slice(2),
+      "",
+    ].entries()) {
+      accountPublicKey.mockResolvedValueOnce(wrongKey);
+      await expect(
+        boundary.approveSession(await prepare(5 + index)),
+      ).rejects.toThrow("does not control the approved account");
+    }
+    expect(sign).not.toHaveBeenCalled();
+  });
+
   it("invalidates pending pairing when its socket generation closes, even on the same wallet context", async () => {
     let releaseAuthorization!: (value: boolean) => void;
     const { boundary, authorize, sign } = createHarness({
@@ -655,7 +704,7 @@ describe("IrohaConnect preload-owned approval boundary", () => {
         }),
     });
     boundary.setContext(CONTEXT_A);
-    const appKeyPair = generateConnectWalletKeyPair();
+    const appKeyPair = generateConnectAppKeyPair();
     const identity = exactSessionInput(appKeyPair, 31);
     const prepared = await boundary.prepareSession({
       context: CONTEXT_A,
@@ -1257,7 +1306,7 @@ describe("IrohaConnect raw requests and the account's off-chain signing key", ()
     // A session cannot even be granted the marked spelling.
     const { boundary } = createHarness();
     boundary.setContext(CONTEXT_A);
-    const identity = exactSessionInput(generateConnectWalletKeyPair(), 52);
+    const identity = exactSessionInput(generateConnectAppKeyPair(), 52);
     await expect(
       boundary.prepareSession({
         context: CONTEXT_A,
@@ -1753,7 +1802,7 @@ describe("IrohaConnect raw requests and the account's off-chain signing key", ()
       const { boundary, walletSigningPublicKey } = createHarness();
       walletSigningPublicKey.mockResolvedValueOnce(malformed);
       boundary.setContext(CONTEXT_A);
-      const identity = exactSessionInput(generateConnectWalletKeyPair(), 51);
+      const identity = exactSessionInput(generateConnectAppKeyPair(), 51);
       const prepared = await boundary.prepareSession({
         context: CONTEXT_A,
         ...identity.input,

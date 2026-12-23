@@ -11,8 +11,10 @@ const TX_HASH = "ab".repeat(32);
 const SUBSCRIPTION_ID = "sub_demo$subscriptions.universal";
 const PLAN_ID = "61CtjvNd9T3THAR65GsMVHr82Bjc";
 const CHARGE_ASSET_ID = "6TEAJqbb8oEPmLncoNiMRbLEK6tw";
-const PROVIDER_ID = "testuﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV";
-const SUBSCRIBER_ID = "testuﾛ1NﾐヱﾇCﾍUovﾏﾊｺｸﾛJbｵVtﾍykRﾗﾊhﾄﾏKqTjUｺwﾒrym3GS93U";
+const PROVIDER_ID =
+  "testQｺUS3ｷaaｶヰﾛRkﾃgyYﾚMQｱFQ3ｶﾚﾁbPKﾔﾁﾕuﾕ98FJFｾzｽﾍﾙr4jWNKヰHｦfAﾒvgDDU8SJ";
+const SUBSCRIBER_ID =
+  "testQｹヱZﾋdgstT35Aﾚh6ｾﾑwｼgｶﾘv9jﾉLzﾎKﾃLMﾖmzmﾖﾄ7cqｶｱDﾜpH7ﾗGﾑﾊﾇｻDﾗﾎ2B1NF6";
 const INVOICE_TX_HASH =
   "hash:ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB#B99E";
 

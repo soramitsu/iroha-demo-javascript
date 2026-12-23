@@ -1,3 +1,4 @@
+/** The ledger ends a call this long after creating it, whenever it starts. */
 export const KAIGI_MEETING_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const KAIGI_INVITE_SECRET_BYTES = 24;
 export const KAIGI_INVITE_SECRET_BASE64URL_LENGTH = 32;
@@ -166,9 +167,8 @@ const requirePositiveInteger = (value: unknown, label: string): number => {
   return normalized;
 };
 
-export const computeKaigiMeetingExpiryMs = (scheduledStartMs: number): number =>
-  requirePositiveInteger(scheduledStartMs, "scheduledStartMs") +
-  KAIGI_MEETING_WINDOW_MS;
+export const computeKaigiMeetingExpiryMs = (createdAtMs: number): number =>
+  requirePositiveInteger(createdAtMs, "createdAtMs") + KAIGI_MEETING_WINDOW_MS;
 
 export const buildKaigiInvite = (
   callId: string,
@@ -291,4 +291,4 @@ export const parseKaigiInviteInput = (input: string): KaigiInvite => {
 export const isKaigiMeetingExpired = (
   meeting: { expiresAtMs: number },
   nowMs = Date.now(),
-): boolean => nowMs > meeting.expiresAtMs;
+): boolean => nowMs >= meeting.expiresAtMs;

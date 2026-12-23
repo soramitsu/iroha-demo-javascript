@@ -20,8 +20,9 @@ const quoteAndSignTransactionMock = vi.fn();
 const dnsLookupMock = vi.fn();
 const nodeFetchMock = vi.fn();
 const ALICE_ACCOUNT_ID =
-  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
-const BOB_ACCOUNT_ID = "sorauﾛ1NﾛKﾅYRｺYﾇq8MﾇﾜﾏヰSPisヱ81EﾅｾVtﾀuHAtﾄｺ2cWqMLUMDW";
+  "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
+const BOB_ACCOUNT_ID =
+  "soraQｺFﾂﾀPWEｦﾇrﾚｻｹnkrﾕwｿvSﾕﾏAuE8ｲCｹﾉfpKﾎQヱｵｼQｹofｦｸHJNﾁﾛc2ﾅｹtryrPH76M3";
 const VPN_SESSION_ID = "12".repeat(16);
 
 vi.mock("@iroha/iroha-js", async (importOriginal) => {

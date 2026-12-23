@@ -1,8 +1,5 @@
 import { Buffer } from "node:buffer";
-import {
-  gameSettlementTransactionPayloadHashHexV1,
-  transactionPayloadSigningHash,
-} from "@iroha/iroha-js";
+import { transactionPayloadSigningHash } from "@iroha/iroha-js";
 import type { ConnectTransactionReview } from "../src/types/connectTransactionReview";
 import {
   IROHA_CONNECT_REVIEW_TRANSACTION_CHANNEL,
@@ -23,25 +20,13 @@ export type ConnectTransactionReviewInvoke = (
 ) => Promise<unknown>;
 
 /**
- * The SDK's `HashOf<TransactionPayload>` over the exact bytes. A settlement
- * uses the SDK's JavaScript hash, which admits payloads above the native 1 MiB
- * decoder bound and refuses anything but a single settlement; every other
- * payload uses the native hash, which decodes it canonically first. A review
- * labelled with the wrong kind therefore fails here instead of being signed.
+ * The SDK's `HashOf<TransactionPayload>` over the exact bytes, which it decodes
+ * canonically first. The current SDK has no typed game settlement review and no
+ * settlement hash, so an execution-size payload fails here as well as in the
+ * review itself.
  */
-const sdkPayloadSigningHash = (
-  payloadBytes: Uint8Array,
-  review: ConnectTransactionReview,
-): Uint8Array =>
-  review.instructions.length === 1 &&
-  review.instructions[0]!.kind === "game_settlement"
-    ? Uint8Array.from(
-        Buffer.from(
-          gameSettlementTransactionPayloadHashHexV1(payloadBytes),
-          "hex",
-        ),
-      )
-    : Uint8Array.from(transactionPayloadSigningHash(payloadBytes));
+const sdkPayloadSigningHash = (payloadBytes: Uint8Array): Uint8Array =>
+  Uint8Array.from(transactionPayloadSigningHash(payloadBytes));
 
 /**
  * The boundary's `reviewTransaction` for preload: the review runs in the main

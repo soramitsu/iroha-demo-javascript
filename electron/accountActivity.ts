@@ -1,8 +1,8 @@
 import { NetworkId, ListQuery, decodePage } from "@iroha/iroha-js";
-import { buildCanonicalJsonRequest } from "@iroha/iroha-js/canonical-request";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
 import { nodeFetch, ResponseByteLimitError } from "./nodeFetch";
+import { buildSignedToriiRequest } from "./signedToriiRequest";
 import {
   assertExplorerTransactionDetail,
   explorerHashHex,
@@ -103,7 +103,44 @@ const allowedRow = new Set([
   ...optionalText,
   ...optionalNumber,
   "result_ok",
+  "nexus_fee_receipt",
 ]);
+const FEE_SOURCE = /^[0-9A-F]{64}$/u;
+const QUANTITY = /^(?:0|[1-9][0-9]*)(?:\.(?:[0-9]{0,27}[1-9]))?$/u;
+
+/**
+ * Torii attaches the settled fee to one debit row of the paying account and
+ * sends the whole ledger receipt. Keep only the fields bound to that row.
+ */
+const feeReceipt = (
+  value: unknown,
+  row: Record<string, unknown>,
+): NonNullable<AccountActivityItem["nexus_fee_receipt"]> => {
+  const receipt = record(value);
+  const source = record(receipt.debit_source);
+  if (
+    receipt.version !== 2 ||
+    typeof receipt.source_id !== "string" ||
+    !FEE_SOURCE.test(receipt.source_id) ||
+    receipt.block_height !== row.block_height ||
+    source.kind !== "account" ||
+    source.value !== row.account_id ||
+    receipt.fee_asset_id !== row.asset_definition_id ||
+    typeof receipt.fee_asset_id !== "string" ||
+    typeof receipt.fee_amount !== "string" ||
+    !QUANTITY.test(receipt.fee_amount) ||
+    row.direction === "incoming"
+  )
+    fail();
+  return {
+    version: 2,
+    source_id: receipt.source_id as string,
+    block_height: row.block_height as number,
+    debit_source: { kind: "account", value: row.account_id as string },
+    fee_asset_id: receipt.fee_asset_id as string,
+    fee_amount: receipt.fee_amount as string,
+  };
+};
 
 export const parseAccountActivity = (
   value: unknown,
@@ -136,7 +173,12 @@ export const parseAccountActivity = (
       ("tx_hash" in row && !HASH.test(row.tx_hash as string))
     )
       fail();
-    return row as unknown as AccountActivityItem;
+    return {
+      ...row,
+      ...("nexus_fee_receipt" in row
+        ? { nexus_fee_receipt: feeReceipt(row.nexus_fee_receipt, row) }
+        : {}),
+    } as unknown as AccountActivityItem;
   });
   return { ...page, items };
 };
@@ -165,7 +207,7 @@ export const readAccountActivity = async (
     ListQuery.from({ limit: input.limit, cursor: input.cursor }).toQueryPairs(),
   );
   const baseUrl = normalizeEndpointUrl(input.toriiUrl);
-  const request = await buildCanonicalJsonRequest({
+  const request = await buildSignedToriiRequest({
     accountId: auth.accountId,
     networkId: NetworkId.parse(auth.networkId),
     method: "GET",
@@ -173,6 +215,7 @@ export const readAccountActivity = async (
     query,
     baseUrl,
     privateKey: auth.privateKey,
+    signingAlgorithm: "ed25519",
   });
   const response = await fetchImpl(`${baseUrl}${path}?${query}`, {
     method: request.method,

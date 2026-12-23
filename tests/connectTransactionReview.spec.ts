@@ -19,6 +19,7 @@ it("presents the signer's exact SDK review, including the transfer and its fee l
   const account = (seed: number) =>
     AccountAddress.fromAccount({
       publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(seed)),
+      algorithm: "ed25519",
     }).toI105(369);
   const authority = account(1);
   const recipient = account(2);

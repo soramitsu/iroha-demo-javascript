@@ -57,11 +57,20 @@ export async function createKaigiToriiFixture(sdk, directory) {
     "/v1/kaigi/calls/{call_id}": { get: {} },
     "/v1/kaigi/calls/{call_id}/signals": { get: {} },
   };
+  const witnessOf = (signer) => ({
+    kind: "Single",
+    payload: "ed0120" + signer.publicKeyHex.toUpperCase(),
+  });
   const verifyRead = (req, url, bytes) => {
     const signer = participants.get(req.headers["x-iroha-account"]);
     requireFixture(
       signer,
       "request must identify one of the two disposable accounts",
+    );
+    requireFixture(
+      req.headers["x-iroha-public-key"] ===
+        Buffer.from(signer.publicKeyHex, "hex").toString("base64"),
+      "request must name its signing key",
     );
     const message = sdk.canonicalRequestSignatureMessage({
       networkId: network,
@@ -92,6 +101,10 @@ export async function createKaigiToriiFixture(sdk, directory) {
       payload.domain.kind === "network" &&
         payload.domain.value === network.literal,
       "signed payload NetworkId mismatch",
+    );
+    requireFixture(
+      isDeepStrictEqual(signed.authority_witness, witnessOf(signer)),
+      "signed transaction must carry its authority's key",
     );
     const [signature] = signed.signature;
     requireFixture(
@@ -150,12 +163,12 @@ export async function createKaigiToriiFixture(sdk, directory) {
           state: null,
         }) &&
           isDeepStrictEqual(call.room_policy, {
-            policy: "Authenticated",
+            policy: "Public",
             state: null,
           }) &&
           typeof call.metadata.kaigi_call?.encryptedOffer
             ?.ciphertextBase64Url === "string",
-        "the host must create a transparent authenticated call with an encrypted offer",
+        "the host must create a transparent public call with an encrypted offer",
       );
       meeting = {
         call_id: call.id.domain_id + ":" + call.id.call_name,
@@ -165,7 +178,7 @@ export async function createKaigiToriiFixture(sdk, directory) {
         gas_rate_per_minute: 0,
         metadata: call.metadata,
         privacy_mode: "transparent",
-        room_policy: "authenticated",
+        room_policy: "public",
         roster_root_hex: "ab".repeat(32),
         participant_count: 1,
         commitment_count: 0,
@@ -173,6 +186,7 @@ export async function createKaigiToriiFixture(sdk, directory) {
         usage_commitment_count: 0,
         status: "active",
         created_at_ms: now,
+        expires_at_ms: now + 24 * 60 * 60 * 1000,
         scheduled_start_ms: call.scheduled_start_ms,
         total_duration_ms: 0,
         total_billed_gas: 0,
@@ -278,17 +292,18 @@ export async function createKaigiToriiFixture(sdk, directory) {
       if (path === "/v1/node/capabilities")
         return send({
           abi_version: 1,
-          data_model_version: 4,
+          data_model_version: 5,
           crypto: { sm: { acceleration: { policy: "scalar-only" } } },
         });
       if (path === "/v1/fees/quote" && req.method === "POST") {
         const signer = verifyRead(req, url, bytes);
         const request = JSON.parse(bytes);
         requireFixture(
-          Object.keys(request).length === 1 &&
+          Object.keys(request).length === 2 &&
             request.payload &&
-            !("signature" in request.payload),
-          "only the unsigned payload belongs in the fee quote",
+            !("signature" in request.payload) &&
+            isDeepStrictEqual(request.authority_witness, witnessOf(signer)),
+          "a fee quote carries only the unsigned payload and its witness",
         );
         const draft = request.payload;
         requireFixture(
@@ -321,7 +336,12 @@ export async function createKaigiToriiFixture(sdk, directory) {
       }
       if (path === "/v1/pipeline/transactions" && req.method === "POST") {
         apply(sdk.decodeSignedTransaction(bytes, networkPrefix), bytes);
-        return send(null, 204);
+        const hash = sdk.hashSignedTransaction(bytes);
+        res.writeHead(202, {
+          "x-iroha-signed-transaction-hash": hash,
+          "x-iroha-entrypoint-hash": hash,
+        });
+        return res.end();
       }
       if (path === "/v1/pipeline/transactions/status") {
         const hash = url.searchParams.get("hash");

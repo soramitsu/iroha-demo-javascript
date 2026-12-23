@@ -1,12 +1,22 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment node
+
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+import { buildSoracloudHfSharedLeaseJoinDraft } from "@iroha/iroha-js";
+import { decodeDraftInstruction } from "../electron/draftInstruction";
+import { installGlobalIrohaJsNativeBinding } from "../electron/irohaJsNativeDir";
 import {
   SORACLOUD_LEASE_JOIN_CONFIRMATION_CHANNEL,
   isSoraCloudLeaseJoinConfirmation,
+  requireExactSoraCloudJoinInstruction,
   type SoraCloudLeaseJoinConfirmation,
 } from "../electron/soraCloudLeaseJoinBoundary";
+import drafts from "./fixtures/torii-drafts/drafts.json";
 
 const confirmation = (): SoraCloudLeaseJoinConfirmation => ({
-  accountId: "testuﾛ1PaQｽGh1ｴ6pAﾜnqｸfJuｿMﾑVqﾏvQﾐﾚｼｾﾋaﾈｳﾊc1ｺﾊ1GGM2D",
+  accountId:
+    "testQﾌbﾏUｴﾙNﾆcNｶ3a4ヱ7ｺuｳMpRﾃBﾑﾈｼｻGxｵﾄEG9pXi7ﾂﾓｱｸUUﾙJﾛKyFﾛヰjWKNﾋ8N74X8",
   toriiUrl: "https://taira.sora.org",
   networkId:
     "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
@@ -91,4 +101,64 @@ describe("SoraCloud HF lease-join confirmation boundary", () => {
       ).toBe(true);
     },
   );
+});
+
+describe("SoraCloud HF lease join draft", () => {
+  // Use the staged addon the built preload loads; source files resolve another.
+  beforeAll(() => {
+    installGlobalIrohaJsNativeBinding(
+      pathToFileURL(resolve("dist/preload/preload.cjs")).href,
+    );
+  });
+
+  const { signer, signature, tx_instructions } = drafts.soracloud_join;
+  const reviewed = (change: Record<string, unknown> = {}) => ({
+    payload: buildSoracloudHfSharedLeaseJoinDraft({
+      repoId: "openai/gpt-oss",
+      revision: "0123456789abcdef0123456789abcdef01234567",
+      serviceName: "gpt_oss_inference",
+      apartmentName: null,
+      storageClass: "warm",
+      leaseTermMs: 604_800_000,
+      leaseAssetDefinitionId: "61CtjvNd9T3THAR65GsMVHr82Bjc",
+      baseFee: "12.5",
+      ...change,
+    }).payload,
+    signer,
+    signature,
+  });
+  const decoded = () => decodeDraftInstruction(tx_instructions[0]!, 369);
+
+  it("accepts the instruction Torii frames for the signed join", () => {
+    expect(
+      Object.keys(requireExactSoraCloudJoinInstruction(decoded(), reviewed())),
+    ).toEqual(["JoinSoracloudHfSharedLease"]);
+  });
+
+  it.each([
+    ["base_fee", { baseFee: "12.6" }],
+    ["service_name", { serviceName: "other" }],
+    ["apartment_name", { apartmentName: "other" }],
+    ["lease_term_ms", { leaseTermMs: 604_800_001 }],
+    ["storage class", { storageClass: "hot" }],
+  ])("refuses a draft whose %s was not reviewed", (field, change) => {
+    expect(() =>
+      requireExactSoraCloudJoinInstruction(decoded(), reviewed(change)),
+    ).toThrow(field);
+  });
+
+  it("refuses a substituted signature or a different instruction", () => {
+    expect(() =>
+      requireExactSoraCloudJoinInstruction(decoded(), {
+        ...reviewed(),
+        signature: "00".repeat(64),
+      }),
+    ).toThrow("provenance");
+    expect(() =>
+      requireExactSoraCloudJoinInstruction(
+        decodeDraftInstruction(drafts.pause.response.tx_instructions[1]!, 369),
+        reviewed(),
+      ),
+    ).toThrow("exactly JoinSoracloudHfSharedLease");
+  });
 });

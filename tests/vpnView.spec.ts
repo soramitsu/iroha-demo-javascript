@@ -9,9 +9,9 @@ import { useVpnStore } from "@/stores/vpn";
 import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
 const ALICE_ACCOUNT_ID =
-  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+  "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
 const OPERATOR_ACCOUNT_ID =
-  "sorauﾛ1NﾛKﾅYRｺYﾇq8MﾇﾜﾏヰSPisヱ81EﾅｾVtﾀuHAtﾄｺ2cWqMLUMDW";
+  "soraQｺFﾂﾀPWEｦﾇrﾚｻｹnkrﾕwｿvSﾕﾏAuE8ｲCｹﾉfpKﾎQヱｵｼQｹofｦｸHJNﾁﾛc2ﾅｹtryrPH76M3";
 const VPN_SESSION_ID = "12".repeat(16);
 
 const getVpnAvailabilityMock = vi.fn();

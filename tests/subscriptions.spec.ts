@@ -10,6 +10,7 @@ import {
   planIdFromPlanItem,
   planChargeAssetDefinition,
   subscriptionCancelAtPeriodEnd,
+  subscriptionHasPendingRetry,
   subscriptionIdFromItem,
   subscriptionNextChargeMs,
   subscriptionPeriodEndMs,
@@ -30,6 +31,19 @@ const formatNumber = (value: number) =>
   new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
 
 describe("subscription utilities", () => {
+  it("reports a pending retry from the failure count or an unpaid invoice", () => {
+    const item = (failure_count: unknown, invoice: unknown = null) => ({
+      subscription: { failure_count },
+      invoice,
+    });
+    const invoice = (status: string) => ({ status: { status, value: null } });
+    expect(subscriptionHasPendingRetry(item(0))).toBe(false);
+    expect(subscriptionHasPendingRetry(item(0, invoice("paid")))).toBe(false);
+    expect(subscriptionHasPendingRetry(item(1))).toBe(true);
+    expect(subscriptionHasPendingRetry(item(0, invoice("failed")))).toBe(true);
+    expect(subscriptionHasPendingRetry(item(undefined))).toBe(true);
+  });
+
   it("reads only exact Torii tagged status payloads", () => {
     expect(
       normalizeSubscriptionStatus({ status: "past_due", value: null }),

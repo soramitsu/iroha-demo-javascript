@@ -10,6 +10,11 @@
 // (schema iroha.wallet.game-settlement-capture.v1, which carries the captured
 // request frame itself) is still accepted as the argument.
 //
+// Both v1 forms record an X25519 Connect session and account IDs that contain
+// their key. Iroha has since moved Connect to ML-KEM-768 and account IDs to key
+// commitments, so the gate reports those captures as not reproducible until a
+// new one is recorded; it does not carry the retired codec.
+//
 // The gate runs the production frame codec and transaction review (the SDK's
 // `reviewTransactionPayload` through
 // electron/connectTransactionReviewWorkerCore.ts), loaded through Vite SSR
@@ -53,9 +58,9 @@ export const DEFAULT_GAME_SETTLEMENT_MANIFEST = resolve(
   "tests/fixtures/sora-cars-settlement-20261120/capture.json",
 );
 /**
- * Fixed X25519 key of the game's test wallet counterpart
- * (sora-cars scripts/fixtures/connect-wallet.mjs). A public transport test
- * vector for the fixture session; no wallet account secret is involved.
+ * Fixed X25519 key of the game's test wallet counterpart in the November 20
+ * capture (sora-cars scripts/fixtures/connect-wallet.mjs). A public transport
+ * test vector the loader pins; current Connect sessions do not use it.
  */
 export const GAME_SETTLEMENT_PUBLIC_TRANSPORT_KEY_HEX = "55".repeat(32);
 /** The game sends its settlement as the first encrypted app frame. */
@@ -243,6 +248,8 @@ export const loadGameSettlementCapture = (
     requestFrameBytes,
     requestFrameSha256: manifest.requestFrame.sha256,
     walletTransportPrivateKeyHex,
+    /** A v1 capture has no ML-KEM-768 session to derive its keys from. */
+    connectSession: null,
   };
 };
 
@@ -252,26 +259,33 @@ const openingSession = (wire, open) => {
   return opening;
 };
 
+const sessionDirectionKeys = (wire, sid, connectSession) => {
+  assert.ok(
+    connectSession,
+    "the capture predates ML-KEM-768 Connect sessions; record a new one",
+  );
+  return wire.deriveConnectDirectionKeys(
+    { sid, privateKeyHex: connectSession.appPrivateKeyHex },
+    connectSession.walletCiphertextHex,
+  );
+};
+
 /**
  * Rebuild the relayed `SignRequestTx` frame with the wallet's own codec: the
- * session and app key come from the relayed Open frame, the direction keys from
- * the public transport test vector.
+ * session comes from the relayed Open frame, the direction keys from the app's
+ * ML-KEM-768 private key and the wallet's ciphertext.
  */
 export const deriveRelayedSettlementRequestFrame = (
   wire,
   {
     open,
     payload,
-    walletTransportPrivateKeyHex = GAME_SETTLEMENT_PUBLIC_TRANSPORT_KEY_HEX,
+    connectSession,
     sequence = GAME_SETTLEMENT_REQUEST_SEQUENCE,
   },
 ) => {
   const opening = openingSession(wire, open);
-  const keys = wire.deriveConnectWalletDirectionKeys({
-    sid: opening.sid,
-    appPublicKeyHex: opening.control.appPublicKeyHex,
-    walletPrivateKeyHex: walletTransportPrivateKeyHex,
-  });
+  const keys = sessionDirectionKeys(wire, opening.sid, connectSession);
   try {
     const transaction = Buffer.from(payload);
     const aead = wire.encryptConnectEnvelope(
@@ -304,11 +318,7 @@ export const deriveRelayedSettlementRequestFrame = (
  */
 export const decryptRelayedSettlementRequestFrame = (
   wire,
-  {
-    open,
-    frame,
-    walletTransportPrivateKeyHex = GAME_SETTLEMENT_PUBLIC_TRANSPORT_KEY_HEX,
-  },
+  { open, frame, connectSession },
 ) => {
   const opening = openingSession(wire, open);
   const request = wire.decodeConnectFrame(frame);
@@ -318,11 +328,7 @@ export const decryptRelayedSettlementRequestFrame = (
     opening.sid,
     "session does not match opening frame",
   );
-  const keys = wire.deriveConnectWalletDirectionKeys({
-    sid: opening.sid,
-    appPublicKeyHex: opening.control.appPublicKeyHex,
-    walletPrivateKeyHex: walletTransportPrivateKeyHex,
-  });
+  const keys = sessionDirectionKeys(wire, opening.sid, connectSession);
   try {
     const envelope = wire.decryptConnectEnvelope(
       keys.appKey,
@@ -367,6 +373,9 @@ export const exerciseSettlementThroughWalletBoundary = async ({
     manifest.publicTestVectors?.authorityEd25519SeedHex ?? "0b".repeat(32),
     "hex",
   );
+  const accountPublicKeyHex = Buffer.from(ed25519.getPublicKey(seed)).toString(
+    "hex",
+  );
   const context = {
     toriiUrl: GAME_SETTLEMENT_FIXTURE_TORII_URL,
     chainId: GAME_SETTLEMENT_FIXTURE_CHAIN_ID,
@@ -379,6 +388,7 @@ export const exerciseSettlementThroughWalletBoundary = async ({
   const signedMessages = [];
   const boundary = new boundaryModule.IrohaConnectBoundary({
     assertContext: async (input) => ({ ...input }),
+    accountPublicKey: async () => accountPublicKeyHex,
     authorize: async (confirmation) => {
       confirmations.push(confirmation);
       return confirmation.kind === "session" || decision === "approve";
@@ -404,21 +414,16 @@ export const exerciseSettlementThroughWalletBoundary = async ({
       };
     },
   });
-  const appKeyPair = wire.generateConnectWalletKeyPair();
   const nonce = new Uint8Array(16).fill(0x2a);
   const preview = connect.createConnectSessionPreview({
     networkId: connect.NetworkId.parse(context.networkId),
     nonce,
-    appKeyPair: {
-      publicKey: wire.hexToBytes(appKeyPair.publicKeyHex),
-      privateKey: wire.hexToBytes(appKeyPair.privateKeyHex),
-    },
   });
   boundary.setContext(context);
   const prepared = await boundary.prepareSession({
     context,
     sid: preview.sidBase64Url,
-    appPublicKeyHex: appKeyPair.publicKeyHex,
+    appPublicKeyHex: wire.bytesToHex(preview.appKeyPair.publicKey),
     nonceBase64Url: Buffer.from(nonce).toString("base64url"),
     relayToken: "fixture-relay-token",
     requestedNetworkId: context.networkId,
@@ -432,16 +437,9 @@ export const exerciseSettlementThroughWalletBoundary = async ({
   const keys = wire.deriveConnectDirectionKeys(
     {
       sid: preview.sidBase64Url,
-      sidBytesHex: wire.bytesToHex(preview.sidBytes),
-      nonceHex: wire.bytesToHex(preview.nonce),
-      privateKeyHex: appKeyPair.privateKeyHex,
-      publicKeyHex: appKeyPair.publicKeyHex,
-      walletUri: "",
-      appUri: "",
-      wsUrl: "",
-      createdAt: 0,
+      privateKeyHex: wire.bytesToHex(preview.appKeyPair.privateKey),
     },
-    approval.control.walletPublicKeyHex,
+    approval.control.walletCiphertextHex,
   );
   const sessionConfirmations = confirmations.length;
   signedMessages.length = 0;
@@ -584,7 +582,7 @@ export const qualifyGameSettlementReview = async ({
     const derived = deriveRelayedSettlementRequestFrame(wire, {
       open,
       payload,
-      walletTransportPrivateKeyHex: capture.walletTransportPrivateKeyHex,
+      connectSession: capture.connectSession,
     });
     assert.equal(derived.length, capture.requestFrameBytes);
     const digest = sha256Hex(derived);
@@ -624,7 +622,7 @@ export const qualifyGameSettlementReview = async ({
     decryptedPayload = decryptRelayedSettlementRequestFrame(wire, {
       open,
       frame: requireCiphertext(),
-      walletTransportPrivateKeyHex: capture.walletTransportPrivateKeyHex,
+      connectSession: capture.connectSession,
     });
     assert.ok(
       decryptedPayload.equals(payload),

@@ -162,11 +162,19 @@ import type { SccpSnapshot } from "@/types/sccp";
 
 const { t } = useAppI18n();
 const session = useSessionStore();
-const networks = ["ethereum-mainnet", "bsc-mainnet", "ton-mainnet"] as const;
+const networks = [
+  "ethereum-mainnet",
+  "bsc-mainnet",
+  "ton-mainnet",
+  "ton-testnet",
+  "ton-testnet-kusd",
+] as const;
 const profileKeys = {
   ethereum_mainnet: "ethereum-mainnet",
   bsc_mainnet: "bsc-mainnet",
   ton_mainnet: "ton-mainnet",
+  ton_testnet: "ton-testnet",
+  ton_testnet_kusd: "ton-testnet-kusd",
 } as const;
 const network = ref<SccpExternalNetworkKeyV1 | "">("");
 const direction = ref<"outbound" | "inbound">("outbound");

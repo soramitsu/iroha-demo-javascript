@@ -70,7 +70,7 @@ describe("subscription preload boundary", () => {
     ]) {
       const mutation = sourceBetween(start, end);
       expect(mutation).toMatch(
-        /decodeSubscriptionDraftInstruction\(\s*payloadHex,\s*writeConnection\.networkPrefix,?\s*\)/u,
+        /decodeDraftInstruction\(\s*instruction,\s*writeConnection\.networkPrefix,?\s*\)/u,
       );
       expect(mutation).toMatch(
         /inspectSubscriptionDraftTriggerAction\(\s*encodedAction,\s*writeConnection\.networkPrefix,?\s*\)/u,

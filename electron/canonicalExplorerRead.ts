@@ -1,8 +1,8 @@
 import { NetworkId } from "@iroha/iroha-js";
-import { buildCanonicalJsonRequest } from "@iroha/iroha-js/canonical-request";
 import { normalizeEndpointUrl } from "../src/utils/endpoint";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
 import { nodeFetch } from "./nodeFetch";
+import { buildSignedToriiRequest } from "./signedToriiRequest";
 
 const CANONICAL_HASH_HEX = "[0-9a-f]{64}";
 const CANONICAL_ASSET_DEFINITION_ID = "[1-9A-HJ-NP-Za-km-z]+";
@@ -62,7 +62,7 @@ export const fetchCanonicalExplorerJson = async (input: {
     throw new Error("Canonical explorer private key is required.");
   }
   const baseUrl = normalizeEndpointUrl(input.toriiUrl);
-  const request = await buildCanonicalJsonRequest({
+  const request = await buildSignedToriiRequest({
     accountId,
     networkId,
     method: "GET",
@@ -70,6 +70,7 @@ export const fetchCanonicalExplorerJson = async (input: {
     baseUrl,
     headers: { Accept: "application/json" },
     privateKey: input.auth.privateKey,
+    signingAlgorithm: "ed25519",
   });
   const response = await (input.fetchImpl ?? nodeFetch)(
     new URL(input.path, `${baseUrl}/`),

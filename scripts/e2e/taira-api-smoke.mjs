@@ -12,13 +12,13 @@ const {
   ToriiClient,
   discoverNetworkIdentity,
 } = await import("@iroha/iroha-js");
-const { buildCanonicalJsonRequest } = await import(
+const { buildCanonicalRequestHeaders } = await import(
   "@iroha/iroha-js/canonical-request"
 );
 
 const TAIRA_NETWORK_PREFIX = 369;
 const GOVERNANCE_ABI_VERSION = 1;
-const DATA_MODEL_VERSION = 4;
+const DATA_MODEL_VERSION = 5;
 
 const REQUIRED_OPERATIONS = [
   "GET /v1/gov/capabilities",
@@ -133,20 +133,20 @@ const operationsFromOpenApi = (openApi) => {
   return operations;
 };
 
-const governanceRequest = await buildCanonicalJsonRequest({
+const governanceHeaders = buildCanonicalRequestHeaders({
   accountId: operatorAccountId,
   networkId: expectedNetworkId,
   method: "GET",
-  path: "/v1/gov/capabilities",
-  baseUrl: toriiUrl,
+  path: new URL("/v1/gov/capabilities", toriiUrl).pathname,
   privateKey: operatorPrivateKey,
+  includePublicKeyHeader: true,
 });
 
 const [openApi, governance] = await Promise.all([
   fetchJson("/openapi.json"),
   fetchJson("/v1/gov/capabilities", {
-    method: governanceRequest.method,
-    headers: governanceRequest.headers,
+    method: "GET",
+    headers: governanceHeaders,
     redirect: "error",
   }),
 ]);

@@ -15,9 +15,10 @@ import {
 import { TAIRA_CHAIN_ID } from "@/constants/chains";
 import { TAIRA_NETWORK_ID } from "./helpers/inspectedTaira";
 
-const ACCOUNT_ID = "testuﾛ1PﾉｳﾇmEｴWｵebHﾑ6ﾔﾙｲヰiwuCWErJ7uｽoPGｱﾔnjﾑKﾋTCW2PV";
+const ACCOUNT_ID =
+  "testQｺUS3ｷaaｶヰﾛRkﾃgyYﾚMQｱFQ3ｶﾚﾁbPKﾔﾁﾕuﾕ98FJFｾzｽﾍﾙr4jWNKヰHｦfAﾒvgDDU8SJ";
 const DESTINATION_ACCOUNT_ID =
-  "testuﾛ1NﾐヱﾇCﾍUovﾏﾊｺｸﾛJbｵVtﾍykRﾗﾊhﾄﾏKqTjUｺwﾒrym3GS93U";
+  "testQｹヱZﾋdgstT35Aﾚh6ｾﾑwｼgｶﾘv9jﾉLzﾎKﾃLMﾖmzmﾖﾄ7cqｶｱDﾜpH7ﾗGﾑﾊﾇｻDﾗﾎ2B1NF6";
 
 describe("current Iroha service bridge", () => {
   afterEach(() => {

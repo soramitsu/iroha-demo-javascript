@@ -128,10 +128,10 @@ describe("Kaigi invite helpers", () => {
   });
 
   it("computes 24h expiry and detects expiration", () => {
-    const scheduledStartMs = 1_700_000_000_000;
-    const expiresAtMs = computeKaigiMeetingExpiryMs(scheduledStartMs);
+    const createdAtMs = 1_700_000_000_000;
+    const expiresAtMs = computeKaigiMeetingExpiryMs(createdAtMs);
     expect(expiresAtMs).toBe(1_700_086_400_000);
-    expect(isKaigiMeetingExpired({ expiresAtMs }, expiresAtMs + 1)).toBe(true);
-    expect(isKaigiMeetingExpired({ expiresAtMs }, expiresAtMs)).toBe(false);
+    expect(isKaigiMeetingExpired({ expiresAtMs }, expiresAtMs)).toBe(true);
+    expect(isKaigiMeetingExpired({ expiresAtMs }, expiresAtMs - 1)).toBe(false);
   });
 });

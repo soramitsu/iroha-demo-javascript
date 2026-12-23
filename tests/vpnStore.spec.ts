@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useVpnStore, VPN_STORAGE_KEY } from "@/stores/vpn";
 
-const ACCOUNT_ID = "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const ACCOUNT_ID =
+  "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
 const OPERATOR_ACCOUNT_ID =
-  "sorauﾛ1NﾛKﾅYRｺYﾇq8MﾇﾜﾏヰSPisヱ81EﾅｾVtﾀuHAtﾄｺ2cWqMLUMDW";
+  "soraQｺFﾂﾀPWEｦﾇrﾚｻｹnkrﾕwｿvSﾕﾏAuE8ｲCｹﾉfpKﾎQヱｵｼQｹofｦｸHJNﾁﾛc2ﾅｹtryrPH76M3";
 const VPN_SESSION_ID = "12".repeat(16);
 
 describe("vpn store", () => {

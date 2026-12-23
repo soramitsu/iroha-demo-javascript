@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { accountAddressBridge } from "./helpers/accountAddressBridge";
 import {
+  MINAMOTO_VAULT_MIGRATION_KEY,
   SESSION_STORAGE_KEY,
   SESSION_STORAGE_SCHEMA,
   useSessionStore,
@@ -10,6 +11,8 @@ import {
   DEFAULT_CHAIN_PRESET,
   MINAMOTO_CHAIN_PRESET,
 } from "@/constants/chains";
+import { previousMinamotoPublicKeyHex } from "@/utils/minamotoAccountMigration";
+import capture from "./fixtures/sora-cars-settlement-20261120/capture.json";
 import { TAIRA_CHAIN_PRESET } from "./helpers/inspectedTaira";
 
 vi.mock("@iroha/iroha-js/browser", async (importOriginal) => ({
@@ -36,6 +39,16 @@ const accountIdFor = (publicKeyHex: string) =>
   }).accountId;
 const ALICE_ACCOUNT_ID = accountIdFor(ALICE_PUBLIC_KEY);
 const BOB_ACCOUNT_ID = accountIdFor(BOB_PUBLIC_KEY);
+// Recorded on November 20 by the previous Iroha release from test seed 11.
+const PREVIOUS_MINAMOTO_ID = capture.authority;
+const PREVIOUS_PUBLIC_KEY = previousMinamotoPublicKeyHex(PREVIOUS_MINAMOTO_ID)!;
+const PREVIOUS_TAIRA_ID =
+  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+const MIGRATED_ID = accountAddressBridge.deriveAccountAddress({
+  publicKeyHex: PREVIOUS_PUBLIC_KEY,
+  signingAlgorithm: "ed25519",
+  networkPrefix: MINAMOTO_CHAIN_PRESET.connection.networkPrefix,
+}).accountId;
 const snapshot = () =>
   JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
 
@@ -394,6 +407,157 @@ describe("session store v1", () => {
       expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
     }
     warn.mockRestore();
+  });
+
+  describe("accounts saved before account IDs committed to their key", () => {
+    const saveSession = ({
+      connection = MINAMOTO_CHAIN_PRESET.connection as Record<string, unknown>,
+      accountId = PREVIOUS_MINAMOTO_ID,
+      publicKeyHex = PREVIOUS_PUBLIC_KEY,
+      authorityId = "",
+    } = {}) =>
+      localStorage.setItem(
+        SESSION_STORAGE_KEY,
+        JSON.stringify({
+          schema: SESSION_STORAGE_SCHEMA,
+          connection,
+          authority: {
+            accountId: authorityId,
+            signingAlgorithm: "ed25519",
+            hasStoredSecret: Boolean(authorityId),
+          },
+          accounts: [
+            {
+              displayName: "Alice",
+              domain: "default",
+              accountId,
+              publicKeyHex,
+              signingAlgorithm: "ed25519",
+              hasStoredSecret: true,
+              localOnly: false,
+            },
+          ],
+          activeAccountId: accountId,
+        }),
+      );
+    const installBridge = (
+      migrateMinamotoAccountSecrets = vi.fn(async () => undefined),
+      available = true,
+    ) => {
+      const listAccountSecretFlags = vi.fn(
+        async ({ accountIds }: { accountIds: string[] }) =>
+          Object.fromEntries(accountIds.map((id) => [id, true])),
+      );
+      (window as { iroha?: unknown }).iroha = {
+        ...accountAddressBridge,
+        isSecureVaultAvailable: vi.fn(async () => available),
+        listAccountSecretFlags,
+        migrateMinamotoAccountSecrets,
+      };
+      return { listAccountSecretFlags, migrateMinamotoAccountSecrets };
+    };
+    const start = async () => {
+      setActivePinia(createPinia());
+      const store = useSessionStore();
+      await store.hydrate();
+      return store;
+    };
+    const queuedKeys = () =>
+      JSON.parse(localStorage.getItem(MINAMOTO_VAULT_MIGRATION_KEY) ?? "null");
+
+    it("keeps a Minamoto account and moves its vault entry once", async () => {
+      const bridge = installBridge();
+      saveSession({ authorityId: PREVIOUS_MINAMOTO_ID });
+      const store = await start();
+
+      expect(store.connection).toEqual(MINAMOTO_CHAIN_PRESET.connection);
+      expect(store.accounts).toHaveLength(1);
+      expect(store.activeAccount).toMatchObject({
+        accountId: MIGRATED_ID,
+        displayName: "Alice",
+        publicKeyHex: PREVIOUS_PUBLIC_KEY,
+      });
+      expect(store.authority.accountId).toBe(MIGRATED_ID);
+      expect(localStorage.getItem(SESSION_STORAGE_KEY)).not.toContain(
+        PREVIOUS_MINAMOTO_ID,
+      );
+      expect(queuedKeys()).toEqual([PREVIOUS_PUBLIC_KEY]);
+
+      await store.syncStoredSecrets();
+      expect(bridge.migrateMinamotoAccountSecrets).toHaveBeenCalledWith({
+        publicKeysHex: [PREVIOUS_PUBLIC_KEY],
+      });
+      expect(
+        bridge.migrateMinamotoAccountSecrets.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        bridge.listAccountSecretFlags.mock.invocationCallOrder[0]!,
+      );
+      expect(store.hasAccount).toBe(true);
+      expect(queuedKeys()).toBeNull();
+
+      const restarted = await start();
+      await restarted.syncStoredSecrets();
+      expect(restarted.activeAccount?.accountId).toBe(MIGRATED_ID);
+      expect(bridge.migrateMinamotoAccountSecrets).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries the vault step on the next start until it succeeds", async () => {
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      installBridge(undefined, false);
+      saveSession();
+      await (await start()).syncStoredSecrets();
+      expect(queuedKeys()).toEqual([PREVIOUS_PUBLIC_KEY]);
+
+      installBridge(
+        vi.fn(async () => {
+          throw new Error("The secure vault could not be read.");
+        }),
+      );
+      await (await start()).syncStoredSecrets();
+      expect(queuedKeys()).toEqual([PREVIOUS_PUBLIC_KEY]);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      const { migrateMinamotoAccountSecrets } = installBridge();
+      const store = await start();
+      expect(store.activeAccount?.accountId).toBe(MIGRATED_ID);
+      await store.syncStoredSecrets();
+      expect(migrateMinamotoAccountSecrets).toHaveBeenCalledTimes(1);
+      expect(queuedKeys()).toBeNull();
+      warn.mockRestore();
+    });
+
+    it("does not migrate TAIRA, another endpoint or an ID of a different key", async () => {
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      const bridge = installBridge();
+      for (const change of [
+        {
+          connection: TAIRA_CHAIN_PRESET.connection,
+          accountId: PREVIOUS_TAIRA_ID,
+        },
+        { connection: TAIRA_CHAIN_PRESET.connection },
+        {
+          connection: {
+            ...MINAMOTO_CHAIN_PRESET.connection,
+            toriiUrl: "https://minamoto.example",
+          },
+        },
+        { publicKeyHex: ALICE_PUBLIC_KEY },
+        { accountId: capture.wrongAuthority },
+      ]) {
+        saveSession(change);
+        const store = await start();
+        await store.syncStoredSecrets();
+        expect(store.accounts).toEqual([]);
+        expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+        expect(queuedKeys()).toBeNull();
+      }
+      expect(bridge.migrateMinamotoAccountSecrets).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
   });
 
   it("selecting a preset endpoint applies its exact chain identity", () => {

@@ -6,6 +6,7 @@ import {
   normalizeNetworkPrefixValue,
 } from "@/utils/chainMetadata";
 import { normalizeEndpointUrl } from "@/utils/endpoint";
+import { MINAMOTO_NETWORK_PREFIX } from "@/utils/firstReleaseNetworkIdentity";
 import {
   normalizeNetworkIdLiteral,
   normalizeOptionalNetworkIdLiteral,
@@ -14,9 +15,13 @@ import {
   DEFAULT_SIGNING_ALGORITHM,
   normalizeStoredSigningAlgorithm,
 } from "@/utils/signingAlgorithms";
+import { migrateMinamotoSession } from "@/utils/minamotoAccountMigration";
 
 export const SESSION_STORAGE_SCHEMA = "iroha-demo-session/v1" as const;
 export const SESSION_STORAGE_KEY = "iroha-demo:session:v1";
+/** Public keys of migrated Minamoto accounts whose vault entries must follow. */
+export const MINAMOTO_VAULT_MIGRATION_KEY =
+  "iroha-demo:minamoto-vault-migration:v1";
 
 export type ConnectionConfig = {
   toriiUrl: string;
@@ -282,6 +287,22 @@ const requireCanonicalStoredSigningAlgorithm = (
     throw new Error(`${label} is not canonical.`);
   }
   return literal;
+};
+
+const readMinamotoVaultMigration = (): string[] => {
+  try {
+    const value: unknown = JSON.parse(
+      localStorage.getItem(MINAMOTO_VAULT_MIGRATION_KEY) ?? "[]",
+    );
+    return Array.isArray(value)
+      ? value.filter(
+          (key): key is string =>
+            typeof key === "string" && /^[0-9A-F]{64}$/u.test(key),
+        )
+      : [];
+  } catch {
+    return [];
+  }
 };
 
 const parseStoredConnection = (value: unknown): ConnectionConfig => {
@@ -626,11 +647,21 @@ export const useSessionStore = defineStore("session", {
       const raw = localStorage.getItem(SESSION_STORAGE_KEY);
       if (raw) {
         try {
-          const parsed = JSON.parse(raw) as Record<string, unknown>;
-          if (parsed.schema !== SESSION_STORAGE_SCHEMA) {
+          const saved = JSON.parse(raw) as Record<string, unknown>;
+          if (saved.schema !== SESSION_STORAGE_SCHEMA) {
             throw new Error("Saved session schema is unsupported.");
           }
-          assertCurrentSessionPayload(parsed);
+          assertCurrentSessionPayload(saved);
+          const migration = migrateMinamotoSession(
+            saved,
+            (publicKeyHex) =>
+              deriveAccountAddress({
+                publicKeyHex,
+                signingAlgorithm: DEFAULT_SIGNING_ALGORITHM,
+                networkPrefix: MINAMOTO_NETWORK_PREFIX,
+              }).accountId,
+          );
+          const parsed = migration?.session ?? saved;
           const normalizedConnection = parseStoredConnection(parsed.connection);
           const normalizedAccounts = parseStoredAccounts(
             parsed,
@@ -641,6 +672,19 @@ export const useSessionStore = defineStore("session", {
             parsed.authority,
             normalizedConnection.networkPrefix,
           );
+          if (migration) {
+            // Queue the vault step first, so stopping here only repeats it.
+            localStorage.setItem(
+              MINAMOTO_VAULT_MIGRATION_KEY,
+              JSON.stringify([
+                ...new Set([
+                  ...readMinamotoVaultMigration(),
+                  ...migration.publicKeysHex,
+                ]),
+              ]),
+            );
+            localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(parsed));
+          }
           this.$patch({
             ...base,
             connection: normalizedConnection,
@@ -811,6 +855,17 @@ export const useSessionStore = defineStore("session", {
             vaultAvailable = await bridge.isSecureVaultAvailable();
           } catch (_error) {
             vaultAvailable = false;
+          }
+        }
+
+        const publicKeysHex = readMinamotoVaultMigration();
+        if (bridge && vaultAvailable && publicKeysHex.length) {
+          try {
+            await bridge.migrateMinamotoAccountSecrets({ publicKeysHex });
+            localStorage.removeItem(MINAMOTO_VAULT_MIGRATION_KEY);
+          } catch (error) {
+            // The previous entries are untouched; the next start tries again.
+            console.warn("Failed to migrate Minamoto account secrets", error);
           }
         }
 

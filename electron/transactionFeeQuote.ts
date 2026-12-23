@@ -1,4 +1,10 @@
-import { buildTransactionPayload } from "@iroha/iroha-js";
+import {
+  buildTransactionPayload,
+  publicKeyFromPrivate,
+  publicKeyMultihash,
+  type AuthorityWitnessJson,
+  type CryptoAlgorithm,
+} from "@iroha/iroha-js";
 import { normalizeCanonicalAccountIdLiteral } from "./accountAddress";
 import { parseNetworkId } from "../src/utils/networkId";
 
@@ -24,12 +30,27 @@ export const resolveCanonicalInstructionWireInput = (input: {
   };
 };
 
+/**
+ * The single-key witness a signed transaction carries. An account ID commits to
+ * its key without containing it, so Torii bills and checks the witness itself.
+ */
+export const buildSingleKeyAuthorityWitness = (
+  privateKey: Buffer,
+  algorithm: CryptoAlgorithm,
+): AuthorityWitnessJson => ({
+  kind: "Single",
+  payload: publicKeyMultihash(publicKeyFromPrivate(privateKey, { algorithm }), {
+    algorithm,
+  }),
+});
+
 export const buildCanonicalInstructionFeeQuoteRequest = (input: {
   networkId: string;
   authority: string;
   networkPrefix?: number;
   instructions: object[];
   privateKey: Buffer;
+  privateKeyAlgorithm: CryptoAlgorithm;
   metadata?: Record<string, unknown>;
   creationTimeMs?: number;
   ttlMs?: number;
@@ -57,5 +78,9 @@ export const buildCanonicalInstructionFeeQuoteRequest = (input: {
       accountId: authority,
       privateKey: input.privateKey,
     },
+    authorityWitness: buildSingleKeyAuthorityWitness(
+      input.privateKey,
+      input.privateKeyAlgorithm,
+    ),
   };
 };

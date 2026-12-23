@@ -143,6 +143,21 @@ export const subscriptionLatestInvoice = (
 ): Record<string, unknown> | null =>
   isRecord(item) && isRecord(item.invoice) ? item.invoice : null;
 
+/**
+ * True while a failed payment is still being retried. The ledger refuses to
+ * pause, resume or charge then; only cancellation and keeping stay available.
+ */
+export const subscriptionHasPendingRetry = (item: unknown): boolean => {
+  const record = isRecord(item) ? item : {};
+  const subscription = isRecord(record.subscription) ? record.subscription : {};
+  const invoice = subscriptionLatestInvoice(item);
+  return (
+    subscription.failure_count !== 0 ||
+    (invoice !== null &&
+      normalizeSubscriptionInvoiceStatus(invoice.status) !== "paid")
+  );
+};
+
 export const planFromSubscriptionItem = (
   item: unknown,
 ): Record<string, unknown> | null =>

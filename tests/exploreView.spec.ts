@@ -15,7 +15,7 @@ import { SESSION_STORAGE_KEY, useSessionStore } from "@/stores/session";
 const getExplorerMetricsMock = vi.fn();
 const getExplorerAccountQrMock = vi.fn();
 const ALICE_ACCOUNT_ID =
-  "testuﾛ1PｸCｶrﾑhyﾜｴﾄhｳﾔSqP2GFGﾗヱﾐｹﾇﾏzﾍｵﾐMﾇﾖﾄksJヱRRJXVB";
+  "testQｺ6cﾌn8ﾋjagKｼヱﾄｸEﾒﾍCaｳ4ﾕiX9dﾆhiﾗcﾏn4CxKcnP7ﾋ8ﾚｻ9ｵtｿﾅｸYﾏtK1ｼEDA664";
 const sessionSnapshot = () =>
   JSON.parse(localStorage.getItem(SESSION_STORAGE_KEY) ?? "{}");
 

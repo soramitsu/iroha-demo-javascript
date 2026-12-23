@@ -13,6 +13,7 @@ const REQUIRED_EXPORTS = [
   "buildTransactionPayload",
   "signQuotedTransactionPayload",
   "noritoDecodeInstruction",
+  "instructionJsonFromWirePair",
   "connectNoritoBridgeAbiVersion",
   "securePrivateFileAbiVersion",
   "securePrivateDirectoryEnsure",
@@ -28,8 +29,9 @@ const currentNativeModule = () => ({
   buildTransactionPayload() {},
   signQuotedTransactionPayload() {},
   noritoDecodeInstruction() {},
+  instructionJsonFromWirePair() {},
   connectNoritoBridgeAbiVersion() {
-    return 33;
+    return 34;
   },
   securePrivateFileAbiVersion() {
     return 1;
@@ -51,7 +53,7 @@ describe("current iroha-js native binding boundary", () => {
     expect(hasRequiredIrohaJsNativeExports(nativeModule)).toBe(false);
   });
 
-  it.each([32, 34, "33", null])(
+  it.each([33, 35, "34", null])(
     "rejects Connect Norito ABI %j",
     (abiVersion) => {
       const nativeModule = currentNativeModule();
