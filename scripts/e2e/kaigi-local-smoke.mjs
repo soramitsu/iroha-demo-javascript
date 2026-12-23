@@ -238,6 +238,26 @@ const waitReceiver = async (
   } while (Date.now() < deadline);
   throw new Error("Remote playback did not advance.");
 };
+const sendsMicrophone = (page) =>
+  page.evaluate(() =>
+    window.kaigiSmokePeer
+      .getSenders()
+      .some(({ track }) => track?.kind === "audio" && track.enabled),
+  );
+// WebRTC's energy meter fades out over several 100 ms steps after the last
+// sound, and later still on a busy machine. Wait for it to settle; the caller
+// then checks that it stays quiet.
+const waitQuiet = async (page) => {
+  const deadline = Date.now() + 5000;
+  let previous = await readReceiver(page);
+  do {
+    await page.waitForTimeout(250);
+    const sample = await readReceiver(page);
+    if (sample.energy - previous.energy < quietEnergy / 100) return sample;
+    previous = sample;
+  } while (Date.now() < deadline);
+  throw new Error("Remote audio did not become quiet.");
+};
 const callControl = (page, name) =>
   page.getByRole("toolbar").getByRole("button", { name, exact: true });
 const checkStartsMuted = async (sender, receiver) => {
@@ -262,9 +282,12 @@ const checkMediaToggles = async (sender, receiver) => {
     audioOnly.frames === cameraOff.frames && audioOnly.energy > before.energy,
   );
   await click("Mute");
-  // Allow packets that were already in flight to drain.
-  await receiver.waitForTimeout(550);
-  const muted = await readReceiver(receiver);
+  assert.equal(
+    await sendsMicrophone(sender),
+    false,
+    "Mute must turn the microphone track off at once",
+  );
+  const muted = await waitQuiet(receiver);
   await receiver.waitForTimeout(1100);
   const idle = await readReceiver(receiver);
   assert.ok(
