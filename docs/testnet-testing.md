@@ -21,8 +21,9 @@ On this Mac, open these files in order:
 3. `output/Launch local Kaigi guest.command` — opens the independent funded guest.
 
 In the host window, open Kaigi and choose **New meeting**. Paste its invite into
-the guest window and choose **Join now**. Use **End meeting** in the host window
-when finished. Close both wallet windows and use
+the guest window and choose **Join now**. Both windows enter muted with the camera
+off; use **Unmute** and **Start video** in each. Use **End meeting** in the host
+window when finished. Close both wallet windows and use
 `output/Stop local wallet testnet.command` when you no longer need the validators;
 it preserves their genesis, configuration and history. The local network can
 consume substantial CPU for background proof work. Both profiles are already

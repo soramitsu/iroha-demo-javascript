@@ -443,11 +443,12 @@ describe("KaigiView", () => {
       },
     });
 
-    getUserMediaMock.mockResolvedValue(
-      new FakeMediaStream([
-        new FakeMediaTrack("audio", "local-audio"),
-        new FakeMediaTrack("video", "local-video"),
-      ]),
+    getUserMediaMock.mockImplementation(
+      async ({ audio, video }: MediaStreamConstraints) =>
+        new FakeMediaStream([
+          ...(audio ? [new FakeMediaTrack("audio", "local-audio")] : []),
+          ...(video ? [new FakeMediaTrack("video", "local-video")] : []),
+        ]),
     );
     enumerateDevicesMock.mockResolvedValue([
       {
@@ -635,14 +636,9 @@ describe("KaigiView", () => {
 
     await startMeeting(wrapper);
 
-    expect(getUserMediaMock).toHaveBeenCalledWith({
-      audio: true,
-      video: {
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 24, max: 30 },
-      },
-    });
+    expect(getUserMediaMock.mock.calls).toEqual([
+      [{ audio: true, video: false }],
+    ]);
     expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
     expect(createKaigiMeetingMock.mock.calls[0]?.[0]).toMatchObject({
       toriiUrl: "http://localhost:8080",
@@ -801,7 +797,7 @@ describe("KaigiView", () => {
     }
     await cameraSelect.setValue("camera-facetime");
     await microphoneSelect.setValue("mic-built-in");
-    await getButtonByText(wrapper, "Turn on camera and mic").trigger("click");
+    await getButtonByText(wrapper, "Start video").trigger("click");
     await flushPromises();
 
     expect(getUserMediaMock).toHaveBeenCalledWith({
@@ -827,7 +823,7 @@ describe("KaigiView", () => {
     );
     const wrapper = mountView();
 
-    await getButtonByText(wrapper, "Turn on camera and mic").trigger("click");
+    await getButtonByText(wrapper, "Start video").trigger("click");
     await flushPromises();
 
     expect(wrapper.get(".kaigi-media-notice").text()).toContain(
@@ -855,10 +851,9 @@ describe("KaigiView", () => {
     const wrapper = mountView();
 
     try {
-      const mediaPromise = getButtonByText(
-        wrapper,
-        "Turn on camera and mic",
-      ).trigger("click");
+      const mediaPromise = getButtonByText(wrapper, "Start video").trigger(
+        "click",
+      );
       await vi.advanceTimersByTimeAsync(4_900);
       await mediaPromise;
       await flushPromises();
@@ -914,10 +909,9 @@ describe("KaigiView", () => {
     const wrapper = mountView();
 
     try {
-      const mediaPromise = getButtonByText(
-        wrapper,
-        "Turn on camera and mic",
-      ).trigger("click");
+      const mediaPromise = getButtonByText(wrapper, "Start video").trigger(
+        "click",
+      );
       await vi.advanceTimersByTimeAsync(4_100);
       await mediaPromise;
       await flushPromises();
@@ -944,7 +938,7 @@ describe("KaigiView", () => {
     expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(true);
   });
 
-  it("joins with audio only when the device has no camera", async () => {
+  it("reports a missing camera without interrupting the meeting", async () => {
     enumerateDevicesMock.mockResolvedValue([
       {
         kind: "audioinput",
@@ -952,86 +946,186 @@ describe("KaigiView", () => {
         label: "Built-in Microphone",
       },
     ]);
-    getUserMediaMock.mockResolvedValue(
-      new FakeMediaStream([new FakeMediaTrack("audio", "local-audio")]),
-    );
+    const localAudio = new FakeMediaTrack("audio", "local-audio");
+    getUserMediaMock.mockResolvedValueOnce(new FakeMediaStream([localAudio]));
     const wrapper = mountView();
     await flushPromises();
-
     await startMeeting(wrapper);
 
-    expect(getUserMediaMock).toHaveBeenCalledWith({
-      audio: true,
-      video: false,
-    });
-    expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
-    expect(FakePeerConnection.instances[0]?.videoTransceiver()).toMatchObject({
-      direction: "sendrecv",
-      sender: { track: null },
-    });
+    getUserMediaMock.mockRejectedValueOnce(
+      Object.assign(new Error("none"), { name: "NotFoundError" }),
+    );
+    await getButtonByText(wrapper, "Start video").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get(".kaigi-error").text()).toContain(
+      "No camera or microphone device is available.",
+    );
+    expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+    expect(localAudio.stopped).toBe(false);
     expect(getButtonByText(wrapper, "Start video").exists()).toBe(true);
   });
 
-  it("releases the camera when video stops and reattaches it without renegotiating", async () => {
+  it("turns the camera on and off mid-call without renegotiating", async () => {
     const localAudio = new FakeMediaTrack("audio", "local-audio");
-    const localVideo = new FakeMediaTrack("video", "local-video");
-    getUserMediaMock.mockResolvedValueOnce(
-      new FakeMediaStream([localAudio, localVideo]),
-    );
+    getUserMediaMock.mockResolvedValueOnce(new FakeMediaStream([localAudio]));
     const wrapper = mountView();
     await startMeeting(wrapper);
 
     const peer = FakePeerConnection.instances[0];
     const videoSender = peer?.videoTransceiver()?.sender;
-    expect(videoSender?.track).toBe(localVideo);
+    expect(peer?.videoTransceiver()?.direction).toBe("sendrecv");
+    expect(videoSender?.track).toBeNull();
 
-    await getButtonByText(wrapper, "Stop video").trigger("click");
-    await flushPromises();
+    for (const id of ["local-video", "local-video-2"]) {
+      const localVideo = new FakeMediaTrack("video", id);
+      getUserMediaMock.mockResolvedValueOnce(new FakeMediaStream([localVideo]));
+      await getButtonByText(wrapper, "Start video").trigger("click");
+      await flushPromises();
 
-    expect(localVideo.stopped).toBe(true);
-    expect(localAudio.stopped).toBe(false);
-    expect(videoSender?.replaceTrack).toHaveBeenLastCalledWith(null);
-    expect(getButtonByText(wrapper, "Start video").exists()).toBe(true);
+      expect(getUserMediaMock).toHaveBeenLastCalledWith({
+        audio: false,
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+      });
+      expect(videoSender?.replaceTrack).toHaveBeenLastCalledWith(localVideo);
+      expect(localVideo.enabled).toBe(true);
+      // Turning on the camera must not unmute the microphone.
+      expect(localAudio.enabled).toBe(false);
 
-    const nextVideo = new FakeMediaTrack("video", "local-video-2");
-    getUserMediaMock.mockResolvedValueOnce(new FakeMediaStream([nextVideo]));
-    await getButtonByText(wrapper, "Start video").trigger("click");
-    await flushPromises();
+      await getButtonByText(wrapper, "Stop video").trigger("click");
+      await flushPromises();
 
-    expect(getUserMediaMock).toHaveBeenLastCalledWith({
-      audio: false,
-      video: {
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 24, max: 30 },
-      },
-    });
-    expect(videoSender?.replaceTrack).toHaveBeenLastCalledWith(nextVideo);
+      expect(localVideo.stopped).toBe(true);
+      expect(localAudio.stopped).toBe(false);
+      expect(videoSender?.replaceTrack).toHaveBeenLastCalledWith(null);
+    }
     expect(FakePeerConnection.instances).toHaveLength(1);
     expect(createKaigiMeetingMock).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the microphone open while muted so unmuting is instant", async () => {
+  it("tries the next camera when the default one has no frames mid-call", async () => {
+    enumerateDevicesMock.mockResolvedValue([
+      { kind: "videoinput", deviceId: "camera-eos", label: "EOS Webcam" },
+      { kind: "videoinput", deviceId: "camera-facetime", label: "FaceTime HD" },
+      { kind: "audioinput", deviceId: "mic-1", label: "Built-in Microphone" },
+    ]);
     const localAudio = new FakeMediaTrack("audio", "local-audio");
-    getUserMediaMock.mockResolvedValueOnce(
-      new FakeMediaStream([
-        localAudio,
-        new FakeMediaTrack("video", "local-video"),
-      ]),
+    const blankVideo = new FakeMediaTrack("video", "blank-video");
+    const workingVideo = new FakeMediaTrack("video", "working-video");
+    getUserMediaMock
+      .mockResolvedValueOnce(new FakeMediaStream([localAudio]))
+      .mockResolvedValueOnce(new FakeMediaStream([blankVideo]))
+      .mockResolvedValueOnce(new FakeMediaStream([workingVideo]));
+    const wrapper = mountView();
+    await flushPromises();
+    await startMeeting(wrapper);
+    Object.defineProperty(HTMLVideoElement.prototype, "videoWidth", {
+      configurable: true,
+      get: () => (getUserMediaMock.mock.calls.length > 2 ? 640 : 0),
+    });
+
+    vi.useFakeTimers();
+    await getButtonByText(wrapper, "Start video").trigger("click");
+    await vi.advanceTimersByTimeAsync(4_100);
+    vi.useRealTimers();
+    await flushPromises();
+
+    expect(getUserMediaMock).toHaveBeenLastCalledWith({
+      audio: false,
+      video: expect.objectContaining({
+        deviceId: { exact: "camera-facetime" },
+      }),
+    });
+    expect(blankVideo.stopped).toBe(true);
+    expect(localAudio.stopped).toBe(false);
+    expect(
+      FakePeerConnection.instances[0]?.videoTransceiver()?.sender.track,
+    ).toBe(workingVideo);
+  });
+
+  it("starts each meeting muted and keeps the microphone open to unmute", async () => {
+    const tracks = ["first", "second"].map(
+      (id) => new FakeMediaTrack("audio", id),
+    );
+    tracks.forEach((track) =>
+      getUserMediaMock.mockResolvedValueOnce(new FakeMediaStream([track])),
     );
     const wrapper = mountView();
 
-    await getButtonByLabel(wrapper, "Mute").trigger("click");
-    await startMeeting(wrapper);
+    for (const track of tracks) {
+      await startMeeting(wrapper);
+      expect(track.enabled).toBe(false);
+      expect(track.stopped).toBe(false);
 
-    expect(getUserMediaMock.mock.calls[0]?.[0]).toMatchObject({ audio: true });
-    expect(localAudio.enabled).toBe(false);
-    expect(localAudio.stopped).toBe(false);
+      await getButtonByText(wrapper, "Unmute").trigger("click");
+      expect(track.enabled).toBe(true);
+      expect(getButtonByText(wrapper, "Mute").exists()).toBe(true);
 
-    await getButtonByText(wrapper, "Unmute").trigger("click");
+      await getButtonByText(wrapper, "End meeting").trigger("click");
+      await flushPromises();
+      expect(track.stopped).toBe(true);
+    }
+  });
 
-    expect(localAudio.enabled).toBe(true);
-    expect(getButtonByText(wrapper, "Mute").exists()).toBe(true);
+  it.each(["create", "join"] as const)(
+    "turns a lobby camera preview off on %s",
+    async (action) => {
+      const previewVideo = new FakeMediaTrack("video", "preview-video");
+      getUserMediaMock.mockResolvedValueOnce(
+        new FakeMediaStream([
+          new FakeMediaTrack("audio", "preview-audio"),
+          previewVideo,
+        ]),
+      );
+      if (action === "join") window.location.hash = buildInviteHash();
+      const wrapper = mountView();
+      await flushPromises();
+      await getButtonByText(wrapper, "Start video").trigger("click");
+      await flushPromises();
+      expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(true);
+
+      await getButtonByText(
+        wrapper,
+        action === "join" ? "Join now" : "New meeting",
+      ).trigger("click");
+      await flushPromises();
+
+      expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
+      expect(previewVideo.stopped).toBe(true);
+      expect(getUserMediaMock).toHaveBeenLastCalledWith({
+        audio: true,
+        video: false,
+      });
+      const senders = FakePeerConnection.instances[0]?.getSenders() ?? [];
+      expect(
+        senders.some(
+          ({ track }) => track && (track.kind === "video" || track.enabled),
+        ),
+      ).toBe(false);
+      expect(getButtonByText(wrapper, "Unmute").exists()).toBe(true);
+      expect(getButtonByText(wrapper, "Start video").exists()).toBe(true);
+    },
+  );
+
+  it("closes the microphone with the camera when a lobby preview stops", async () => {
+    const audio = new FakeMediaTrack("audio", "preview-audio");
+    const video = new FakeMediaTrack("video", "preview-video");
+    getUserMediaMock.mockResolvedValueOnce(new FakeMediaStream([audio, video]));
+    const wrapper = mountView();
+    await getButtonByText(wrapper, "Start video").trigger("click");
+    await flushPromises();
+    expect(audio.enabled).toBe(false);
+
+    await getButtonByLabel(wrapper, "Stop video").trigger("click");
+    await flushPromises();
+
+    expect(audio.stopped).toBe(true);
+    expect(video.stopped).toBe(true);
+    expect(getButtonByText(wrapper, "Start video").exists()).toBe(true);
   });
 
   it("never creates a share link when live registration fails", async () => {
@@ -1112,9 +1206,8 @@ describe("KaigiView", () => {
     expect(wrapper.get(".kaigi-green-room-title").text()).toBe("Demo Call");
     expect(wrapper.text()).toContain("Hosted by Alice");
     expect(wrapper.text()).toContain("Host wallet");
-    // The camera preview starts on its own, like a meeting lobby.
-    expect(getUserMediaMock).toHaveBeenCalledTimes(1);
-    expect(wrapper.find(".kaigi-preview-frame.is-live").exists()).toBe(true);
+    // Opening an invite touches neither the camera nor the microphone.
+    expect(getUserMediaMock).not.toHaveBeenCalled();
 
     await getButtonByText(wrapper, "Join now").trigger("click");
     await flushPromises();
@@ -1134,7 +1227,9 @@ describe("KaigiView", () => {
     expect(joinKaigiMeetingMock.mock.calls[0]?.[0]).not.toHaveProperty(
       "assetDefinitionId",
     );
-    expect(getUserMediaMock).toHaveBeenCalledTimes(1);
+    expect(getUserMediaMock.mock.calls).toEqual([
+      [{ audio: true, video: false }],
+    ]);
     expect(wrapper.find(".kaigi-stage").exists()).toBe(true);
     expect(wrapper.find(".kaigi-signal-card").exists()).toBe(false);
     expect(wrapper.text()).toContain("Connecting to Alice…");
@@ -1208,7 +1303,6 @@ describe("KaigiView", () => {
     expect(wrapper.get(".kaigi-green-room-title").text()).toBe(
       "Replacement meeting",
     );
-    expect(getUserMediaMock).toHaveBeenCalledTimes(1);
   });
 
   it("returns to the lobby and turns the camera off when the guest cancels", async () => {
@@ -1221,6 +1315,8 @@ describe("KaigiView", () => {
     );
     window.location.hash = buildInviteHash();
     const wrapper = mountView();
+    await flushPromises();
+    await getButtonByText(wrapper, "Start video").trigger("click");
     await flushPromises();
 
     await getButtonByText(wrapper, "Cancel").trigger("click");
@@ -1244,6 +1340,8 @@ describe("KaigiView", () => {
       const video = new FakeMediaTrack("video", "late-video");
       window.location.hash = buildInviteHash();
       const wrapper = mountView();
+      await flushPromises();
+      await getButtonByText(wrapper, "Start video").trigger("click");
       await flushPromises();
       expect(getUserMediaMock).toHaveBeenCalledTimes(1);
 
@@ -1284,6 +1382,8 @@ describe("KaigiView", () => {
     window.location.hash = buildInviteHash();
     const wrapper = mountView();
     await flushPromises();
+    await getButtonByText(wrapper, "Start video").trigger("click");
+    await flushPromises();
     await getButtonByText(wrapper, "Cancel").trigger("click");
     const currentVideo = new FakeMediaTrack("video", "current-preview");
     getUserMediaMock.mockResolvedValueOnce(
@@ -1292,7 +1392,7 @@ describe("KaigiView", () => {
         currentVideo,
       ]),
     );
-    await getButtonByText(wrapper, "Turn on camera and mic").trigger("click");
+    await getButtonByText(wrapper, "Start video").trigger("click");
     await flushPromises();
     const staleVideo = new FakeMediaTrack("video", "canceled-preview");
     resolveOldMedia(new FakeMediaStream([staleVideo]));
@@ -1418,6 +1518,8 @@ describe("KaigiView", () => {
     await startMeeting(wrapper);
     const peer = FakePeerConnection.instances[0];
     await peer.setRemoteDescription({ type: "answer", sdp: "remote-answer" });
+    await flushPromises();
+    await getButtonByText(wrapper, "Start video").trigger("click");
     await flushPromises();
     const localTracks = peer.getSenders().map((sender) => sender.track);
     await openReplacementInvite();

@@ -238,9 +238,21 @@ const waitReceiver = async (
   } while (Date.now() < deadline);
   throw new Error("Remote playback did not advance.");
 };
+const callControl = (page, name) =>
+  page.getByRole("toolbar").getByRole("button", { name, exact: true });
+const checkStartsMuted = async (sender, receiver) => {
+  await callControl(sender, "Unmute").waitFor();
+  await callControl(sender, "Start video").waitFor();
+  await receiver.locator(".kaigi-remote-placeholder").waitFor();
+  await receiver.waitForTimeout(1100);
+  const sample = await readReceiver(receiver);
+  assert.ok(
+    sample.frames === 0 && sample.energy < quietEnergy,
+    "nothing may be sent before the participant unmutes or starts video",
+  );
+};
 const checkMediaToggles = async (sender, receiver) => {
-  const click = (name) =>
-    sender.getByRole("button", { name, exact: true }).click();
+  const click = (name) => callControl(sender, name).click();
   const before = await readReceiver(receiver);
   await click("Stop video");
   await receiver.locator(".kaigi-remote-placeholder").waitFor();
@@ -317,6 +329,9 @@ try {
       app.emit("open-url", { preventDefault() {} }, link);
     else app.emit("second-instance", {}, [link]);
   }, invite);
+  await guest.page.locator(".kaigi-green-room").waitFor();
+  assert.equal(await guest.page.locator(".kaigi-media-notice").count(), 0);
+  await guest.page.locator(".kaigi-preview-start").click();
   await guest.page
     .locator(".kaigi-media-notice")
     .getByText(
@@ -326,7 +341,7 @@ try {
     .waitFor();
   await guest.page.waitForFunction(() => !location.hash.includes("secret="));
   check(
-    "Guest opened the host's deep link and saw the media permission notice",
+    "Guest opened the host's deep link and saw the media permission notice on starting a preview",
   );
   stage = "media grant and join";
   await grantMedia(guest.app, true);
@@ -348,6 +363,15 @@ try {
   await host.page
     .locator(".kaigi-stage.has-remote")
     .waitFor({ timeout: 90000 });
+  stage = "muted start";
+  await checkStartsMuted(guest.page, host.page);
+  await checkStartsMuted(host.page, guest.page);
+  check("Both participants entered muted with the camera off");
+  stage = "first unmute and video";
+  for (const { page } of [host, guest]) {
+    await callControl(page, "Unmute").click();
+    await callControl(page, "Start video").click();
+  }
   await Promise.all(
     [host, guest].map(({ page }) =>
       waitReceiver(page, { frames: 0, energy: 0, time: 0 }),

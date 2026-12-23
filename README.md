@@ -78,8 +78,9 @@ selector, authentication, and response-bound contracts.
   current attempt-and-transition protocol. Removed proposal-era write flows are
   not emulated.
 - **Kaigi** — transparent on-chain create/join/end instructions and
-  authenticated, bounded signal polling. Operator relay inventory and private
-  proof compatibility paths are absent.
+  authenticated, bounded signal polling. Every call starts with the microphone
+  muted and the camera off, whether created, joined or resumed. Operator relay
+  inventory and private proof compatibility paths are absent.
 - **Subscriptions** — current plan/list/detail and authenticated mutation
   routes, with finalized transaction reconciliation.
 - **SoraCloud** — exact Hugging Face shared-lease status and join contracts.

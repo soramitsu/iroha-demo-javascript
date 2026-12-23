@@ -160,7 +160,7 @@
             type="button"
             class="kaigi-control"
             :class="{ 'is-off': !videoEnabled }"
-            :disabled="mediaBusy"
+            :disabled="mediaBusy || !peerConnection"
             @click="toggleVideo"
           >
             <AppIcon :name="videoEnabled ? 'camera' : 'cameraOff'" />
@@ -470,22 +470,12 @@
               v-if="!localStream && !mediaBusy"
               type="button"
               class="secondary kaigi-preview-start"
-              @click="prepareLocalMedia"
+              @click="startCameraPreview"
             >
-              {{ t("Turn on camera and mic") }}
+              {{ t("Start video") }}
             </button>
           </div>
           <div class="kaigi-preview-controls">
-            <button
-              type="button"
-              class="kaigi-round-control"
-              :class="{ 'is-off': !audioEnabled }"
-              :aria-label="audioEnabled ? t('Mute') : t('Unmute')"
-              :title="audioEnabled ? t('Mute') : t('Unmute')"
-              @click="toggleAudio"
-            >
-              <AppIcon :name="audioEnabled ? 'mic' : 'micOff'" />
-            </button>
             <button
               type="button"
               class="kaigi-round-control"
@@ -934,8 +924,9 @@ const remoteParticipantName = ref("");
 const statusMessage = ref("");
 const errorMessage = ref("");
 const hostSignalPollFailed = ref(false);
-const audioEnabled = ref(true);
-const videoEnabled = ref(true);
+// Off until the participant turns them on; see createPeerConnection.
+const audioEnabled = ref(false);
+const videoEnabled = ref(false);
 const mediaBusy = ref(false);
 const mediaDeviceRefreshBusy = ref(false);
 const signalBusy = ref(false);
@@ -1617,15 +1608,18 @@ const openLocalMediaAttempt = async (
   }
 };
 
-const openLocalMediaWithAutoCamera = async (isCurrent: () => boolean) => {
+const openWithAutoCamera = async <T,>(
+  openCamera: (videoDeviceId: string) => Promise<T>,
+  isCurrent: () => boolean,
+) => {
   const candidates = buildAutoVideoDeviceCandidates();
   let lastRecoverableError: unknown = null;
   for (const candidate of candidates) {
     try {
       requireCurrentOperation(isCurrent);
-      const stream = await openLocalMediaAttempt(candidate, isCurrent);
+      const opened = await openCamera(candidate);
       selectedVideoDeviceId.value = candidate || AUTO_VIDEO_DEVICE_ID;
-      return stream;
+      return opened;
     } catch (error) {
       if (!isRecoverableCameraFailure(error)) {
         throw error;
@@ -1693,17 +1687,21 @@ const ensureLocalMedia = async () => {
   await refreshMediaDevices();
   requireCurrentOperation(isCurrent);
   if (
+    peerConnection.value &&
     videoEnabled.value &&
     !videoInputDevices.value.length &&
     audioInputDevices.value.length
   ) {
-    // No camera on this device: join with audio instead of failing.
+    // The camera is gone mid-call: carry on with audio instead of failing.
     videoEnabled.value = false;
   }
   try {
     return selectedVideoDeviceId.value === AUTO_VIDEO_DEVICE_ID &&
       videoEnabled.value
-      ? await openLocalMediaWithAutoCamera(isCurrent)
+      ? await openWithAutoCamera(
+          (videoDeviceId) => openLocalMediaAttempt(videoDeviceId, isCurrent),
+          isCurrent,
+        )
       : await openLocalMediaAttempt(selectedVideoDeviceId.value, isCurrent);
   } catch (error) {
     requireCurrentOperation(isCurrent);
@@ -1711,13 +1709,23 @@ const ensureLocalMedia = async () => {
   }
 };
 
-const stopLocalMedia = () => {
+const closeLocalMedia = () => {
   mediaVersion += 1;
+  mediaBusy.value = false;
+  mediaDeviceRefreshBusy.value = false;
   stopStreamTracks(localStream.value);
   localStream.value = null;
   lastMediaErrorKind.value = null;
   activeMediaVideoLabel.value = "";
   activeMediaAudioLabel.value = "";
+};
+
+// Closes the devices and forgets that they were on, so nothing carries over
+// into the next call.
+const stopLocalMedia = () => {
+  closeLocalMedia();
+  audioEnabled.value = false;
+  videoEnabled.value = false;
 };
 
 const getPeerTransceiver = (
@@ -1789,6 +1797,52 @@ const releaseLocalVideo = () => {
   activeMediaVideoLabel.value = "";
 };
 
+// Adds a camera to the open microphone stream. A camera that cannot be opened
+// or delivers no frames is stopped, leaving the microphone stream in place.
+const openLocalVideoAttempt = async (
+  videoDeviceId: string,
+  currentStream: MediaStream,
+  isCurrent: () => boolean,
+) => {
+  let cameraStream: MediaStream | null = null;
+  let nextStream: MediaStream | null = null;
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: buildVideoMediaConstraint(videoDeviceId),
+    });
+    requireCurrentOperation(isCurrent);
+    if (localStream.value !== currentStream) {
+      throw new CancelledKaigiOperation();
+    }
+    const [videoTrack] = cameraStream.getVideoTracks();
+    if (!videoTrack) {
+      throw new Error(t("No camera or microphone device is available."));
+    }
+    nextStream = new MediaStream([
+      ...currentStream.getAudioTracks(),
+      videoTrack,
+    ]);
+    localStream.value = nextStream;
+    attachLocalTrackStates();
+    const videoPreviewReady = await waitForLocalVideoPreview();
+    requireCurrentOperation(isCurrent);
+    if (!videoPreviewReady) {
+      throw createPreviewNotReadyError();
+    }
+    activeMediaVideoLabel.value =
+      getVideoDeviceLabel(normalizeVideoDeviceId(videoDeviceId)) ||
+      getMediaTrackLabel(cameraStream, "video") ||
+      t("Camera");
+  } catch (error) {
+    stopStreamTracks(cameraStream);
+    if (nextStream && localStream.value === nextStream) {
+      localStream.value = currentStream;
+    }
+    throw error;
+  }
+};
+
 const acquireLocalVideoTrack = async () => {
   const isCurrent = captureMediaContext();
   const currentStream = localStream.value;
@@ -1800,38 +1854,17 @@ const acquireLocalVideoTrack = async () => {
     attachLocalTrackStates();
     return;
   }
-  const videoConstraint = buildVideoMediaConstraint();
-  if (!videoConstraint) {
-    return;
-  }
-  let videoStream: MediaStream;
+  const openCamera = (videoDeviceId: string) =>
+    openLocalVideoAttempt(videoDeviceId, currentStream, isCurrent);
   try {
-    videoStream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: videoConstraint,
-    });
+    await (selectedVideoDeviceId.value === AUTO_VIDEO_DEVICE_ID
+      ? openWithAutoCamera(openCamera, isCurrent)
+      : openCamera(selectedVideoDeviceId.value));
   } catch (error) {
     requireCurrentOperation(isCurrent);
+    if (error instanceof CancelledKaigiOperation) throw error;
     throw toMediaError(error);
   }
-  if (!isCurrent() || localStream.value !== currentStream) {
-    stopStreamTracks(videoStream);
-    throw new CancelledKaigiOperation();
-  }
-  const [videoTrack] = videoStream.getVideoTracks();
-  if (!videoTrack) {
-    stopStreamTracks(videoStream);
-    throw new Error(t("No camera or microphone device is available."));
-  }
-  localStream.value = new MediaStream([
-    ...currentStream.getAudioTracks(),
-    videoTrack,
-  ]);
-  activeMediaVideoLabel.value =
-    getVideoDeviceLabel(normalizeVideoDeviceId(selectedVideoDeviceId.value)) ||
-    String(videoTrack.label ?? "").trim() ||
-    t("Camera");
-  attachLocalTrackStates();
 };
 
 const clearRemoteStream = () => {
@@ -2082,6 +2115,9 @@ const waitForIceGatheringComplete = async (peer: RTCPeerConnection) => {
 const createPeerConnection = async (role: PeerRole) => {
   const isCurrent = captureOperationContext();
   resetSignalState();
+  // Every call starts muted with the camera off, even after a lobby preview.
+  // The participant turns either one on from the call controls.
+  stopLocalMedia();
   const stream = await ensureLocalMedia();
   requireCurrentOperation(isCurrent);
   const peer = new RTCPeerConnection({
@@ -2158,8 +2194,13 @@ const prepareLocalMedia = async () => {
   }
 };
 
+const startCameraPreview = async () => {
+  videoEnabled.value = true;
+  await prepareLocalMedia();
+};
+
 const retryLocalMedia = async () => {
-  stopLocalMedia();
+  closeLocalMedia();
   await prepareLocalMedia();
   await syncPeerSendersWithLocalStream();
 };
@@ -2197,6 +2238,11 @@ const toggleVideo = async () => {
     if (enable && !showCallStage.value) {
       await prepareLocalMedia();
     }
+    return;
+  }
+  if (!enable && !peerConnection.value) {
+    // Ending a lobby preview leaves nothing to send, so close the microphone too.
+    stopLocalMedia();
     return;
   }
   if (!enable) {
@@ -3293,10 +3339,6 @@ watch(parsedInvite, (invite) => {
     inviteClockTimerId = window.setInterval(() => {
       clockNowMs.value = Date.now();
     }, CALL_CLOCK_INTERVAL_MS);
-  }
-  // Opening an invite shows a live camera preview, like a meeting lobby.
-  if (invite && !localStream.value && !mediaBusy.value) {
-    void prepareLocalMedia();
   }
 });
 
